@@ -4,6 +4,7 @@
 #include "pcm-dsp.h"
 #include "dsf.h"
 #import "front-panel.h"
+#include "vu-meter.h"
 
 static NSString *const firmware=@"/Library/Audio/Plug-Ins/HAL/DSDAC.driver/Contents/Resources/KORGUA";
 static const unsigned rates[]={44100,48000,88200,96000,176400,192000};
@@ -36,7 +37,10 @@ typedef struct {
     atomic_int gainTenths;
     atomic_uint positionPermille;
     atomic_int meterTenths[2];
-    double gain, power[2];
+    atomic_int vuTrimTenths;
+    double gain;
+    VUCalibration vu;
+    VUMeter meters[2];
 } Session;
 
 static int keepPlaying(void *context) {
@@ -64,7 +68,7 @@ static void render(void *context,float *output,unsigned frames) {
     bool paused=atomic_load_explicit(&s->paused,memory_order_relaxed);
     double volume=paused ? 0 : pow(10,atomic_load_explicit(&s->gainTenths,memory_order_relaxed)/200.0);
     double gainCoefficient=1-exp(-1/(0.006*s->rate));
-    double meterCoefficient=1-exp(-1/(0.065*s->rate));
+    double meterTrim=pow(10,atomic_load_explicit(&s->vuTrimTenths,memory_order_relaxed)/200.0);
     for (unsigned i=0;i<frames;++i) {
         s->gain+=gainCoefficient*(volume-s->gain);
         if (s->mix<target) s->mix=fmin(target,s->mix+step);
@@ -73,10 +77,11 @@ static void render(void *context,float *output,unsigned frames) {
             size_t j=2*s->cursor+c;
             output[2*i+c]=0;
             if ((paused && s->gain<0.001) || s->cursor>=s->pcm[0].frames) {
-                s->power[c]*=1-meterCoefficient;
+                vuStep(&s->meters[c],&s->vu,0,meterTrim);
                 continue;
             }
             double sample=(1-s->mix)*s->trim[0]*s->pcm[0].samples[j]+s->mix*s->trim[1]*s->pcm[1].samples[j];
+            vuStep(&s->meters[c],&s->vu,sample,meterTrim);
             sample*=s->gain;
             double dither=(1-s->mix)*s->dither[0]+s->mix*s->dither[1];
             if (dither>0) {
@@ -84,14 +89,13 @@ static void render(void *context,float *output,unsigned frames) {
                 sample=nearbyint(sample*8388608+dither*(first-second))/8388608;
             }
             sample=fmax(-1,fmin(8388607.0/8388608,sample));
-            s->power[c]+=meterCoefficient*(sample*sample-s->power[c]);
             output[2*i+c]=(float)sample;
         }
         if ((!paused || s->gain>=0.001) && s->cursor<s->pcm[0].frames) ++s->cursor;
     }
     for (unsigned c=0;c<2;++c) {
-        double vu=10*log10(fmax(1e-12,s->power[c]))+18+10*log10(2);
-        atomic_store_explicit(&s->meterTenths[c],(int)lround(fmax(-20,fmin(3,vu))*10),memory_order_relaxed);
+        double vu=vuReading(&s->meters[c]);
+        atomic_store_explicit(&s->meterTenths[c],(int)lround(fmax(-60,fmin(3,vu))*10),memory_order_relaxed);
     }
     atomic_store_explicit(&s->positionPermille,(unsigned)(1000*s->cursor/s->pcm[0].frames),memory_order_relaxed);
 }
@@ -319,6 +323,8 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
 @property NSWindow *window,*settingsWindow;
 @property PanelButton *openButton,*startButton,*stopButton,*profileButton;
 @property NSButton *match;
+@property NSSlider *vuTrim;
+@property NSTextField *vuTrimLabel;
 @property NSTextField *status,*detailStatus;
 @property FrontPanel *panel;
 @property NSTimer *panelTimer;
@@ -362,6 +368,15 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     self.panel.volume.target=self;
     self.panel.volume.action=@selector(volumeChanged:);
     if ([defaults objectForKey:@"VolumeDB"]) self.panel.volume.decibels=[defaults doubleForKey:@"VolumeDB"];
+    self.vuTrim=[NSSlider sliderWithValue:[defaults doubleForKey:@"VUInputTrimDB"]
+        minValue:VUTrimMinDB maxValue:VUTrimMaxDB target:self action:@selector(vuTrimChanged:)];
+    self.vuTrim.continuous=YES;
+    [self.vuTrim setAccessibilityLabel:@"VUメーター入力ゲイン"];
+    self.vuTrim.toolTip=@"表示だけを調整。ヘッドホン音量は変わりません。";
+    [self.vuTrim.widthAnchor constraintEqualToConstant:160].active=YES;
+    self.vuTrimLabel=label(@"");
+    [self.vuTrimLabel.widthAnchor constraintEqualToConstant:75].active=YES;
+    [self vuTrimChanged:nil];
     self.status=label(@"DS-DAC-100をUSBで接続し、ほかのアプリでのDAC再生を停止してください。");
     self.detailStatus=label(@"");
     self.graph=[ResponseView new];
@@ -375,6 +390,9 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
         NSUserInterfaceLayoutOrientationHorizontal,26);
     NSStackView *details=stack(@[stack(@[label(@"出力"),self.rate,label(@"比較"),self.selection],
              NSUserInterfaceLayoutOrientationHorizontal,8),forms,stack(@[label(@"USB転送"),self.transfer,self.match,preview],NSUserInterfaceLayoutOrientationHorizontal,12),
+        stack(@[label(@"VU入力ゲイン"),self.vuTrim,self.vuTrimLabel,
+                button(@"0 dBに戻す",self,@selector(resetVUTrim:)),label(@"表示のみ")],
+              NSUserInterfaceLayoutOrientationHorizontal,8),
         label(@"インパルス応答（中央が入力時刻）"),self.graph,label(@"周波数応答（0 Hzから出力ナイキスト、−100〜+20 dB）"),
         self.frequency,self.detailStatus],NSUserInterfaceLayoutOrientationVertical,7);
     details.edgeInsets=NSEdgeInsetsMake(14,14,14,14);
@@ -465,6 +483,20 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
         self.startButton.enabled=YES;
     }
     [self.panel setNeedsDisplay:YES];
+}
+- (void)vuTrimChanged:(id)sender {
+    (void)sender;
+    int gain=(int)lround(self.vuTrim.doubleValue*10);
+    self.vuTrimLabel.stringValue=[NSString stringWithFormat:@"%+.1f dB",gain/10.0];
+    self.panel.vuTrim=gain/10.0;
+    [self.panel setNeedsDisplay:YES];
+    if (self.session) atomic_store_explicit(&self.session->vuTrimTenths,gain,memory_order_relaxed);
+    [[NSUserDefaults standardUserDefaults] setDouble:gain/10.0 forKey:@"VUInputTrimDB"];
+}
+- (void)resetVUTrim:(id)sender {
+    (void)sender;
+    self.vuTrim.doubleValue=0;
+    [self vuTrimChanged:nil];
 }
 - (void)volumeChanged:(VolumeKnob *)sender {
     if (self.session) atomic_store(&self.session->gainTenths,(int)lround(sender.decibels*10));
@@ -583,8 +615,9 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     atomic_init(&session->paused,false);
     atomic_init(&session->gainTenths,(int)lround(self.panel.volume.decibels*10));
     atomic_init(&session->positionPermille,0);
-    atomic_init(&session->meterTenths[0],-200);
-    atomic_init(&session->meterTenths[1],-200);
+    atomic_init(&session->meterTenths[0],-600);
+    atomic_init(&session->meterTenths[1],-600);
+    atomic_init(&session->vuTrimTenths,(int)lround(self.vuTrim.doubleValue*10));
     session->gain=pow(10,self.panel.volume.decibels/20);
     session->mix=self.selection.selectedSegment;
     self.session=session;
@@ -625,6 +658,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
             NSData *data=decode(url,&sourceRate,&message);
             unsigned rate=outputRate(rateIndex,sourceRate);
             session->rate=rate;
+            session->vu=vuCalibration(rate);
             if (data && !atomic_load(&session->stop)) {
                 session->pcm[0]=pcmProcess(data.bytes,data.length/8,sourceRate,rate,a);
                 if (!atomic_load(&session->stop)) session->pcm[1]=pcmProcess(data.bytes,data.length/8,sourceRate,rate,b);
@@ -662,7 +696,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
             free(session);
             self.panel.transport=completed ? @"再生終了" : @"停止";
             if (!completed && ![message isEqualToString:@"停止しました。"]) self.panel.notice=message;
-            self.panel.leftVU=self.panel.rightVU=-20;
+            self.panel.leftVU=self.panel.rightVU=-60;
             self.panel.volume.enabled=YES;
             self.panel.nativeDSD=NO;
             self.startButton.engraving=@"▶";

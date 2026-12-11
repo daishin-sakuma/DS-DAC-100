@@ -53,7 +53,7 @@ studio: build/dsdac-studio
 	codesign --force --sign - "$(STUDIO)"
 	codesign --verify --strict --all-architectures "$(STUDIO)"
 
-build/dsdac-studio: src/studio.m src/front-panel.m src/front-panel.h src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h src/playback.h src/playback.m src/usb.m
+build/dsdac-studio: src/studio.m src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h src/playback.h src/playback.m src/usb.m
 	@mkdir -p build
 	$(OBJC) -O3 $(USB) -framework AppKit -framework AudioToolbox $(filter %.m %.c,$^) -o $@
 
@@ -61,3 +61,5 @@ build/dsdac-studio: src/studio.m src/front-panel.m src/front-panel.h src/dsf.m s
 check-studio: studio
 	xcrun clang $(ARCHS) -O3 -Wall -Wextra -Werror tests/pcm-dsp.c src/pcm-dsp.c -o build/test-pcm-dsp
 	build/test-pcm-dsp
+	xcrun clang $(ARCHS) -O3 -Wall -Wextra -Werror tests/vu-meter.c src/vu-meter.c -o build/test-vu-meter
+	build/test-vu-meter

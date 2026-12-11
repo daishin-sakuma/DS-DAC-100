@@ -15,6 +15,6 @@
 @property(copy) NSString *notice;
 @property(copy) NSString *format;
 @property(copy) NSString *transport;
-@property double leftVU,rightVU,progress;
+@property double leftVU,rightVU,progress,vuTrim;
 @property BOOL nativeDSD;
 @end

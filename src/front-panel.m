@@ -1,4 +1,5 @@
 #import "front-panel.h"
+#include "vu-meter.h"
 #include <math.h>
 
 static NSImage *faceplate(void) {
@@ -116,15 +117,7 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 @end
 
 static double meterAngle(double vu) {
-    const double marks[]={-20,-10,-7,-5,-3,0,3};
-    const double angles[]={142,117,104,94,83,63,39};
-    for (unsigned i=1;i<sizeof marks/sizeof marks[0];++i) {
-        if (vu<=marks[i]) {
-            double ratio=(fmax(-20,vu)-marks[i-1])/(marks[i]-marks[i-1]);
-            return angles[i-1]+ratio*(angles[i]-angles[i-1]);
-        }
-    }
-    return angles[6];
+    return 145-106*vuDeflection(fmin(3,vu))/vuDeflection(3);
 }
 static void meter(NSRect face,NSString *channel,double level,BOOL active) {
     [NSGraphicsContext saveGraphicsState];
@@ -148,8 +141,15 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
         double a=meterAngle(i);
         line(polar(center,radius-2,a),polar(center,radius,a),0x625746,0.45);
     }
+    const unsigned percentages[]={20,40,60,80,100};
+    for (unsigned i=0;i<sizeof percentages/sizeof percentages[0];++i) {
+        double a=meterAngle(20*log10(percentages[i]/100.0));
+        NSPoint label=polar(center,radius-11,a);
+        text([NSString stringWithFormat:@"%u",percentages[i]],
+             NSMakeRect(label.x-7,label.y-3,14,8),5.5,0x6e614d,YES,NSTextAlignmentCenter);
+    }
     text(channel,NSMakeRect(NSMinX(face)+5,NSMinY(face)+2,26,12),8,0x4a4132,YES,NSTextAlignmentLeft);
-    text(@"VU",NSMakeRect(NSMidX(face)-12,NSMinY(face)+15,24,12),8,0x4a4132,YES,NSTextAlignmentCenter);
+    text(@"VU",NSMakeRect(NSMidX(face)-12,NSMinY(face)+11,24,12),8,0x4a4132,YES,NSTextAlignmentCenter);
     if (active) {
         NSPoint tip=polar(center,radius-1,meterAngle(level));
         line(NSMakePoint(center.x+1,center.y),NSMakePoint(tip.x+1,tip.y),0x887858,.85);
@@ -166,7 +166,7 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
         _track=@"音源が選択されていません";
         _format=@"DS-DAC-100";
         _transport=@"待機中";
-        _leftVU=_rightVU=-20;
+        _leftVU=_rightVU=-60;
     }
     return self;
 }
@@ -192,8 +192,10 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
     text(@"VOLUME",NSMakeRect(634,179,68,13),8,0x393a33,YES,NSTextAlignmentCenter);
     NSString *level=self.volume.enabled ? [NSString stringWithFormat:@"%+.1f dB",self.volume.decibels] : @"DIRECT";
     text(level,NSMakeRect(621,53,94,13),9,0x34332d,YES,NSTextAlignmentCenter);
-    NSString *caption=self.notice.length ? self.notice :
-        (self.nativeDSD ? @"DSD DIRECT" : @"−18 dBFS = 0 VU");
+    NSString *calibration=self.vuTrim ?
+        [NSString stringWithFormat:@"0 VU = %+.1f dBFS · VU TRIM %+.1f dB",VUReferenceDBFS-self.vuTrim,self.vuTrim] :
+        @"0 VU = −18 dBFS";
+    NSString *caption=self.notice.length ? self.notice : (self.nativeDSD ? @"DSD DIRECT" : calibration);
     text(caption,NSMakeRect(70,23,365,11),8,0x393a33,NO,NSTextAlignmentLeft);
 }
 @end
