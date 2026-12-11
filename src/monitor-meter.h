@@ -9,6 +9,7 @@ typedef struct {
     VUMeter meters[2];
     unsigned clockHold[2][3];
     unsigned rate;
+    size_t signalHoldFrames;
     bool truePeak;
 } MonitorMeter;
 

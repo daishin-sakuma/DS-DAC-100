@@ -425,7 +425,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     double right=flowing ? atomic_load_explicit(&analysis->vu[1],memory_order_relaxed)/10.0 : -60;
     unsigned lamps=flowing ? atomic_load_explicit(&analysis->lamps,memory_order_relaxed) : 0;
     unsigned peak=lamps&3,clip=(lamps>>2)&3,over=(lamps>>4)&3;
-    NSString *state=signal ? @"解析中" : @"信号待ち";
+    NSString *state=signal ? @"信号あり" : flowing ? @"無音" : @"入力待ち";
     NSString *status=[NSString stringWithFormat:@"%@    %.1f kHz / STEREO    %@",
         self.loopback ? @"BLACKHOLE 2CH" : @"CORE AUDIO",self.tap.rate/1000.0,state];
     if (left==self.panel.leftVU && right==self.panel.rightVU && peak==self.panel.peakMask &&

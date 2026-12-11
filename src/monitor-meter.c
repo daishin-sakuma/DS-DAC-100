@@ -10,7 +10,9 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
     double gain=pow(10,(trimDB+VUReferenceDBFS-referenceDB)/20);
     MonitorReading reading={0};
     const float *input[]={left,right};
+    double maximumEnergy=0;
     for (unsigned c=0;c<2;++c) {
+        double energy=0;
         for (size_t i=0;i<frames;++i) {
             double x=input[c] && isfinite(input[c][i*stride]) ? input[c][i*stride] : 0;
             double samplePeak=fabs(x);
@@ -27,12 +29,20 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
                 if (lit[k]) meter->clockHold[c][k]=holds[k];
                 else if (meter->clockHold[c][k]) --meter->clockHold[c][k];
             }
-            reading.signal|=samplePeak>=.000001;
+            energy+=x*x;
         }
+        maximumEnergy=fmax(maximumEnergy,energy);
         reading.vuTenths[c]=(int)lround(10*fmax(-60,fmin(3,vuReading(&meter->meters[c]))));
         if (meter->clockHold[c][0]) reading.peakMask|=1u<<c;
         if (meter->clockHold[c][1]) reading.clipMask|=1u<<c;
         if (meter->clockHold[c][2]) reading.overMask|=1u<<c;
     }
+    // Detect programme above a quiet noise floor, independently of meter trim.
+    // Hysteresis and a short hold keep the status stable between notes.
+    double threshold= meter->signalHoldFrames ? 1e-9 : 4e-9; // −90 / approximately −84 dBFS RMS
+    if (frames && maximumEnergy >= threshold*frames) meter->signalHoldFrames=meter->rate/3;
+    else if (frames>=meter->signalHoldFrames) meter->signalHoldFrames=0;
+    else meter->signalHoldFrames-=frames;
+    reading.signal=meter->signalHoldFrames>0;
     return reading;
 }
