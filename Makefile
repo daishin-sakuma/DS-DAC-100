@@ -98,6 +98,7 @@ driver-panel: build/dsdac-settings
 	mkdir -p "$(PANEL)/Contents/MacOS" "$(PANEL)/Contents/Resources"
 	cp src/DriverPanel.plist "$(PANEL)/Contents/Info.plist"
 	cp config/DriverSettings.plist "$(PANEL)/Contents/Resources/"
+	ditto assets/ZenKakuGothicNew "$(PANEL)/Contents/Resources/ZenKakuGothicNew"
 	cp build/dsdac-settings "$(PANEL)/Contents/MacOS/"
 	codesign --force --sign - "$(PANEL)"
 	codesign --verify --strict --all-architectures "$(PANEL)"
@@ -105,4 +106,4 @@ driver-panel: build/dsdac-settings
 
 build/dsdac-settings: src/driver-panel.m src/driver-settings.m src/driver-settings.h
 	@mkdir -p build
-	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio $(filter %.m,$^) -o $@
+	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio -framework CoreText $(filter %.m,$^) -o $@

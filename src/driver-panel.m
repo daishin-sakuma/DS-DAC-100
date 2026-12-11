@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <CoreText/CoreText.h>
 #import "driver-settings.h"
 #include <math.h>
 
@@ -22,9 +23,21 @@ static NSDictionary *readProperty(AudioObjectID object, AudioObjectPropertySelec
     return [result isKindOfClass:NSDictionary.class] ? result : nil;
 }
 
+static void registerPanelFonts(void) {
+    NSArray<NSURL *> *fonts = [NSBundle.mainBundle URLsForResourcesWithExtension:@"ttf"
+                                                                  subdirectory:@"ZenKakuGothicNew"];
+    for (NSURL *font in fonts) CTFontManagerRegisterFontsForURL((__bridge CFURLRef)font, kCTFontManagerScopeProcess, NULL);
+}
+
+static NSFont *panelFont(CGFloat size, NSFontWeight weight) {
+    NSString *name = weight >= NSFontWeightSemibold ? @"ZenKakuGothicNew-Bold" :
+        weight >= NSFontWeightMedium ? @"ZenKakuGothicNew-Medium" : @"ZenKakuGothicNew-Regular";
+    return [NSFont fontWithName:name size:size] ?: [NSFont systemFontOfSize:size weight:weight];
+}
+
 static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight) {
     NSTextField *label = [NSTextField wrappingLabelWithString:value];
-    label.font = [NSFont systemFontOfSize:size weight:weight];
+    label.font = panelFont(size, weight);
     return label;
 }
 
@@ -57,6 +70,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
 @implementation Panel
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
+    registerPanelFonts();
     self.schema = DSDACSettingsSchema(NSBundle.mainBundle);
     self.draft = [DSDACSanitizeSettings(nil, self.schema) mutableCopy];
     self.controls = [NSMutableDictionary dictionary];
@@ -74,8 +88,9 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     NSView *content = self.window.contentView;
 
     NSStackView *sidebar = [self stackWithSpacing:3];
-    sidebar.edgeInsets = NSEdgeInsetsMake(15, 12, 15, 12);
+    sidebar.edgeInsets = NSEdgeInsetsMake(18, 14, 18, 14);
     self.search = [[NSSearchField alloc] initWithFrame:NSZeroRect];
+    self.search.font = panelFont(13, NSFontWeightMedium);
     self.search.placeholderString = @"設定を検索";
     self.search.delegate = self;
     self.search.sendsSearchStringImmediately = YES;
@@ -83,7 +98,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     self.search.action = @selector(searchChanged:);
     self.search.toolTip = @"⌘F で検索";
     [sidebar addArrangedSubview:self.search];
-    [self.search.widthAnchor constraintEqualToConstant:178].active = YES;
+    [self.search.widthAnchor constraintEqualToConstant:180].active = YES;
     [sidebar setCustomSpacing:14 afterView:self.search];
     for (NSString *group in self.groups) {
         NSButton *button = [NSButton buttonWithTitle:group target:self action:@selector(changeSection:)];
@@ -92,10 +107,15 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         button.wantsLayer = YES;
         button.layer.cornerRadius = 4;
         button.alignment = NSTextAlignmentLeft;
-        button.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        button.font = panelFont(13, NSFontWeightMedium);
+        NSMutableParagraphStyle *indent = [NSMutableParagraphStyle new];
+        indent.firstLineHeadIndent = 9;
+        button.attributedTitle = [[NSAttributedString alloc] initWithString:group attributes:@{
+            NSFontAttributeName:button.font, NSParagraphStyleAttributeName:indent
+        }];
         [sidebar addArrangedSubview:button];
         [button.widthAnchor constraintEqualToAnchor:self.search.widthAnchor].active = YES;
-        [button.heightAnchor constraintEqualToConstant:25].active = YES;
+        [button.heightAnchor constraintEqualToConstant:28].active = YES;
         [self.navigation addObject:button];
         if ([group isEqual:@"補正FIR"] || [group isEqual:@"EQ バンド 5"] || [group isEqual:@"USB転送・復帰"])
             [sidebar setCustomSpacing:10 afterView:button];
@@ -114,7 +134,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     layout.translatesAutoresizingMaskIntoConstraints = NO;
     NSStackView *header = [self stackWithSpacing:5];
     NSStackView *footer = [self stackWithSpacing:7];
-    self.heading = textLabel(@"", 22, NSFontWeightSemibold);
+    self.heading = textLabel(@"", 25, NSFontWeightSemibold);
     self.summary = textLabel(@"", 12, NSFontWeightMedium);
     self.summary.textColor = NSColor.secondaryLabelColor;
     [header addArrangedSubview:self.heading];
@@ -128,7 +148,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     [layout addSubview:self.scroll];
     [layout addSubview:footer];
     [NSLayoutConstraint activateConstraints:@[
-        [header.topAnchor constraintEqualToAnchor:layout.topAnchor constant:17],
+        [header.topAnchor constraintEqualToAnchor:layout.topAnchor constant:19],
         [header.leadingAnchor constraintEqualToAnchor:layout.leadingAnchor constant:22],
         [self.scroll.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:11],
         [self.scroll.leadingAnchor constraintEqualToAnchor:header.leadingAnchor],
@@ -139,7 +159,6 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         [footer.bottomAnchor constraintEqualToAnchor:layout.bottomAnchor constant:-14]
     ]];
     self.diagnostics = textLabel(@"", 11, NSFontWeightMedium);
-    self.diagnostics.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
     self.diagnostics.textColor = NSColor.secondaryLabelColor;
     self.status = textLabel(@"", 11, NSFontWeightMedium);
     for (NSTextField *line in @[self.diagnostics, self.status]) {
@@ -147,6 +166,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         [line.widthAnchor constraintEqualToAnchor:self.scroll.widthAnchor].active = YES;
     }
     NSPopUpButton *presets = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
+    presets.font = panelFont(13, NSFontWeightMedium);
     [presets addItemWithTitle:@"設定ファイルと復元"];
     NSArray *commands = @[@"開く…", @"保存…", @"ドライバから再読み込み", @"初期値に戻す"];
     SEL selectors[] = {@selector(importSettings:), @selector(exportSettings:),
@@ -158,6 +178,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         item.action = selectors[i];
     }
     self.applyButton = [NSButton buttonWithTitle:@"次回再生に適用" target:self action:@selector(apply:)];
+    self.applyButton.font = panelFont(13, NSFontWeightSemibold);
     self.applyButton.keyEquivalent = @"\r";
     self.applyButton.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     NSView *spacer = [NSView new];
@@ -239,7 +260,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     }
     self.heading.stringValue = self.query.length ? @"検索結果" : self.group ?: @"設定";
     self.rows = [self stackWithSpacing:1];
-    self.rows.edgeInsets = NSEdgeInsetsMake(3, 15, 3, 15);
+    self.rows.edgeInsets = NSEdgeInsetsMake(4, 20, 4, 20);
     self.scroll.documentView = self.rows;
     NSClipView *clip = self.scroll.contentView;
     [NSLayoutConstraint activateConstraints:@[
@@ -254,7 +275,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
             NSBox *divider = [NSBox new];
             divider.boxType = NSBoxSeparator;
             [self.rows addArrangedSubview:divider];
-            [divider.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-30].active = YES;
+            [divider.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-40].active = YES;
         }
         NSString *key = item[@"key"];
         NSControl *editor = nil;
@@ -272,24 +293,30 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         } else if (key) {
             NSTextField *field = [NSTextField textFieldWithString:[self.draft[key] description] ?: @""];
             field.placeholderString = [item[@"kind"] isEqual:@"fir"] ? @"1, 0.02, -0.01" : nil;
-            field.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
+            field.alignment = [item[@"kind"] isEqual:@"fir"] ? NSTextAlignmentLeft : NSTextAlignmentRight;
             editor = field;
         }
         NSStackView *card = [self stackWithSpacing:5];
-        card.edgeInsets = NSEdgeInsetsMake(9, 0, 9, 0);
-        NSString *name = self.query.length ? [NSString stringWithFormat:@"%@  ›  %@", item[@"group"], item[@"title"]] : item[@"title"];
-        NSTextField *title = textLabel(name, 13, NSFontWeightSemibold);
+        card.edgeInsets = NSEdgeInsetsMake(10, 0, 10, 0);
+        if (self.query.length) {
+            NSTextField *category = textLabel(item[@"group"], 11, NSFontWeightMedium);
+            category.textColor = NSColor.secondaryLabelColor;
+            [card addArrangedSubview:category];
+        }
+        NSTextField *title = textLabel(item[@"title"], 15, NSFontWeightSemibold);
         NSView *space = [NSView new];
         BOOL wide = [item[@"kind"] isEqual:@"fir"];
         NSStackView *line = [NSStackView stackViewWithViews:editor && !wide ? @[title, space, editor] : @[title]];
         line.alignment = NSLayoutAttributeCenterY;
+        line.distribution = NSStackViewDistributionFill;
         [card addArrangedSubview:line];
         [line.widthAnchor constraintEqualToAnchor:card.widthAnchor].active = YES;
         if (editor) {
             self.controls[key] = editor;
             editor.accessibilityLabel = item[@"title"];
             editor.toolTip = item[@"help"];
-            editor.controlSize = NSControlSizeSmall;
+            editor.controlSize = NSControlSizeRegular;
+            if (![editor isKindOfClass:NSSwitch.class]) editor.font = panelFont(13, NSFontWeightMedium);
             if (wide) {
                 [card addArrangedSubview:editor];
                 [editor.widthAnchor constraintEqualToAnchor:card.widthAnchor].active = YES;
@@ -297,17 +324,25 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
                 [editor.widthAnchor constraintEqualToConstant:90].active = YES;
             }
         }
-        NSString *help = item[@"help"];
-        if (item[@"min"]) {
-            help = [help stringByAppendingFormat:@"  ［%@ 〜 %@ ／ 初期値 %@］",
-                item[@"min"], item[@"max"], item[@"default"]];
-        }
-        NSTextField *description = textLabel(help, 12, NSFontWeightRegular);
-        description.textColor = NSColor.secondaryLabelColor;
+        NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
+        paragraph.lineSpacing = 3;
+        paragraph.lineBreakMode = NSLineBreakByWordWrapping;
+        NSTextField *description = textLabel(@"", 13, NSFontWeightRegular);
+        description.attributedStringValue = [[NSAttributedString alloc] initWithString:item[@"help"] attributes:@{
+            NSFontAttributeName:description.font, NSForegroundColorAttributeName:NSColor.secondaryLabelColor,
+            NSParagraphStyleAttributeName:paragraph
+        }];
         [card addArrangedSubview:description];
         [description.widthAnchor constraintEqualToAnchor:card.widthAnchor].active = YES;
+        if (item[@"min"]) {
+            NSString *range = [NSString stringWithFormat:@"範囲 %@ 〜 %@   ·   初期値 %@",
+                               item[@"min"], item[@"max"], item[@"default"]];
+            NSTextField *metadata = textLabel(range, 11, NSFontWeightMedium);
+            metadata.textColor = NSColor.secondaryLabelColor;
+            [card addArrangedSubview:metadata];
+        }
         [self.rows addArrangedSubview:card];
-        [card.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-30].active = YES;
+        [card.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-40].active = YES;
     }
     self.summary.stringValue = shown ? [NSString stringWithFormat:@"%lu項目", (unsigned long)shown] : @"一致する設定がありません";
     [clip scrollToPoint:NSZeroPoint];
@@ -420,7 +455,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         return;
     }
     double peak = [stats[@"Peak"] doubleValue];
-    self.diagnostics.stringValue = [NSString stringWithFormat:@"%@　%@ → %@ Hz　｜　ピーク %@ dBFS　｜　飽和候補 %@　｜　無音補填 %@　｜　破棄 %@",
+    self.diagnostics.stringValue = [NSString stringWithFormat:@"%@  ·  %@ → %@ Hz  ·  ピーク %@ dBFS\n飽和候補 %@  ·  無音補填 %@  ·  破棄 %@",
         [stats[@"Running"] boolValue] ? @"再生中" : @"待機",
         stats[@"InputRate"], stats[@"OutputRate"], peak > 0 ? [NSString stringWithFormat:@"%.1f", 20*log10(peak)] : @"−∞",
         stats[@"ClipCandidates"], stats[@"SilenceFrames"], stats[@"DiscardedFrames"]];
