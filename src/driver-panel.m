@@ -35,11 +35,18 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
 - (BOOL)isFlipped { return YES; }
 @end
 
-@interface Panel : NSObject <NSApplicationDelegate>
+@interface Panel : NSObject <NSApplicationDelegate, NSSearchFieldDelegate>
 @property NSWindow *window;
 @property NSStackView *rows;
 @property NSScrollView *scroll;
-@property NSPopUpButton *section;
+@property NSSearchField *search;
+@property NSTextField *heading;
+@property NSTextField *summary;
+@property NSButton *applyButton;
+@property NSArray<NSString *> *groups;
+@property NSMutableArray<NSButton *> *navigation;
+@property NSString *group;
+@property NSString *query;
 @property NSTextField *status;
 @property NSTextField *diagnostics;
 @property NSArray<NSDictionary *> *schema;
@@ -53,76 +60,186 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     self.schema = DSDACSettingsSchema(NSBundle.mainBundle);
     self.draft = [DSDACSanitizeSettings(nil, self.schema) mutableCopy];
     self.controls = [NSMutableDictionary dictionary];
-    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 820, 710)
+    self.groups = [[NSOrderedSet orderedSetWithArray:[self.schema valueForKey:@"group"]] array];
+    self.group = self.groups.firstObject;
+    self.query = @"";
+    self.navigation = [NSMutableArray array];
+    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 970, 730)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
                   NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     self.window.title = @"DS-DAC-100設定パネル";
-    self.window.minSize = NSMakeSize(670, 540);
+    self.window.minSize = NSMakeSize(750, 540);
+    self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    self.window.frameAutosaveName = @"DSDACSettingsWorkspace";
     NSView *content = self.window.contentView;
-    NSStackView *layout = [NSStackView new];
-    layout.orientation = NSUserInterfaceLayoutOrientationVertical;
-    layout.alignment = NSLayoutAttributeLeading;
-    layout.spacing = 12;
-    layout.translatesAutoresizingMaskIntoConstraints = NO;
-    [content addSubview:layout];
-    [NSLayoutConstraint activateConstraints:@[
-        [layout.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:24],
-        [layout.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-24],
-        [layout.topAnchor constraintEqualToAnchor:content.topAnchor constant:22],
-        [layout.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-18]
-    ]];
-    [layout addArrangedSubview:textLabel(@"DS-DAC-100", 29, NSFontWeightSemibold)];
-    NSTextField *subtitle = textLabel(@"システム出力のPCM補正、変換、USB転送を調整します。適用した設定は次にオーディオストリームを開くときに反映されます。", 13, NSFontWeightRegular);
-    subtitle.textColor = NSColor.secondaryLabelColor;
-    [layout addArrangedSubview:subtitle];
-    [subtitle.widthAnchor constraintEqualToAnchor:layout.widthAnchor].active = YES;
-    self.diagnostics = textLabel(@"", 12, NSFontWeightMedium);
-    [layout addArrangedSubview:self.diagnostics];
-    [self.diagnostics.widthAnchor constraintEqualToAnchor:layout.widthAnchor].active = YES;
-    self.section = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-    for (NSDictionary *item in self.schema) {
-        NSString *group = item[@"group"];
-        if (group && ![self.section itemWithTitle:group]) [self.section addItemWithTitle:group];
+
+    NSStackView *sidebar = [self stackWithSpacing:3];
+    sidebar.edgeInsets = NSEdgeInsetsMake(15, 12, 15, 12);
+    self.search = [[NSSearchField alloc] initWithFrame:NSZeroRect];
+    self.search.placeholderString = @"設定を検索";
+    self.search.delegate = self;
+    self.search.sendsSearchStringImmediately = YES;
+    self.search.target = self;
+    self.search.action = @selector(searchChanged:);
+    self.search.toolTip = @"⌘F で検索";
+    [sidebar addArrangedSubview:self.search];
+    [self.search.widthAnchor constraintEqualToConstant:178].active = YES;
+    [sidebar setCustomSpacing:14 afterView:self.search];
+    for (NSString *group in self.groups) {
+        NSButton *button = [NSButton buttonWithTitle:group target:self action:@selector(changeSection:)];
+        [button setButtonType:NSButtonTypePushOnPushOff];
+        button.bordered = NO;
+        button.wantsLayer = YES;
+        button.layer.cornerRadius = 4;
+        button.alignment = NSTextAlignmentLeft;
+        button.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+        [sidebar addArrangedSubview:button];
+        [button.widthAnchor constraintEqualToAnchor:self.search.widthAnchor].active = YES;
+        [button.heightAnchor constraintEqualToConstant:25].active = YES;
+        [self.navigation addObject:button];
+        if ([group isEqual:@"補正FIR"] || [group isEqual:@"EQ バンド 5"] || [group isEqual:@"USB転送・復帰"])
+            [sidebar setCustomSpacing:10 afterView:button];
     }
-    self.section.target = self;
-    self.section.action = @selector(changeSection:);
-    [layout addArrangedSubview:self.section];
+    NSScrollView *navigationScroll = [NSScrollView new];
+    navigationScroll.documentView = sidebar;
+    navigationScroll.hasVerticalScroller = YES;
+    navigationScroll.autohidesScrollers = YES;
+    navigationScroll.drawsBackground = NO;
+    navigationScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [sidebar.topAnchor constraintEqualToAnchor:navigationScroll.contentView.topAnchor].active = YES;
+    [sidebar.leadingAnchor constraintEqualToAnchor:navigationScroll.contentView.leadingAnchor].active = YES;
+    [sidebar.widthAnchor constraintEqualToConstant:208].active = YES;
+
+    NSView *layout = [NSView new];
+    layout.translatesAutoresizingMaskIntoConstraints = NO;
+    NSStackView *header = [self stackWithSpacing:5];
+    NSStackView *footer = [self stackWithSpacing:7];
+    self.heading = textLabel(@"", 22, NSFontWeightSemibold);
+    self.summary = textLabel(@"", 12, NSFontWeightMedium);
+    self.summary.textColor = NSColor.secondaryLabelColor;
+    [header addArrangedSubview:self.heading];
+    [header addArrangedSubview:self.summary];
     self.scroll = [NSScrollView new];
+    self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
     self.scroll.hasVerticalScroller = YES;
     self.scroll.autohidesScrollers = YES;
     self.scroll.borderType = NSBezelBorder;
-    self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    [layout addArrangedSubview:self.scroll];
-    [self.scroll.widthAnchor constraintEqualToAnchor:layout.widthAnchor].active = YES;
-    [self.scroll setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationVertical];
-    self.status = textLabel(@"", 12, NSFontWeightMedium);
-    [layout addArrangedSubview:self.status];
-    [self.status.widthAnchor constraintEqualToAnchor:layout.widthAnchor].active = YES;
-    NSButton *apply = [NSButton buttonWithTitle:@"次回再生に適用" target:self action:@selector(apply:)];
-    NSStackView *actions = [NSStackView stackViewWithViews:@[
-        [NSButton buttonWithTitle:@"ドライバから読み込む" target:self action:@selector(loadDriver:)],
-        [NSButton buttonWithTitle:@"初期値に戻す" target:self action:@selector(reset:)],
-        [NSButton buttonWithTitle:@"開く…" target:self action:@selector(importSettings:)],
-        [NSButton buttonWithTitle:@"保存…" target:self action:@selector(exportSettings:)],
-        apply
+    [layout addSubview:header];
+    [layout addSubview:self.scroll];
+    [layout addSubview:footer];
+    [NSLayoutConstraint activateConstraints:@[
+        [header.topAnchor constraintEqualToAnchor:layout.topAnchor constant:17],
+        [header.leadingAnchor constraintEqualToAnchor:layout.leadingAnchor constant:22],
+        [self.scroll.topAnchor constraintEqualToAnchor:header.bottomAnchor constant:11],
+        [self.scroll.leadingAnchor constraintEqualToAnchor:header.leadingAnchor],
+        [self.scroll.trailingAnchor constraintEqualToAnchor:layout.trailingAnchor constant:-22],
+        [self.scroll.bottomAnchor constraintEqualToAnchor:footer.topAnchor constant:-10],
+        [footer.leadingAnchor constraintEqualToAnchor:self.scroll.leadingAnchor],
+        [footer.trailingAnchor constraintEqualToAnchor:self.scroll.trailingAnchor],
+        [footer.bottomAnchor constraintEqualToAnchor:layout.bottomAnchor constant:-14]
     ]];
-    [layout addArrangedSubview:actions];
+    self.diagnostics = textLabel(@"", 11, NSFontWeightMedium);
+    self.diagnostics.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
+    self.diagnostics.textColor = NSColor.secondaryLabelColor;
+    self.status = textLabel(@"", 11, NSFontWeightMedium);
+    for (NSTextField *line in @[self.diagnostics, self.status]) {
+        [footer addArrangedSubview:line];
+        [line.widthAnchor constraintEqualToAnchor:self.scroll.widthAnchor].active = YES;
+    }
+    NSPopUpButton *presets = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
+    [presets addItemWithTitle:@"設定ファイルと復元"];
+    NSArray *commands = @[@"開く…", @"保存…", @"ドライバから再読み込み", @"初期値に戻す"];
+    SEL selectors[] = {@selector(importSettings:), @selector(exportSettings:),
+                       @selector(loadDriver:), @selector(reset:)};
+    for (NSUInteger i = 0; i < commands.count; ++i) {
+        [presets addItemWithTitle:commands[i]];
+        NSMenuItem *item = presets.lastItem;
+        item.target = self;
+        item.action = selectors[i];
+    }
+    self.applyButton = [NSButton buttonWithTitle:@"次回再生に適用" target:self action:@selector(apply:)];
+    self.applyButton.keyEquivalent = @"\r";
+    self.applyButton.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    NSView *spacer = [NSView new];
+    NSStackView *actions = [NSStackView stackViewWithViews:@[presets, spacer, self.applyButton]];
+    actions.distribution = NSStackViewDistributionFill;
+    [spacer setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [footer addArrangedSubview:actions];
+    [actions.widthAnchor constraintEqualToAnchor:self.scroll.widthAnchor].active = YES;
+
+    NSBox *divider = [NSBox new];
+    divider.boxType = NSBoxSeparator;
+    divider.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:navigationScroll];
+    [content addSubview:divider];
+    [content addSubview:layout];
+    [NSLayoutConstraint activateConstraints:@[
+        [navigationScroll.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
+        [navigationScroll.topAnchor constraintEqualToAnchor:content.topAnchor],
+        [navigationScroll.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+        [navigationScroll.widthAnchor constraintEqualToConstant:208],
+        [divider.leadingAnchor constraintEqualToAnchor:navigationScroll.trailingAnchor],
+        [divider.widthAnchor constraintEqualToConstant:1],
+        [divider.topAnchor constraintEqualToAnchor:content.topAnchor],
+        [divider.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+        [layout.leadingAnchor constraintEqualToAnchor:divider.trailingAnchor],
+        [layout.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
+        [layout.topAnchor constraintEqualToAnchor:content.topAnchor],
+        [layout.bottomAnchor constraintEqualToAnchor:content.bottomAnchor]
+    ]];
+    NSMenu *menu = [NSMenu new];
+    NSMenuItem *app = [NSMenuItem new], *edit = [NSMenuItem new];
+    [menu addItem:app];
+    [menu addItem:edit];
+    app.submenu = [[NSMenu alloc] initWithTitle:@"DS-DAC-100"];
+    [app.submenu addItemWithTitle:@"終了" action:@selector(terminate:) keyEquivalent:@"q"];
+    edit.submenu = [[NSMenu alloc] initWithTitle:@"編集"];
+    [edit.submenu addItemWithTitle:@"カット" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit.submenu addItemWithTitle:@"コピー" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit.submenu addItemWithTitle:@"ペースト" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit.submenu addItemWithTitle:@"すべてを選択" action:@selector(selectAll:) keyEquivalent:@"a"];
+    NSMenuItem *find = [edit.submenu addItemWithTitle:@"設定を検索" action:@selector(focusSearch:) keyEquivalent:@"f"];
+    find.target = self;
+    NSApp.mainMenu = menu;
     [self loadDriver:nil];
     [self refresh:nil];
     [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(refresh:) userInfo:nil repeats:YES];
-    [self.window center];
+    if (![self.window setFrameUsingName:@"DSDACSettingsWorkspace"]) [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
 
+- (NSStackView *)stackWithSpacing:(CGFloat)spacing {
+    NSStackView *stack = [SettingsRows new];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = spacing;
+    stack.distribution = NSStackViewDistributionFill;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    return stack;
+}
+
+- (BOOL)matches:(NSDictionary *)item {
+    if (!self.query.length) return [item[@"group"] isEqual:self.group];
+    NSString *haystack = [NSString stringWithFormat:@"%@ %@ %@ %@ %@", item[@"group"], item[@"title"],
+        item[@"help"], item[@"key"] ?: @"", [item[@"labels"] componentsJoinedByString:@" "] ?: @""];
+    for (NSString *term in [self.query componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet]) {
+        if (term.length && [haystack rangeOfString:term options:NSCaseInsensitiveSearch |
+            NSDiacriticInsensitiveSearch | NSWidthInsensitiveSearch].location == NSNotFound) return NO;
+    }
+    return YES;
+}
+
 - (void)render {
     [self.controls removeAllObjects];
-    self.rows = [SettingsRows new];
-    self.rows.orientation = NSUserInterfaceLayoutOrientationVertical;
-    self.rows.alignment = NSLayoutAttributeLeading;
-    self.rows.spacing = 8;
-    self.rows.edgeInsets = NSEdgeInsetsMake(16, 19, 16, 19);
-    self.rows.translatesAutoresizingMaskIntoConstraints = NO;
+    for (NSButton *button in self.navigation) {
+        BOOL selected = !self.query.length && [button.title isEqual:self.group];
+        button.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
+        button.layer.backgroundColor = selected ? [NSColor colorWithSRGBRed:.16 green:.31 blue:.46 alpha:1].CGColor : nil;
+    }
+    self.heading.stringValue = self.query.length ? @"検索結果" : self.group ?: @"設定";
+    self.rows = [self stackWithSpacing:1];
+    self.rows.edgeInsets = NSEdgeInsetsMake(3, 15, 3, 15);
     self.scroll.documentView = self.rows;
     NSClipView *clip = self.scroll.contentView;
     [NSLayoutConstraint activateConstraints:@[
@@ -130,61 +247,88 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         [self.rows.leadingAnchor constraintEqualToAnchor:clip.leadingAnchor],
         [self.rows.widthAnchor constraintEqualToAnchor:clip.widthAnchor]
     ]];
+    NSUInteger shown = 0;
     for (NSDictionary *item in self.schema) {
-        if (![item[@"group"] isEqual:self.section.titleOfSelectedItem]) continue;
+        if (![self matches:item]) continue;
+        if (shown++) {
+            NSBox *divider = [NSBox new];
+            divider.boxType = NSBoxSeparator;
+            [self.rows addArrangedSubview:divider];
+            [divider.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-30].active = YES;
+        }
         NSString *key = item[@"key"];
         NSControl *editor = nil;
-        if (item[@"values"]) {
+        NSArray *labels = item[@"labels"];
+        if ([labels isEqual:@[@"オフ", @"オン"]] && [item[@"values"] isEqual:@[@0, @1]]) {
+            NSSwitch *toggle = [NSSwitch new];
+            toggle.state = [self.draft[key] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+            editor = toggle;
+        } else if (labels) {
             NSPopUpButton *choice = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-            [choice addItemsWithTitles:item[@"labels"]];
+            [choice addItemsWithTitles:labels];
             NSUInteger index = [item[@"values"] indexOfObject:self.draft[key]];
             if (index != NSNotFound) [choice selectItemAtIndex:index];
             editor = choice;
         } else if (key) {
             NSTextField *field = [NSTextField textFieldWithString:[self.draft[key] description] ?: @""];
-            field.accessibilityLabel = item[@"title"];
-            field.placeholderString = [item[@"kind"] isEqual:@"fir"] ? @"例  1, 0.02, -0.01" : nil;
+            field.placeholderString = [item[@"kind"] isEqual:@"fir"] ? @"1, 0.02, -0.01" : nil;
+            field.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
             editor = field;
         }
-        NSTextField *title = textLabel(item[@"title"], 14, NSFontWeightSemibold);
-        [self.rows addArrangedSubview:title];
+        NSStackView *card = [self stackWithSpacing:5];
+        card.edgeInsets = NSEdgeInsetsMake(9, 0, 9, 0);
+        NSString *name = self.query.length ? [NSString stringWithFormat:@"%@  ›  %@", item[@"group"], item[@"title"]] : item[@"title"];
+        NSTextField *title = textLabel(name, 13, NSFontWeightSemibold);
+        NSView *space = [NSView new];
+        BOOL wide = [item[@"kind"] isEqual:@"fir"];
+        NSStackView *line = [NSStackView stackViewWithViews:editor && !wide ? @[title, space, editor] : @[title]];
+        line.alignment = NSLayoutAttributeCenterY;
+        [card addArrangedSubview:line];
+        [line.widthAnchor constraintEqualToAnchor:card.widthAnchor].active = YES;
         if (editor) {
             self.controls[key] = editor;
-            [self.rows addArrangedSubview:editor];
-            if ([editor isKindOfClass:NSTextField.class]) {
-                CGFloat width = [item[@"kind"] isEqual:@"fir"] ? 435 : 115;
-                [editor.widthAnchor constraintEqualToConstant:width].active = YES;
+            editor.accessibilityLabel = item[@"title"];
+            editor.toolTip = item[@"help"];
+            editor.controlSize = NSControlSizeSmall;
+            if (wide) {
+                [card addArrangedSubview:editor];
+                [editor.widthAnchor constraintEqualToAnchor:card.widthAnchor].active = YES;
+            } else if ([editor isKindOfClass:NSTextField.class]) {
+                [editor.widthAnchor constraintEqualToConstant:90].active = YES;
             }
         }
         NSString *help = item[@"help"];
         if (item[@"min"]) {
-            help = [help stringByAppendingFormat:@"\n設定範囲 %@ 〜 %@　｜　初期値 %@",
+            help = [help stringByAppendingFormat:@"  ［%@ 〜 %@ ／ 初期値 %@］",
                 item[@"min"], item[@"max"], item[@"default"]];
         }
         NSTextField *description = textLabel(help, 12, NSFontWeightRegular);
         description.textColor = NSColor.secondaryLabelColor;
-        [self.rows addArrangedSubview:description];
-        [description.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-38].active = YES;
-        [self.rows setCustomSpacing:20 afterView:description];
+        [card addArrangedSubview:description];
+        [description.widthAnchor constraintEqualToAnchor:card.widthAnchor].active = YES;
+        [self.rows addArrangedSubview:card];
+        [card.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-30].active = YES;
     }
+    self.summary.stringValue = shown ? [NSString stringWithFormat:@"%lu項目", (unsigned long)shown] : @"一致する設定がありません";
     [clip scrollToPoint:NSZeroPoint];
     [self.scroll reflectScrolledClipView:clip];
 }
 
 - (BOOL)collect {
-    [self.window makeFirstResponder:nil];
     NSMutableDictionary *updated = [self.draft mutableCopy];
     for (NSDictionary *item in self.schema) {
         NSString *key = item[@"key"];
         NSControl *editor = key ? self.controls[key] : nil;
         if (!editor) continue;
-        if ([editor isKindOfClass:NSPopUpButton.class]) {
+        if ([editor isKindOfClass:NSSwitch.class]) {
+            updated[key] = @([(NSSwitch *)editor state] == NSControlStateValueOn ? 1 : 0);
+        } else if ([editor isKindOfClass:NSPopUpButton.class]) {
             NSInteger index = [(NSPopUpButton *)editor indexOfSelectedItem];
             if (index >= 0) updated[key] = item[@"values"][index];
         } else if ([item[@"kind"] isEqual:@"fir"]) {
-            updated[key] = editor.stringValue;
+            updated[key] = editor.currentEditor ? editor.currentEditor.string : editor.stringValue;
         } else {
-            NSScanner *scanner = [NSScanner scannerWithString:editor.stringValue];
+            NSScanner *scanner = [NSScanner scannerWithString:editor.currentEditor ? editor.currentEditor.string : editor.stringValue];
             double value;
             if (![scanner scanDouble:&value] || !scanner.isAtEnd || !isfinite(value)) {
                 self.status.stringValue = [NSString stringWithFormat:@"「%@」に数値を入力してください。", item[@"title"]];
@@ -208,21 +352,35 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     return YES;
 }
 
-- (void)changeSection:(NSPopUpButton *)sender {
-    NSString *requested = sender.titleOfSelectedItem;
-    if ([self collect]) {
-        self.status.stringValue = @"";
-        [self render];
-    } else {
-        for (NSDictionary *item in self.schema) {
-            NSString *key = item[@"key"];
-            if (key && self.controls[key]) {
-                [sender selectItemWithTitle:item[@"group"]];
-                return;
-            }
-        }
-        [sender selectItemWithTitle:requested];
+- (void)changeSection:(NSButton *)sender {
+    if (![self collect]) {
+        sender.state = !self.query.length && [sender.title isEqual:self.group] ? NSControlStateValueOn : NSControlStateValueOff;
+        return;
     }
+    self.group = sender.title;
+    self.query = @"";
+    self.search.stringValue = @"";
+    self.status.stringValue = @"";
+    [self render];
+}
+
+- (void)focusSearch:(id)sender {
+    (void)sender;
+    [self.window makeFirstResponder:self.search];
+    [self.search selectText:nil];
+}
+
+- (void)searchChanged:(id)sender {
+    (void)sender;
+    NSString *query = [self.search.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([query isEqual:self.query] || ![self collect]) return;
+    self.query = query;
+    self.status.stringValue = @"";
+    [self render];
+}
+
+- (void)controlTextDidChange:(NSNotification *)notification {
+    if (notification.object == self.search) [self searchChanged:self.search];
 }
 
 - (void)loadDriver:(id)sender {
