@@ -203,6 +203,16 @@ static NSButton *button(NSString *title,id target,SEL action) {
     return [NSButton buttonWithTitle:title target:target action:action];
 }
 
+static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SEL action) {
+    PanelButton *control=[PanelButton new];
+    control.title=title;
+    control.engraving=engraving;
+    control.bordered=NO;
+    control.target=target;
+    control.action=action;
+    return control;
+}
+
 @interface Settings : NSObject
 @property NSPopUpButton *phase;
 @property NSButton *dither,*mono,*swap,*invert,*impulseButton;
@@ -307,7 +317,8 @@ static NSButton *button(NSString *title,id target,SEL action) {
 
 @interface Studio : NSObject <NSApplicationDelegate,NSWindowDelegate>
 @property NSWindow *window,*settingsWindow;
-@property NSButton *openButton,*startButton,*stopButton,*match;
+@property PanelButton *openButton,*startButton,*stopButton;
+@property NSButton *match;
 @property NSTextField *status,*detailStatus;
 @property FrontPanel *panel;
 @property NSTimer *panelTimer;
@@ -325,9 +336,9 @@ static NSButton *button(NSString *title,id target,SEL action) {
     (void)note;
     self.settings=@[[Settings new],[Settings new]];
     [self.settings[1].phase selectItemAtIndex:2];
-    self.openButton=button(@"音源を開く…",self,@selector(open:));
-    self.startButton=button(@"再生",self,@selector(playPause:));
-    self.stopButton=button(@"停止",self,@selector(stop:));
+    self.openButton=panelButton(@"音源", @"↑",self,@selector(open:));
+    self.startButton=panelButton(@"再生", @"▶",self,@selector(playPause:));
+    self.stopButton=panelButton(@"停止", @"■",self,@selector(stop:));
     self.startButton.enabled=NO;
     self.stopButton.enabled=NO;
     self.rate=[[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
@@ -357,7 +368,7 @@ static NSButton *button(NSString *title,id target,SEL action) {
     self.frequency=[ResponseView new];
     NSButton *preview=button(@"応答を表示",self,@selector(preview:));
     NSStackView *controls=stack(@[self.openButton,self.startButton,self.stopButton,label(@"出力"),self.rate,
-        self.selection,button(@"詳細設定…",self,@selector(showSettings:))],NSUserInterfaceLayoutOrientationHorizontal,9);
+        self.selection,panelButton(@"詳細設定", @"⋯",self,@selector(showSettings:))],NSUserInterfaceLayoutOrientationHorizontal,9);
     NSStackView *forms=stack(@[stack(@[label(@"プロファイル A"),self.settings[0].view],NSUserInterfaceLayoutOrientationVertical,7),
         stack(@[label(@"プロファイル B"),self.settings[1].view],NSUserInterfaceLayoutOrientationVertical,7)],
         NSUserInterfaceLayoutOrientationHorizontal,26);
@@ -370,7 +381,7 @@ static NSButton *button(NSString *title,id target,SEL action) {
     [self.panel addSubview:controls];
     [NSLayoutConstraint activateConstraints:@[
         [controls.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:25],
-        [controls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-36]
+        [controls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-29]
     ]];
     for (NSView *v in @[self.graph,self.frequency,self.detailStatus]) {
         [v.widthAnchor constraintEqualToConstant:660].active=YES;
@@ -448,6 +459,7 @@ static NSButton *button(NSString *title,id target,SEL action) {
         self.panel.leftVU=atomic_load(&session->meterTenths[0])/10.0;
         self.panel.rightVU=atomic_load(&session->meterTenths[1])/10.0;
         self.panel.progress=atomic_load(&session->positionPermille)/1000.0;
+        self.startButton.engraving=paused ? @"▶" : @"Ⅱ";
         self.startButton.title=paused ? @"再開" : @"一時停止";
         self.startButton.enabled=YES;
     }
@@ -644,6 +656,7 @@ static NSButton *button(NSString *title,id target,SEL action) {
             self.panel.leftVU=self.panel.rightVU=-20;
             self.panel.volume.enabled=YES;
             self.panel.nativeDSD=NO;
+            self.startButton.engraving=@"▶";
             self.startButton.title=@"再生";
             [self.panel setNeedsDisplay:YES];
             self.status.stringValue=message;

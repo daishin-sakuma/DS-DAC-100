@@ -5,6 +5,10 @@
 @property(nonatomic) double decibels;
 @end
 
+@interface PanelButton : NSButton
+@property(copy) NSString *engraving;
+@end
+
 @interface FrontPanel : NSView
 @property(readonly) VolumeKnob *volume;
 @property(copy) NSString *track;

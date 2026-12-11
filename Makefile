@@ -46,8 +46,9 @@ check: package
 STUDIO = dist/DSDAC Studio.app
 .PHONY: studio
 studio: build/dsdac-studio
-	mkdir -p "$(STUDIO)/Contents/MacOS"
+	mkdir -p "$(STUDIO)/Contents/MacOS" "$(STUDIO)/Contents/Resources"
 	cp src/Studio.plist "$(STUDIO)/Contents/Info.plist"
+	cp assets/Chassis.png assets/Hardware.png "$(STUDIO)/Contents/Resources/"
 	cp build/dsdac-studio "$(STUDIO)/Contents/MacOS/"
 	codesign --force --sign - "$(STUDIO)"
 	codesign --verify --strict --all-architectures "$(STUDIO)"
