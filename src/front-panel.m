@@ -429,6 +429,41 @@ static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active,BOOL
 }
 @end
 
+static void monitorLevelBar(NSRect rect,NSString *channel,double level) {
+    NSBezierPath *well=[NSBezierPath bezierPathWithRoundedRect:rect xRadius:3 yRadius:3];
+    [[[NSGradient alloc] initWithStartingColor:rgb(0x1b1d19) endingColor:rgb(0x30332d)]
+        drawInBezierPath:well angle:-90];
+    [rgb(0x53544b) setStroke];
+    well.lineWidth=.55;
+    [well stroke];
+
+    text(channel,NSMakeRect(NSMinX(rect)+6,NSMinY(rect)+9,11,11),8,0xcbcdc0,YES,NSTextAlignmentCenter);
+    NSRect track=NSMakeRect(NSMinX(rect)+23,NSMinY(rect)+12,NSWidth(rect)-34,7);
+    static const unsigned segments=36;
+    double fraction=fmin(1,fmax(0,(level+40)/43));
+    CGFloat pitch=NSWidth(track)/segments;
+    for (unsigned index=0;index<segments;++index) {
+        double threshold=-40+43.0*(index+1)/segments;
+        BOOL lit=(index+1)<=fraction*segments;
+        unsigned color=threshold>0 ? (lit ? 0xe47654 : 0x4a3028) :
+            threshold>=-3 ? (lit ? 0xe5b961 : 0x49402c) : (lit ? 0xa8be80 : 0x363d2e);
+        NSRect segment=NSMakeRect(NSMinX(track)+index*pitch,NSMinY(track),pitch-1.05,NSHeight(track));
+        [rgb(color) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:segment xRadius:.6 yRadius:.6] fill];
+        if (lit) {
+            [[rgb(color) colorWithAlphaComponent:.25] setFill];
+            NSRectFill(NSMakeRect(NSMinX(segment),NSMaxY(segment),NSWidth(segment),1));
+        }
+    }
+    const int marks[]={-40,-20,-10,0,3};
+    for (unsigned index=0;index<sizeof marks/sizeof *marks;++index) {
+        int mark=marks[index];
+        CGFloat x=NSMinX(track)+NSWidth(track)*(mark+40)/43;
+        NSString *label=mark>0 ? @"+3" : [NSString stringWithFormat:@"%d",mark];
+        text(label,NSMakeRect(x-8,NSMinY(rect)+1,16,10),6,0xa0a297,YES,NSTextAlignmentCenter);
+    }
+}
+
 @implementation MonitorPanel
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self=[super initWithFrame:frame])) {
@@ -527,11 +562,8 @@ static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active,BOOL
     double reference=self.referenceMode.state==NSControlStateValueOn ? VUAlternateReferenceDBFS : VUReferenceDBFS;
     text([NSString stringWithFormat:@"0 VU = %+.1f dBFS",reference-self.trimKnob.decibels],
          NSMakeRect(621,23,140,13),9,0x393a33,YES,NSTextAlignmentCenter);
-    NSRect display=NSMakeRect(30,21,568,25);
-    NSBezierPath *inlay=[NSBezierPath bezierPathWithRoundedRect:display xRadius:3 yRadius:3];
-    [[[NSGradient alloc] initWithStartingColor:rgb(0x1a1d1b) endingColor:rgb(0x373834)]
-         drawInBezierPath:inlay angle:-90];
-    text(self.status,NSInsetRect(display,9,5),10,0xdadecf,YES,NSTextAlignmentLeft);
+    monitorLevelBar(NSMakeRect(22,21,286,25),@"L",self.leftVU);
+    monitorLevelBar(NSMakeRect(320,21,282,25),@"R",self.rightVU);
     [NSGraphicsContext restoreGraphicsState];
 }
 @end
