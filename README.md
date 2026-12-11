@@ -2,6 +2,18 @@
 
 DS-DAC-100 を「DS-DAC-100」というステレオ出力として Core Audio に登録する非公式ドライバ。システム音や音楽アプリから 24-bit PCM を再生できる。対応するサンプルレートは 44.1、48、88.2、96、176.4、192 kHz。
 
+## 対象 macOS
+
+KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対象外](https://www.korg.com/jp/support/download/software/0/528/4476/) としている。0.1.4 のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
+
+| macOS | 対象 CPU | 実機での確認 |
+| --- | --- | --- |
+| Catalina 10.15 | Intel | 未実施 |
+| Big Sur 11、Monterey 12、Ventura 13、Sonoma 14、Sequoia 15、Tahoe 26 | Intel / Apple シリコン | 未実施 |
+| Golden Gate 27 | Apple シリコン | 27.2.1 で確認 |
+
+バイナリの最小 OS は Intel が 10.15、Apple シリコンが 11.0。上表の未確認環境では、HAL ドライバの読み込みから USB 再生までの実機試験が残っている。
+
 ## インストールと再生
 
 1. 対象の Mac で `dist/DS-DAC-100.pkg` を開き、インストーラの指示に従う。Apple シリコン用と Intel 用を両方含む。パッケージはローカル作成の未署名版。ドライバ本体にはアドホック署名がある。
@@ -19,7 +31,7 @@ DS-DAC-100 を「DS-DAC-100」というステレオ出力として Core Audio �
 | --- | --- |
 | Apple シリコン・Golden Gate 27.2.1 | 実機を初期化し、システムのサウンド出力一覧に登録。インストール済みドライバで PCM の全 6 レートについて再生開始・I/O・停止を確認。48 kHz の左右同相信号で、直接再生と通常の Core Audio 再生の両方をヘッドホンでユーザーが聴取。 |
 | Golden Gate・DSF | DSD64 と DSD128 のステレオ無音 DSF 各 1 秒で、USB 転送と機器からのフィードバックを確認。音楽データの聴取・ビット精度は未検証。 |
-| Intel・Big Sur 11 / Monterey 12 | x86_64 スライスの最小 OS は 11.0。Rosetta 上の x86_64 診断ツールが実機を検出。対象 OS を搭載した Intel Mac でのインストール・聴取は未検証。 |
+| Intel・Big Sur 11 / Monterey 12 | x86_64 スライスの最小 OS は 0.1.4 で 10.15。Rosetta 上の x86_64 診断ツールが実機を検出。対象 OS を搭載した Intel Mac でのインストール・聴取は未検証。 |
 
 0.1.1 では、USB 転送が期限に遅れた際に送信が終了する問題を修正。旧版は 44.1 kHz の実機試験で約 9.7 秒後に停止した。修正版で直接 USB 転送を 60 秒間、インストール済み Core Audio 経由の再生を 90 秒間確認した。再試験は `build/test-system --seconds 90`。
 

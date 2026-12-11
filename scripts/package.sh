@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/root" dist
 ditto build/DSDAC.driver "$work/root/DSDAC.driver"
 pkgbuild --root "$work/root" --component-plist /dev/stdin --identifier local.dsdac100.driver.pkg \
-    --version 0.1.3 --ownership recommended --install-location /Library/Audio/Plug-Ins/HAL \
+    --version 0.1.4 --ownership recommended --install-location /Library/Audio/Plug-Ins/HAL \
     "$work/driver.pkg" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><array><dict>
@@ -19,7 +19,7 @@ pkgbuild --root "$work/root" --component-plist /dev/stdin --identifier local.dsd
 PLIST
 cat > "$work/requirements.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>arch</key><array><string>arm64</string><string>x86_64</string></array><key>os</key><array><string>11.0</string></array></dict></plist>
+<plist version="1.0"><dict><key>arch</key><array><string>arm64</string><string>x86_64</string></array><key>os</key><array><string>10.15</string></array></dict></plist>
 PLIST
 productbuild --product "$work/requirements.plist" --package "$work/driver.pkg" dist/DS-DAC-100.pkg
 pkgutil --payload-files dist/DS-DAC-100.pkg

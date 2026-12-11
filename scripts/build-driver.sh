@@ -11,10 +11,10 @@ fi
 [[ $(git -C "$lib" rev-parse HEAD) == "$revision" ]]
 d=build/DSDAC.driver/Contents
 mkdir -p "$d/MacOS" "$d/Resources" build/obj
-arch=(-arch arm64 -arch x86_64 -mmacosx-version-min=11.0)
+arch=(-Werror=unguarded-availability -arch arm64 -arch x86_64 -Xarch_arm64 -mmacosx-version-min=11.0 -Xarch_x86_64 -mmacosx-version-min=10.15)
 for f in "$lib"/src/*.cpp; do
     o=build/obj/$(basename "$f" .cpp).o
-    if [[ ! -f "$o" || "$f" -nt "$o" ]]; then
+    if [[ ! -f "$o" || "$f" -nt "$o" || scripts/build-driver.sh -nt "$o" ]]; then
         xcrun clang++ -O2 -std=c++17 "${arch[@]}" -I"$lib/include" -c "$f" -o "$o"
     fi
 done

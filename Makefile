@@ -1,4 +1,4 @@
-ARCHS = -arch arm64 -arch x86_64 -mmacosx-version-min=11.0
+ARCHS = -arch arm64 -arch x86_64 -Xarch_arm64 -mmacosx-version-min=11.0 -Xarch_x86_64 -mmacosx-version-min=10.15
 OBJC = xcrun clang -Wall -Wextra -Werror -fobjc-arc $(ARCHS)
 USB = -framework Foundation -framework IOKit -framework IOUSBHost
 all: build/probe build/bootstrap build/test-stream build/play-file
