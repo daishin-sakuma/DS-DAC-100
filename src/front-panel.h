@@ -12,6 +12,10 @@
 @property(copy) NSString *engraving;
 @end
 
+@interface PanelToggle : NSButton
+@property(copy) NSString *offLabel,*onLabel;
+@end
+
 @interface FrontPanel : NSView
 @property(readonly) VolumeKnob *volume;
 @property(readonly) VUTrimKnob *trimKnob;

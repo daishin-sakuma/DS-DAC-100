@@ -154,6 +154,40 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 }
 @end
 
+@implementation PanelToggle
+- (NSSize)intrinsicContentSize { return NSMakeSize(45,41); }
+- (BOOL)isFlipped { return YES; }
+- (void)setState:(NSControlStateValue)state {
+    [super setState:state];
+    [self setNeedsDisplay:YES];
+}
+- (void)setEnabled:(BOOL)enabled {
+    [super setEnabled:enabled];
+    [self setNeedsDisplay:YES];
+}
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    double width=NSWidth(self.bounds);
+    BOOL on=self.state==NSControlStateValueOn;
+    NSRect slot=NSMakeRect((width-30)/2,13,30,13);
+    NSBezierPath *recess=[NSBezierPath bezierPathWithRoundedRect:slot xRadius:3 yRadius:3];
+    [rgb(self.enabled ? 0x55534d : 0x838078) setFill]; [recess fill];
+    NSRect lever=NSMakeRect(NSMinX(slot)+(on ? 16 : 2),NSMinY(slot)+2,12,9);
+    NSBezierPath *metal=[NSBezierPath bezierPathWithRoundedRect:lever xRadius:1.5 yRadius:1.5];
+    [[[NSGradient alloc] initWithStartingColor:rgb(0xbab8b0) endingColor:rgb(0x77746d)]
+         drawInBezierPath:metal angle:90];
+    unsigned ink=self.enabled ? 0x373630 : 0x716e66;
+    if (self.window.firstResponder==self && self.window.keyWindow) {
+        [NSGraphicsContext saveGraphicsState];
+        NSSetFocusRingStyle(NSFocusRingOnly);
+        [recess fill];
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    text(self.title,NSMakeRect(0,1,width,11),8,ink,YES,NSTextAlignmentCenter);
+    text(on ? self.onLabel : self.offLabel,NSMakeRect(0,27,width,12),8,ink,YES,NSTextAlignmentCenter);
+}
+@end
+
 static double meterAngle(double vu) {
     return 145-106*vuDeflection(fmin(3,vu))/vuDeflection(3);
 }

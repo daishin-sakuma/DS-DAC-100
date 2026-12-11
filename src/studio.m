@@ -263,6 +263,21 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     return control;
 }
 
+static PanelToggle *panelToggle(NSString *title,NSString *off,NSString *on,
+                                NSString *description,id target,SEL action) {
+    PanelToggle *control=[PanelToggle new];
+    [control setButtonType:NSButtonTypeSwitch];
+    control.title=title;
+    control.offLabel=off;
+    control.onLabel=on;
+    control.toolTip=description;
+    control.accessibilityLabel=description;
+    control.bordered=NO;
+    control.target=target;
+    control.action=action;
+    return control;
+}
+
 @interface Settings : NSObject
 @property NSPopUpButton *phase;
 @property NSButton *dither,*mono,*swap,*invert,*impulseButton;
@@ -369,6 +384,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
 @property NSWindow *window,*settingsWindow;
 @property PanelButton *openButton,*startButton,*stopButton,*profileButton;
 @property NSButton *match,*truePeak;
+@property PanelToggle *positionToggle,*truePeakToggle,*referenceToggle;
 @property NSPopUpButton *vuPosition,*vuReference;
 @property NSSlider *vuTrim;
 @property NSTextField *vuTrimLabel;
@@ -439,6 +455,20 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
         option.target=self;
         option.action=@selector(meterOptionsChanged:);
     }
+    self.positionToggle=panelToggle(@"VU TAP",@"PRE",@"POST",@"VU測定位置：音量ノブの前／後",
+        self,@selector(frontMeterChanged:));
+    self.truePeakToggle=panelToggle(@"TP",@"OFF",@"ON",@"True Peak推定：オフ／オン",
+        self,@selector(frontMeterChanged:));
+    self.referenceToggle=panelToggle(@"0 VU",@"−18",@"−20",@"0 VUのデジタル校正：−18／−20 dBFS",
+        self,@selector(frontMeterChanged:));
+    NSStackView *meterControls=stack(@[self.positionToggle,self.truePeakToggle,self.referenceToggle],
+        NSUserInterfaceLayoutOrientationHorizontal,4);
+    meterControls.translatesAutoresizingMaskIntoConstraints=NO;
+    [self.panel addSubview:meterControls];
+    [NSLayoutConstraint activateConstraints:@[
+        [meterControls.centerXAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:694],
+        [meterControls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-65]
+    ]];
     [self meterOptionsChanged:nil];
     self.status=label(@"DS-DAC-100をUSBで接続し、ほかのアプリでのDAC再生を停止してください。");
     self.detailStatus=label(@"");
@@ -568,6 +598,12 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     if (self.truePeak.state==NSControlStateValueOn) options|=MeterTruePeak;
     return options;
 }
+- (void)frontMeterChanged:(PanelToggle *)sender {
+    if (sender==self.positionToggle) [self.vuPosition selectItemAtIndex:sender.state==NSControlStateValueOn ? 1 : 0];
+    if (sender==self.truePeakToggle) self.truePeak.state=sender.state;
+    if (sender==self.referenceToggle) [self.vuReference selectItemAtIndex:sender.state==NSControlStateValueOn ? 1 : 0];
+    [self meterOptionsChanged:nil];
+}
 - (void)meterOptionsChanged:(id)sender {
     (void)sender;
     unsigned options=self.meterOptions;
@@ -575,6 +611,9 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     [defaults setBool:(options&MeterPostFader)!=0 forKey:@"VUPostFader"];
     [defaults setBool:(options&MeterReference20)!=0 forKey:@"VUReference20"];
     [defaults setBool:(options&MeterTruePeak)!=0 forKey:@"UseTruePeak"];
+    self.positionToggle.state=(options&MeterPostFader) ? NSControlStateValueOn : NSControlStateValueOff;
+    self.truePeakToggle.state=(options&MeterTruePeak) ? NSControlStateValueOn : NSControlStateValueOff;
+    self.referenceToggle.state=(options&MeterReference20) ? NSControlStateValueOn : NSControlStateValueOff;
     self.panel.postFader=(options&MeterPostFader)!=0;
     self.panel.truePeak=(options&MeterTruePeak)!=0;
     self.panel.referenceDBFS=options&MeterReference20 ? VUAlternateReferenceDBFS : VUReferenceDBFS;
@@ -739,6 +778,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     self.panel.track=url.lastPathComponent;
     self.panel.nativeDSD=dsd;
     self.panel.trimKnob.enabled=!dsd;
+    self.positionToggle.enabled=self.truePeakToggle.enabled=self.referenceToggle.enabled=!dsd;
     self.panel.volume.enabled=!dsd;
     self.panel.transport=@"準備中";
     self.panel.notice=nil;
@@ -808,6 +848,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
             self.panel.volume.enabled=YES;
             self.panel.nativeDSD=NO;
             self.panel.trimKnob.enabled=YES;
+            self.positionToggle.enabled=self.truePeakToggle.enabled=self.referenceToggle.enabled=YES;
             self.startButton.engraving=@"▶";
             self.startButton.title=@"再生";
             [self.panel setNeedsDisplay:YES];
