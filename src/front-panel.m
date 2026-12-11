@@ -195,9 +195,16 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 - (NSSize)intrinsicContentSize { return NSMakeSize(55,63); }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return self.enabled; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
+- (NSRect)clickArea {
+    return NSIntersectionRect(self.bounds,NSMakeRect(NSMidX(self.bounds)-15,9,30,53));
+}
+- (NSView *)hitTest:(NSPoint)point {
+    NSPoint local=[self convertPoint:point fromView:self.superview];
+    return NSPointInRect(local,self.clickArea) ? [super hitTest:point] : nil;
+}
 - (void)resetCursorRects {
     [super resetCursorRects];
-    if (self.enabled) [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor];
+    if (self.enabled) [self addCursorRect:self.clickArea cursor:NSCursor.pointingHandCursor];
 }
 - (BOOL)isFlipped { return YES; }
 - (void)setState:(NSControlStateValue)state {
@@ -222,7 +229,7 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     [self.window makeFirstResponder:self];
     _keyboardFocus=NO;
     self.needsDisplay=YES;
-    BOOL lever=y>=20 && y<49;
+    BOOL lever=y>=20 && y<52;
     [self selectUpperPosition:lever ? self.state!=NSControlStateValueOn : y<20];
 }
 - (void)keyDown:(NSEvent *)event {
@@ -241,9 +248,9 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     NSImage *photo=switchLevers();
     NSSize original=photo.size;
     // Source crops use the same physical scale; extra pixels retain the soft outer shadow.
-    NSRect source=NSMakeRect(original.width*(on ? 318 : 1402)/2172,original.height*5/724,
-                             original.width*450/2172,original.height*714/724);
-    NSRect hardware=NSMakeRect(width/2-9.5,20,19,29);
+    NSRect source=NSMakeRect(original.width*(on ? 59 : 827)/1536,0,
+                             original.width*650/1536,original.height);
+    NSRect hardware=NSMakeRect(width/2-12,19,24,33);
     [photo drawInRect:hardware fromRect:source operation:NSCompositingOperationSourceOver
               fraction:self.enabled ? 1 : .5 respectFlipped:YES
                  hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
@@ -258,7 +265,7 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     }
     text(self.title,NSMakeRect(0,0,width,10),8,ink,YES,NSTextAlignmentCenter);
     text(self.onLabel,NSMakeRect(0,10,width,10),8,ink,YES,NSTextAlignmentCenter);
-    text(self.offLabel,NSMakeRect(0,49,width,10),8,ink,YES,NSTextAlignmentCenter);
+    text(self.offLabel,NSMakeRect(0,52,width,10),8,ink,YES,NSTextAlignmentCenter);
 }
 @end
 
@@ -561,7 +568,7 @@ static void monitorLevelBar(NSRect rect,NSString *channel,double level) {
          10,0x393a33,YES,NSTextAlignmentCenter);
     double reference=self.referenceMode.state==NSControlStateValueOn ? VUAlternateReferenceDBFS : VUReferenceDBFS;
     text([NSString stringWithFormat:@"0 VU = %+.1f dBFS",reference-self.trimKnob.decibels],
-         NSMakeRect(621,23,140,13),9,0x393a33,YES,NSTextAlignmentCenter);
+         NSMakeRect(621,20,140,13),9,0x393a33,YES,NSTextAlignmentCenter);
     monitorLevelBar(NSMakeRect(22,21,286,25),@"L",self.leftVU);
     monitorLevelBar(NSMakeRect(320,21,282,25),@"R",self.rightVU);
     [NSGraphicsContext restoreGraphicsState];
