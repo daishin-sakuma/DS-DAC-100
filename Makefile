@@ -52,7 +52,7 @@ studio: build/dsdac-studio
 	codesign --force --sign - "$(STUDIO)"
 	codesign --verify --strict --all-architectures "$(STUDIO)"
 
-build/dsdac-studio: src/studio.m src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h src/playback.h src/playback.m src/usb.m
+build/dsdac-studio: src/studio.m src/front-panel.m src/front-panel.h src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h src/playback.h src/playback.m src/usb.m
 	@mkdir -p build
 	$(OBJC) -O3 $(USB) -framework AppKit -framework AudioToolbox $(filter %.m %.c,$^) -o $@
 

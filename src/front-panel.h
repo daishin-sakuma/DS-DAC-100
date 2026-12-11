@@ -1,0 +1,15 @@
+#pragma once
+#import <AppKit/AppKit.h>
+
+@interface VolumeKnob : NSControl
+@property(nonatomic) double decibels;
+@end
+
+@interface FrontPanel : NSView
+@property(readonly) VolumeKnob *volume;
+@property(copy) NSString *track;
+@property(copy) NSString *format;
+@property(copy) NSString *transport;
+@property double leftVU,rightVU,progress;
+@property BOOL nativeDSD;
+@end

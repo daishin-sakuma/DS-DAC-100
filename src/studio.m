@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include "pcm-dsp.h"
 #include "dsf.h"
+#import "front-panel.h"
 
 static NSString *const firmware=@"/Library/Audio/Plug-Ins/HAL/DSDAC.driver/Contents/Resources/KORGUA";
 static const unsigned rates[]={44100,48000,88200,96000,176400,192000};
@@ -31,6 +32,11 @@ typedef struct {
     atomic_bool stop;
     atomic_uint selected;
     atomic_int started;
+    atomic_bool paused;
+    atomic_int gainTenths;
+    atomic_uint positionPermille;
+    atomic_int meterTenths[2];
+    double gain, power[2];
 } Session;
 
 static int keepPlaying(void *context) {
@@ -55,23 +61,39 @@ static void render(void *context,float *output,unsigned frames) {
     // Crossfade over 10 ms, retaining the same playback position.
     double target=atomic_load(&s->selected);
     const double step=100.0/s->rate;
+    bool paused=atomic_load_explicit(&s->paused,memory_order_relaxed);
+    double volume=paused ? 0 : pow(10,atomic_load_explicit(&s->gainTenths,memory_order_relaxed)/200.0);
+    double gainCoefficient=1-exp(-1/(0.006*s->rate));
+    double meterCoefficient=1-exp(-1/(0.065*s->rate));
     for (unsigned i=0;i<frames;++i) {
+        s->gain+=gainCoefficient*(volume-s->gain);
         if (s->mix<target) s->mix=fmin(target,s->mix+step);
         if (s->mix>target) s->mix=fmax(target,s->mix-step);
         for (unsigned c=0;c<2;++c) {
             size_t j=2*s->cursor+c;
             output[2*i+c]=0;
-            if (s->cursor>=s->pcm[0].frames) continue;
+            if ((paused && s->gain<0.001) || s->cursor>=s->pcm[0].frames) {
+                s->power[c]*=1-meterCoefficient;
+                continue;
+            }
             double sample=(1-s->mix)*s->trim[0]*s->pcm[0].samples[j]+s->mix*s->trim[1]*s->pcm[1].samples[j];
+            sample*=s->gain;
             double dither=(1-s->mix)*s->dither[0]+s->mix*s->dither[1];
             if (dither>0) {
                 double first=randomUnit(&s->noiseState),second=randomUnit(&s->noiseState);
                 sample=nearbyint(sample*8388608+dither*(first-second))/8388608;
             }
+            sample=fmax(-1,fmin(8388607.0/8388608,sample));
+            s->power[c]+=meterCoefficient*(sample*sample-s->power[c]);
             output[2*i+c]=(float)sample;
         }
-        if (s->cursor<s->pcm[0].frames) ++s->cursor;
+        if ((!paused || s->gain>=0.001) && s->cursor<s->pcm[0].frames) ++s->cursor;
     }
+    for (unsigned c=0;c<2;++c) {
+        double vu=10*log10(fmax(1e-12,s->power[c]))+18+10*log10(2);
+        atomic_store_explicit(&s->meterTenths[c],(int)lround(fmax(-20,fmin(3,vu))*10),memory_order_relaxed);
+    }
+    atomic_store_explicit(&s->positionPermille,(unsigned)(1000*s->cursor/s->pcm[0].frames),memory_order_relaxed);
 }
 
 static NSData *decode(NSURL *url,double *rate,NSString **message) {
@@ -279,7 +301,9 @@ static NSButton *button(NSString *title,id target,SEL action) {
 @interface Studio : NSObject <NSApplicationDelegate,NSWindowDelegate>
 @property NSWindow *window;
 @property NSButton *openButton,*startButton,*stopButton,*match;
-@property NSTextField *fileLabel,*status;
+@property NSTextField *status,*detailStatus;
+@property FrontPanel *panel;
+@property NSTimer *panelTimer;
 @property NSPopUpButton *rate,*transfer;
 @property NSSegmentedControl *selection;
 @property NSArray<Settings *> *settings;
@@ -294,7 +318,7 @@ static NSButton *button(NSString *title,id target,SEL action) {
     self.settings=@[[Settings new],[Settings new]];
     [self.settings[1].phase selectItemAtIndex:2];
     self.openButton=button(@"音源を開く…",self,@selector(open:));
-    self.startButton=button(@"再生",self,@selector(start:));
+    self.startButton=button(@"再生",self,@selector(playPause:));
     self.stopButton=button(@"停止",self,@selector(stop:));
     self.startButton.enabled=NO;
     self.stopButton.enabled=NO;
@@ -315,8 +339,14 @@ static NSButton *button(NSString *title,id target,SEL action) {
     NSInteger savedTransfer=[defaults integerForKey:@"TransferIndex"];
     if (savedTransfer>=0 && savedTransfer<self.transfer.numberOfItems) [self.transfer selectItemAtIndex:savedTransfer];
     if ([defaults objectForKey:@"Match"]) self.match.state=[defaults boolForKey:@"Match"];
-    self.fileLabel=label(@"音源が選択されていません");
+    self.panel=[[FrontPanel alloc] initWithFrame:NSMakeRect(0,0,688,351)];
+    [self.panel.widthAnchor constraintEqualToConstant:688].active=YES;
+    [self.panel.heightAnchor constraintEqualToConstant:351].active=YES;
+    self.panel.volume.target=self;
+    self.panel.volume.action=@selector(volumeChanged:);
+    if ([defaults objectForKey:@"VolumeDB"]) self.panel.volume.decibels=[defaults doubleForKey:@"VolumeDB"];
     self.status=label(@"DS-DAC-100をUSBで接続し、ほかのアプリでのDAC再生を停止してください。");
+    self.detailStatus=label(@"");
     self.graph=[ResponseView new];
     self.frequency=[ResponseView new];
     NSButton *preview=button(@"応答を表示",self,@selector(preview:));
@@ -325,26 +355,74 @@ static NSButton *button(NSString *title,id target,SEL action) {
     NSStackView *forms=stack(@[stack(@[label(@"プロファイル A"),self.settings[0].view],NSUserInterfaceLayoutOrientationVertical,7),
         stack(@[label(@"プロファイル B"),self.settings[1].view],NSUserInterfaceLayoutOrientationVertical,7)],
         NSUserInterfaceLayoutOrientationHorizontal,26);
-    NSStackView *content=stack(@[controls,self.fileLabel,forms,stack(@[label(@"USB転送"),self.transfer,self.match,preview],NSUserInterfaceLayoutOrientationHorizontal,12),
+    NSStackView *details=stack(@[forms,stack(@[label(@"USB転送"),self.transfer,self.match,preview],NSUserInterfaceLayoutOrientationHorizontal,12),
         label(@"インパルス応答（中央が入力時刻）"),self.graph,label(@"周波数応答（0 Hzから出力ナイキスト、−100〜+20 dB）"),
-        self.frequency,self.status],NSUserInterfaceLayoutOrientationVertical,7);
-    content.edgeInsets=NSEdgeInsetsMake(14,16,14,16);
-    for (NSView *v in @[self.graph,self.frequency,self.status]) {
+        self.frequency,self.detailStatus],NSUserInterfaceLayoutOrientationVertical,7);
+    details.edgeInsets=NSEdgeInsetsMake(14,14,14,14);
+    controls.translatesAutoresizingMaskIntoConstraints=NO;
+    controls.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    [self.panel addSubview:controls];
+    [NSLayoutConstraint activateConstraints:@[
+        [controls.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:25],
+        [controls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-22]
+    ]];
+    NSStackView *player=stack(@[self.panel,self.status],NSUserInterfaceLayoutOrientationVertical,12);
+    player.edgeInsets=NSEdgeInsetsMake(14,14,14,14);
+    NSTabView *tabs=[NSTabView new];
+    NSTabViewItem *playerTab=[[NSTabViewItem alloc] initWithIdentifier:@"player"];
+    playerTab.label=@"プレーヤー";
+    playerTab.view=player;
+    [tabs addTabViewItem:playerTab];
+    NSTabViewItem *detailsTab=[[NSTabViewItem alloc] initWithIdentifier:@"details"];
+    detailsTab.label=@"詳細設定";
+    detailsTab.view=details;
+    [tabs addTabViewItem:detailsTab];
+    for (NSView *v in @[self.graph,self.frequency,self.status,self.detailStatus]) {
         [v.widthAnchor constraintEqualToConstant:660].active=YES;
     }
     [self.graph.heightAnchor constraintEqualToConstant:56].active=YES;
     [self.frequency.heightAnchor constraintEqualToConstant:56].active=YES;
-    self.window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,700,620)
+    self.window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,724,548)
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable
         backing:NSBackingStoreBuffered defer:NO];
     self.window.title=@"DS-DAC-100 プレーヤー";
-    self.window.contentView=content;
-    self.window.contentMinSize=content.fittingSize;
-    [self.window setContentSize:content.fittingSize];
+    self.window.contentView=tabs;
     self.window.delegate=self;
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+    __weak Studio *weakSelf=self;
+    self.panelTimer=[NSTimer scheduledTimerWithTimeInterval:1.0/24 repeats:YES block:^(NSTimer *timer) {
+        Studio *studio=weakSelf;
+        if (studio) [studio refreshPanel]; else [timer invalidate];
+    }];
+}
+- (void)refreshPanel {
+    Session *session=self.session;
+    if (!session || atomic_load(&session->started)!=1 || atomic_load(&session->stop)) return;
+    if (self.panel.nativeDSD) {
+        self.panel.transport=@"DSD 再生中";
+    } else {
+        BOOL paused=atomic_load(&session->paused);
+        self.panel.transport=paused ? @"一時停止" : (self.selection.selectedSegment ? @"再生中 · B" : @"再生中 · A");
+        self.panel.leftVU=atomic_load(&session->meterTenths[0])/10.0;
+        self.panel.rightVU=atomic_load(&session->meterTenths[1])/10.0;
+        self.panel.progress=atomic_load(&session->positionPermille)/1000.0;
+        self.startButton.title=paused ? @"再開" : @"一時停止";
+        self.startButton.enabled=YES;
+    }
+    [self.panel setNeedsDisplay:YES];
+}
+- (void)volumeChanged:(VolumeKnob *)sender {
+    if (self.session) atomic_store(&self.session->gainTenths,(int)lround(sender.decibels*10));
+    [[NSUserDefaults standardUserDefaults] setDouble:sender.decibels forKey:@"VolumeDB"];
+}
+- (void)playPause:(id)sender {
+    if (!self.session) { [self start:sender]; return; }
+    if (!self.panel.nativeDSD && atomic_load(&self.session->started)==1) {
+        atomic_store(&self.session->paused,!atomic_load(&self.session->paused));
+        [self refreshPanel];
+    }
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { (void)sender; return YES; }
 - (void)saveSettings {
@@ -370,7 +448,11 @@ static NSButton *button(NSString *title,id target,SEL action) {
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
         if (response!=NSModalResponseOK) return;
         self.url=panel.URL;
-        self.fileLabel.stringValue=panel.URL.lastPathComponent;
+        self.panel.track=panel.URL.lastPathComponent;
+        self.panel.transport=@"待機中";
+        self.panel.format=@"DS-DAC-100";
+        self.panel.progress=0;
+        [self.panel setNeedsDisplay:YES];
         self.startButton.enabled=YES;
     }];
 }
@@ -387,7 +469,7 @@ static NSButton *button(NSString *title,id target,SEL action) {
     unsigned rate=self.rate.indexOfSelectedItem ? outputRate(self.rate.indexOfSelectedItem,44100) : 96000;
     // Reference 44.1 kHz input makes the SRC response visible before opening a file.
     PCMResult response=pcmProcess(impulse,512,44100,rate,profile);
-    if (!response.samples) { self.status.stringValue=@"設定値を範囲内に入力してください。"; return; }
+    if (!response.samples) { self.detailStatus.stringValue=@"設定値を範囲内に入力してください。"; return; }
     float time[256],frequency[256];
     size_t center=(size_t)lround(256.0*rate/44100);
     for (unsigned i=0;i<256;++i) {
@@ -407,15 +489,18 @@ static NSButton *button(NSString *title,id target,SEL action) {
     self.frequency.response=[NSData dataWithBytes:frequency length:sizeof frequency];
     [self.graph setNeedsDisplay:YES];
     [self.frequency setNeedsDisplay:YES];
-    self.status.stringValue=[NSString stringWithFormat:@"応答プレビュー %@：44.1 kHz → %.1f kHz。音源レートによって応答は変化します。",
+    self.detailStatus.stringValue=[NSString stringWithFormat:@"応答プレビュー %@：44.1 kHz → %.1f kHz。音源レートによって応答は変化します。",
         self.selection.selectedSegment ? @"B" : @"A",rate/1000.0];
     if (self.settings[self.selection.selectedSegment].impulse)
-        self.status.stringValue=[self.status.stringValue stringByAppendingString:@" 外部補正IRはグラフに含みません。"];
+        self.detailStatus.stringValue=[self.detailStatus.stringValue stringByAppendingString:@" 外部補正IRはグラフに含みません。"];
 }
 - (void)stop:(id)sender {
     (void)sender;
     if (self.session) atomic_store(&self.session->stop,true);
     self.stopButton.enabled=NO;
+    self.startButton.enabled=NO;
+    self.panel.transport=@"停止処理中";
+    [self.panel setNeedsDisplay:YES];
 }
 - (void)start:(id)sender {
     (void)sender;
@@ -430,6 +515,12 @@ static NSButton *button(NSString *title,id target,SEL action) {
     atomic_init(&session->stop,false);
     atomic_init(&session->selected,(unsigned)self.selection.selectedSegment);
     atomic_init(&session->started,0);
+    atomic_init(&session->paused,false);
+    atomic_init(&session->gainTenths,(int)lround(self.panel.volume.decibels*10));
+    atomic_init(&session->positionPermille,0);
+    atomic_init(&session->meterTenths[0],-200);
+    atomic_init(&session->meterTenths[1],-200);
+    session->gain=pow(10,self.panel.volume.decibels/20);
     session->mix=self.selection.selectedSegment;
     self.session=session;
     PCMProfile a=self.settings[0].profile,b=self.settings[1].profile;
@@ -445,6 +536,13 @@ static NSButton *button(NSString *title,id target,SEL action) {
     self.stopButton.enabled=YES;
     BOOL dsd=[url.pathExtension.lowercaseString isEqualToString:@"dsf"];
     self.selection.enabled=!dsd;
+    self.panel.track=url.lastPathComponent;
+    self.panel.nativeDSD=dsd;
+    self.panel.volume.enabled=!dsd;
+    self.panel.transport=@"準備中";
+    self.panel.format=dsd ? @"NATIVE DSD" : @"PCM";
+    self.panel.progress=0;
+    [self.panel setNeedsDisplay:YES];
     self.status.stringValue=dsd ? @"ネイティブDSDを準備しています…" : @"音源を読み込み、A/BのPCMを処理しています…";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{ @autoreleasepool {
         NSString *message=nil;
@@ -472,7 +570,11 @@ static NSButton *button(NSString *title,id target,SEL action) {
                     @"%.1f → %.1f kHz ／ A peak %.1f dBFS・クリップ候補 %zu ／ B peak %.1f dBFS・クリップ候補 %zu",
                     sourceRate/1000.0,rate/1000.0,20*log10(session->pcm[0].peak*session->trim[0]),session->pcm[0].clipped,
                     20*log10(session->pcm[1].peak*session->trim[1]),session->pcm[1].clipped];
-                dispatch_async(dispatch_get_main_queue(), ^{ self.status.stringValue=metrics; });
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    self.status.stringValue=metrics;
+                    self.panel.format=[NSString stringWithFormat:@"PCM 24 bit    %.1f kHz",rate/1000.0];
+                    [self.panel setNeedsDisplay:YES];
+                });
                 int result=playDACWithTransferProfile(firmware.fileSystemRepresentation,rate,render,running,started,session,transfer);
                 message=result && !atomic_load(&session->stop) ?
                     @"USB再生を完了できませんでした。接続と、ほかのアプリでの再生を確認してください。" : metrics;
@@ -484,7 +586,15 @@ static NSButton *button(NSString *title,id target,SEL action) {
         free(session->pcm[1].samples);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.session=NULL;
+            BOOL finished=atomic_load(&session->started)==1 && !atomic_load(&session->stop);
+            self.panel.progress=atomic_load(&session->positionPermille)/1000.0;
             free(session);
+            self.panel.transport=finished ? @"再生終了" : @"停止";
+            self.panel.leftVU=self.panel.rightVU=-20;
+            self.panel.volume.enabled=YES;
+            self.panel.nativeDSD=NO;
+            self.startButton.title=@"再生";
+            [self.panel setNeedsDisplay:YES];
             self.status.stringValue=message;
             self.openButton.enabled=self.startButton.enabled=YES;
             self.stopButton.enabled=NO;
