@@ -2,6 +2,8 @@
 #import <CoreAudio/CoreAudio.h>
 #import <CoreAudio/CATapDescription.h>
 #import <CoreAudio/AudioHardwareTapping.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <AVFoundation/AVFoundation.h>
 #include <stdatomic.h>
 #include <math.h>
 #include "front-panel.h"
@@ -10,8 +12,11 @@
 typedef struct {
     MonitorMeter meter;
     atomic_int trimTenths,reference,vu[2];
-    atomic_bool truePeak,signal;
+    atomic_bool truePeak,signal,cancelled;
     atomic_uint lamps,callbacks;
+    AudioUnit inputUnit;
+    Float32 *inputBuffer;
+    UInt32 bufferFrames;
 } TapAnalysis;
 
 static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const AudioBufferList *input,
@@ -44,12 +49,34 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
     return noErr;
 }
 
+static AudioObjectID loopbackDevice(void) {
+    AudioObjectPropertyAddress address={kAudioHardwarePropertyTranslateUIDToDevice,
+        kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+    CFStringRef uid=CFSTR("BlackHole2ch_UID");
+    AudioObjectID device=kAudioObjectUnknown;
+    UInt32 size=sizeof device;
+    OSStatus error=AudioObjectGetPropertyData(kAudioObjectSystemObject,&address,sizeof uid,&uid,&size,&device);
+    return error ? kAudioObjectUnknown : device;
+}
+
+static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const AudioTimeStamp *time,
+                           UInt32 bus,UInt32 frames,AudioBufferList *ignored) {
+    (void)bus; (void)ignored;
+    TapAnalysis *analysis=context;
+    if (frames>analysis->bufferFrames) return kAudioUnitErr_TooManyFramesToProcess;
+    AudioBufferList input={1,{{2,frames*2*sizeof(Float32),analysis->inputBuffer}}};
+    OSStatus error=AudioUnitRender(analysis->inputUnit,flags,time,1,frames,&input);
+    if (error) return error;
+    return monitorIO(0,NULL,&input,time,NULL,NULL,context);
+}
+
 @interface SystemTap : NSObject {
 @public
     TapAnalysis analysis;
 }
 @property(readonly) unsigned rate;
-- (OSStatus)start;
+- (OSStatus)startSystemTap API_AVAILABLE(macos(14.2));
+- (OSStatus)startLoopback:(AudioObjectID)device;
 - (unsigned)currentRate;
 - (void)stop;
 @end
@@ -57,7 +84,7 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
 @implementation SystemTap {
     AudioObjectID _tapID,_deviceID;
     AudioDeviceIOProcID _io;
-    BOOL _running;
+    BOOL _running,_loopback;
 }
 - (instancetype)init {
     if ((self=[super init])) {
@@ -69,10 +96,11 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
         atomic_init(&analysis.reference,VUReferenceDBFS);
         atomic_init(&analysis.truePeak,false);
         atomic_init(&analysis.signal,false);
+        atomic_init(&analysis.cancelled,false);
     }
     return self;
 }
-- (OSStatus)readFormat:(AudioStreamBasicDescription *)format {
+- (OSStatus)readTapFormat:(AudioStreamBasicDescription *)format API_AVAILABLE(macos(14.2)) {
     AudioObjectPropertyAddress address={kAudioTapPropertyFormat,kAudioObjectPropertyScopeGlobal,
                                         kAudioObjectPropertyElementMain};
     UInt32 size=sizeof *format;
@@ -80,12 +108,20 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
 }
 - (unsigned)currentRate {
     AudioStreamBasicDescription format={0};
-    if ([self readFormat:&format] || !isfinite(format.mSampleRate) ||
+    if (_loopback) {
+        AudioObjectPropertyAddress address={kAudioDevicePropertyNominalSampleRate,
+            kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+        UInt32 size=sizeof format.mSampleRate;
+        if (AudioObjectGetPropertyData(_deviceID,&address,0,NULL,&size,&format.mSampleRate)) return 0;
+    } else if (@available(macOS 14.2,*)) {
+        if ([self readTapFormat:&format]) return 0;
+    }
+    if (!isfinite(format.mSampleRate) ||
         format.mSampleRate<8000 || format.mSampleRate>384000) return 0;
     return (unsigned)lround(format.mSampleRate);
 }
 - (unsigned)rate { return analysis.meter.rate; }
-- (OSStatus)start {
+- (OSStatus)startSystemTap API_AVAILABLE(macos(14.2)) {
     CATapDescription *tap=[[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
     tap.name=@"VU Monitor";
     tap.privateTap=YES;
@@ -93,7 +129,7 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
     OSStatus status=AudioHardwareCreateProcessTap(tap,&_tapID);
     if (status) return status;
     AudioStreamBasicDescription format={0};
-    status=[self readFormat:&format];
+    status=[self readTapFormat:&format];
     if (status) return status;
     if (format.mFormatID!=kAudioFormatLinearPCM || format.mBitsPerChannel!=32 ||
         !(format.mFormatFlags&kAudioFormatFlagIsFloat) ||
@@ -115,11 +151,64 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
     _running=status==noErr;
     return status;
 }
+- (OSStatus)startLoopback:(AudioObjectID)device {
+    _loopback=YES;
+    _deviceID=device;
+    unsigned rate=self.currentRate;
+    if (!rate) return kAudioDeviceUnsupportedFormatError;
+    AudioComponentDescription description={kAudioUnitType_Output,kAudioUnitSubType_HALOutput,
+                                           kAudioUnitManufacturer_Apple,0,0};
+    AudioComponent component=AudioComponentFindNext(NULL,&description);
+    if (!component) return kAudioHardwareUnsupportedOperationError;
+    OSStatus status=AudioComponentInstanceNew(component,&analysis.inputUnit);
+    if (status) return status;
+    // Input bus only. The unit has no output to the selected device.
+    UInt32 on=1,off=0;
+    status=AudioUnitSetProperty(analysis.inputUnit,kAudioOutputUnitProperty_EnableIO,
+                                kAudioUnitScope_Input,1,&on,sizeof on);
+    if (!status) status=AudioUnitSetProperty(analysis.inputUnit,kAudioOutputUnitProperty_EnableIO,
+                                            kAudioUnitScope_Output,0,&off,sizeof off);
+    if (!status) status=AudioUnitSetProperty(analysis.inputUnit,kAudioOutputUnitProperty_CurrentDevice,
+                                            kAudioUnitScope_Global,0,&device,sizeof device);
+    AudioStreamBasicDescription format={rate,kAudioFormatLinearPCM,kAudioFormatFlagsNativeFloatPacked,
+                                         8,1,8,2,32,0};
+    if (!status) status=AudioUnitSetProperty(analysis.inputUnit,kAudioUnitProperty_StreamFormat,
+                                            kAudioUnitScope_Output,1,&format,sizeof format);
+    AURenderCallbackStruct callback={loopbackIO,&analysis};
+    if (!status) status=AudioUnitSetProperty(analysis.inputUnit,kAudioOutputUnitProperty_SetInputCallback,
+                                            kAudioUnitScope_Global,0,&callback,sizeof callback);
+    if (!status) status=AudioUnitInitialize(analysis.inputUnit);
+    UInt32 size=sizeof analysis.bufferFrames;
+    if (!status) status=AudioUnitGetProperty(analysis.inputUnit,kAudioUnitProperty_MaximumFramesPerSlice,
+                                            kAudioUnitScope_Global,0,&analysis.bufferFrames,&size);
+    if (status) return status;
+    if (!analysis.bufferFrames || analysis.bufferFrames>65536) return kAudioDeviceUnsupportedFormatError;
+    analysis.inputBuffer=calloc(analysis.bufferFrames*2,sizeof(Float32));
+    if (!analysis.inputBuffer) return kAudioHardwareUnspecifiedError;
+    analysis.meter.rate=rate;
+    analysis.meter.calibration=vuCalibration(rate);
+    status=AudioOutputUnitStart(analysis.inputUnit);
+    _running=status==noErr;
+    return status;
+}
 - (void)stop {
-    if (_running) AudioDeviceStop(_deviceID,_io);
-    if (_io) AudioDeviceDestroyIOProcID(_deviceID,_io);
-    if (_deviceID) AudioHardwareDestroyAggregateDevice(_deviceID);
-    if (_tapID) AudioHardwareDestroyProcessTap(_tapID);
+    if (_loopback) {
+        if (analysis.inputUnit) {
+            if (_running) AudioOutputUnitStop(analysis.inputUnit);
+            AudioUnitUninitialize(analysis.inputUnit);
+            AudioComponentInstanceDispose(analysis.inputUnit);
+            analysis.inputUnit=NULL;
+        }
+        free(analysis.inputBuffer);
+        analysis.inputBuffer=NULL;
+    } else {
+        if (_running) AudioDeviceStop(_deviceID,_io);
+        if (_io) AudioDeviceDestroyIOProcID(_deviceID,_io);
+        if (_deviceID) AudioHardwareDestroyAggregateDevice(_deviceID);
+        if (@available(macOS 14.2,*)) {
+            if (_tapID) AudioHardwareDestroyProcessTap(_tapID);
+        }
+    }
     _running=NO;
     _deviceID=_tapID=kAudioObjectUnknown;
     _io=NULL;
@@ -139,7 +228,8 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
 @property SystemTap *tap;
 @property NSTimer *timer;
 @property dispatch_queue_t captureQueue;
-@property BOOL ready,terminating;
+@property BOOL ready,terminating,loopback;
+@property NSMenuItem *tapItem,*loopbackItem;
 @property unsigned lastCallbacks;
 @property NSTimeInterval lastCallbackTime,lastFormatCheck;
 @end
@@ -166,6 +256,8 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
     self.window.movableByWindowBackground=YES;
     self.window.contentView=self.panel;
     self.window.level=[defaults boolForKey:@"FloatOnTop"] ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    self.loopback=YES;
+    if (@available(macOS 14.2,*)) self.loopback=[defaults boolForKey:@"UseBlackHole"];
     [self installMenu];
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
@@ -183,6 +275,15 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
     [main addItem:root];
     NSMenu *menu=[[NSMenu alloc] initWithTitle:@"VU Monitor"];
     root.submenu=menu;
+    if (@available(macOS 14.2,*)) {
+        self.tapItem=[menu addItemWithTitle:@"音源：Core Audio タップ" action:@selector(selectSource:) keyEquivalent:@""];
+        self.tapItem.target=self;
+        self.tapItem.state=!self.loopback;
+    }
+    self.loopbackItem=[menu addItemWithTitle:@"音源：BlackHole 2ch" action:@selector(selectSource:) keyEquivalent:@""];
+    self.loopbackItem.target=self;
+    self.loopbackItem.state=self.loopback;
+    [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *settings=[menu addItemWithTitle:@"オーディオの監視を再接続" action:@selector(startCapture:) keyEquivalent:@"r"];
     settings.target=self;
     NSMenuItem *floating=[menu addItemWithTitle:@"常に手前に表示" action:@selector(toggleFloating:) keyEquivalent:@"t"];
@@ -192,6 +293,20 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
     [menu addItemWithTitle:@"VU Monitorを隠す" action:@selector(hide:) keyEquivalent:@"h"];
     [menu addItemWithTitle:@"VU Monitorを終了" action:@selector(terminate:) keyEquivalent:@"q"];
     NSApp.mainMenu=main;
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action==@selector(selectSource:) || item.action==@selector(startCapture:))
+        return !self.terminating && (!self.tap || self.ready);
+    return YES;
+}
+- (void)selectSource:(NSMenuItem *)item {
+    BOOL legacy=item==self.loopbackItem;
+    if (legacy==self.loopback) return;
+    self.loopback=legacy;
+    self.tapItem.state=!legacy;
+    self.loopbackItem.state=legacy;
+    [NSUserDefaults.standardUserDefaults setBool:legacy forKey:@"UseBlackHole"];
+    [self startCapture:nil];
 }
 - (void)toggleFloating:(NSMenuItem *)item {
     BOOL floating=self.window.level!=NSFloatingWindowLevel;
@@ -223,27 +338,50 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
     SystemTap *tap=[SystemTap new];
     self.tap=tap;
     self.ready=NO;
-    self.panel.status=@"Core Audioに接続中…";
+    BOOL legacy=self.loopback;
+    self.panel.status=legacy ? @"BlackHole 2chに接続中…" : @"Core Audioに接続中…";
     self.panel.leftVU=self.panel.rightVU=-60;
     self.panel.peakMask=self.panel.clipMask=self.panel.overMask=0;
     [self settingsChanged:nil];
     dispatch_async(self.captureQueue,^{
         [previous stop];
-        OSStatus error=[tap start];
-        if (error) [tap stop];
-        dispatch_async(dispatch_get_main_queue(),^{
-            if (self.terminating) return;
-            if (error) {
-                self.tap=nil;
-                self.panel.status=[NSString stringWithFormat:@"接続できません (%d) · システムオーディオ収録の許可を確認してください。",error];
-            } else {
-                self.ready=YES;
-                self.lastCallbacks=0;
-                self.lastFormatCheck=self.lastCallbackTime=NSProcessInfo.processInfo.systemUptime;
-                [self refresh];
-            }
-            [self.panel setNeedsDisplay:YES];
-        });
+        if (!legacy) {
+            OSStatus error=kAudioHardwareUnsupportedOperationError;
+            if (@available(macOS 14.2,*)) error=[tap startSystemTap];
+            [self completeTap:tap error:error message:@"システムオーディオ収録の許可を確認してください。"];
+            return;
+        }
+        AudioObjectID device=loopbackDevice();
+        if (!device) {
+            [self completeTap:tap error:kAudioHardwareBadDeviceError
+                      message:@"BlackHole 2chをインストールし、⌘Rで再接続してください。"];
+            return;
+        }
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+            dispatch_async(self.captureQueue,^{
+                if (atomic_load_explicit(&tap->analysis.cancelled,memory_order_relaxed)) return;
+                OSStatus error=granted ? [tap startLoopback:device] : kAudioHardwareIllegalOperationError;
+                [self completeTap:tap error:error message:granted ?
+                    @"Audio MIDI設定でBlackHole 2chを確認してください。" :
+                    @"プライバシー設定でVU Monitorのマイク入力を許可してください。"];
+            });
+        }];
+    });
+}
+- (void)completeTap:(SystemTap *)tap error:(OSStatus)error message:(NSString *)message {
+    if (error) [tap stop];
+    dispatch_async(dispatch_get_main_queue(),^{
+        if (self.terminating) return;
+        if (error) {
+            self.tap=nil;
+            self.panel.status=[NSString stringWithFormat:@"入力未接続 (%d) · %@",error,message];
+        } else {
+            self.ready=YES;
+            self.lastCallbacks=0;
+            self.lastFormatCheck=self.lastCallbackTime=NSProcessInfo.processInfo.systemUptime;
+            [self refresh];
+        }
+        [self.panel setNeedsDisplay:YES];
     });
 }
 - (void)refresh {
@@ -267,7 +405,8 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
     unsigned lamps=flowing ? atomic_load_explicit(&analysis->lamps,memory_order_relaxed) : 0;
     unsigned peak=lamps&3,clip=(lamps>>2)&3,over=(lamps>>4)&3;
     NSString *state=signal ? @"解析中" : @"信号待ち";
-    NSString *status=[NSString stringWithFormat:@"CORE AUDIO    %.1f kHz / STEREO    %@",self.tap.rate/1000.0,state];
+    NSString *status=[NSString stringWithFormat:@"%@    %.1f kHz / STEREO    %@",
+        self.loopback ? @"BLACKHOLE 2CH" : @"CORE AUDIO",self.tap.rate/1000.0,state];
     if (left==self.panel.leftVU && right==self.panel.rightVU && peak==self.panel.peakMask &&
         clip==self.panel.clipMask && over==self.panel.overMask && [status isEqualToString:self.panel.status]) return;
     self.panel.leftVU=left;
@@ -289,6 +428,7 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
     [self.timer invalidate];
     [self.window orderOut:nil];
     SystemTap *tap=self.tap;
+    atomic_store_explicit(&tap->analysis.cancelled,true,memory_order_relaxed);
     dispatch_async(self.captureQueue,^{
         [tap stop];
         dispatch_async(dispatch_get_main_queue(),^{ [app replyToApplicationShouldTerminate:YES]; });

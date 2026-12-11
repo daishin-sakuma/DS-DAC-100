@@ -65,7 +65,7 @@ check-studio: studio
 	build/test-vu-meter
 
 MONITOR = dist/VU Monitor.app
-MONITOR_ARCHS = -arch arm64 -arch x86_64 -mmacosx-version-min=14.2
+MONITOR_ARCHS = -arch arm64 -arch x86_64 -mmacosx-version-min=11.0
 .PHONY: monitor
 monitor: build/vu-monitor
 	mkdir -p "$(MONITOR)/Contents/MacOS" "$(MONITOR)/Contents/Resources"
@@ -77,7 +77,7 @@ monitor: build/vu-monitor
 
 build/vu-monitor: src/system-monitor.m src/monitor-meter.c src/monitor-meter.h src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h
 	@mkdir -p build
-	xcrun clang $(MONITOR_ARCHS) -fobjc-arc -O3 -Wall -Wextra -Werror -Werror=unguarded-availability -framework AppKit -framework CoreAudio $(filter %.m %.c,$^) -o $@
+	xcrun clang $(MONITOR_ARCHS) -fobjc-arc -O3 -Wall -Wextra -Werror -Werror=unguarded-availability -framework AppKit -framework CoreAudio -framework AudioToolbox -framework AVFoundation $(filter %.m %.c,$^) -o $@
 
 .PHONY: check-monitor
 check-monitor: monitor
