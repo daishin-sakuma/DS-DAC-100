@@ -212,30 +212,37 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     NSBezierPath *pivot=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-2.7,pivotY-2.7,5.4,5.4)];
     [rgb(0x48453f) setFill]; [pivot fill];
 
-    double endY=pivotY+(on ? -6.7 : 6.7);
-    double top=fmin(pivotY,endY);
+    double direction=on ? -1 : 1;
+    // One continuous drop: a narrow stem blends into the widest part of the rounded head.
     NSBezierPath *metal=[NSBezierPath bezierPath];
-    [metal moveToPoint:NSMakePoint(x-2,pivotY)];
-    [metal lineToPoint:NSMakePoint(x-2.65,endY)];
-    [metal lineToPoint:NSMakePoint(x+2.65,endY)];
-    [metal lineToPoint:NSMakePoint(x+2,pivotY)];
+    [metal moveToPoint:NSMakePoint(x-1.15,pivotY)];
+    [metal curveToPoint:NSMakePoint(x-3.0,pivotY+direction*6.4)
+          controlPoint1:NSMakePoint(x-1.2,pivotY+direction*2.9)
+          controlPoint2:NSMakePoint(x-3.0,pivotY+direction*3.9)];
+    [metal curveToPoint:NSMakePoint(x,pivotY+direction*9.45)
+          controlPoint1:NSMakePoint(x-3.0,pivotY+direction*8.25)
+          controlPoint2:NSMakePoint(x-1.65,pivotY+direction*9.45)];
+    [metal curveToPoint:NSMakePoint(x+3.0,pivotY+direction*6.4)
+          controlPoint1:NSMakePoint(x+1.65,pivotY+direction*9.45)
+          controlPoint2:NSMakePoint(x+3.0,pivotY+direction*8.25)];
+    [metal curveToPoint:NSMakePoint(x+1.15,pivotY)
+          controlPoint1:NSMakePoint(x+3.0,pivotY+direction*3.9)
+          controlPoint2:NSMakePoint(x+1.2,pivotY+direction*2.9)];
     [metal closePath];
-    NSBezierPath *tip=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-2.65,endY-2.35,5.3,4.7)];
 
-    // The cast shadow stays in the recessed well and falls away from the upper-left key light.
     [NSGraphicsContext saveGraphicsState];
     [well addClip];
-    NSBezierPath *occlusion=[NSBezierPath bezierPathWithRoundedRect:
-        NSMakeRect(x-1.6,top+1.4,5.6,fabs(endY-pivotY)+3.0) xRadius:2.6 yRadius:2.6];
-    [[NSColor colorWithWhite:0 alpha:.42] setFill]; [occlusion fill];
+    NSBezierPath *occlusion=[metal copy];
+    NSAffineTransform *offset=[NSAffineTransform transform];
+    [offset translateXBy:1.05 yBy:1.3];
+    [occlusion transformUsingAffineTransform:offset];
+    [[NSColor colorWithWhite:0 alpha:.48] setFill]; [occlusion fill];
     [NSGraphicsContext restoreGraphicsState];
 
-    [[[NSGradient alloc] initWithColors:@[rgb(0xa8a498),rgb(self.enabled ? 0xe9e6dc : 0xbab7ae),
-                                          rgb(0xa4a095),rgb(0x57544d)]]
-         drawInBezierPath:metal angle:0];
-    [[[NSGradient alloc] initWithStartingColor:rgb(self.enabled ? 0xf8f5ec : 0xcccabf)
-                                  endingColor:rgb(0x9a968b)] drawInBezierPath:tip angle:-53];
-    [tip setLineWidth:.32]; [rgb(0x8e8a80) setStroke]; [tip stroke];
+    [[[NSGradient alloc] initWithColors:@[rgb(0x969285),rgb(self.enabled ? 0xf1ede1 : 0xc6c2b7),
+                                          rgb(0xb6b1a5),rgb(0x6b665d)]]
+         drawInBezierPath:metal angle:-24];
+    [metal setLineWidth:.23]; [rgb(0x8a8578) setStroke]; [metal stroke];
 
     unsigned ink=self.enabled ? 0x373630 : 0x716e66;
     if (self.window.firstResponder==self && self.window.keyWindow) {
