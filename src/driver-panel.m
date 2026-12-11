@@ -24,12 +24,22 @@ static NSDictionary *readProperty(AudioObjectID object, AudioObjectPropertySelec
 }
 
 static void registerPanelFonts(void) {
+    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                           inDomains:NSUserDomainMask].firstObject;
+    NSURL *preferred = [support URLByAppendingPathComponent:@"DS-DAC-100/Fonts/FOT-TsukuMin Pr6N L.otf"];
+    if (preferred && [NSFileManager.defaultManager isReadableFileAtPath:preferred.path])
+        CTFontManagerRegisterFontsForURL((__bridge CFURLRef)preferred, kCTFontManagerScopeProcess, NULL);
+    if ([NSFont fontWithName:@"TsukuMinPr6N-L" size:13]) return;
+
     NSArray<NSURL *> *fonts = [NSBundle.mainBundle URLsForResourcesWithExtension:@"ttf"
                                                                   subdirectory:@"ZenKakuGothicNew"];
     for (NSURL *font in fonts) CTFontManagerRegisterFontsForURL((__bridge CFURLRef)font, kCTFontManagerScopeProcess, NULL);
 }
 
 static NSFont *panelFont(CGFloat size, NSFontWeight weight) {
+    NSFont *preferred = [NSFont fontWithName:@"TsukuMinPr6N-L" size:size];
+    if (preferred) return preferred;
+
     NSString *name = weight >= NSFontWeightSemibold ? @"ZenKakuGothicNew-Bold" :
         weight >= NSFontWeightMedium ? @"ZenKakuGothicNew-Medium" : @"ZenKakuGothicNew-Regular";
     return [NSFont fontWithName:name size:size] ?: [NSFont systemFontOfSize:size weight:weight];
