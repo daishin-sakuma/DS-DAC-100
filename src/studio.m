@@ -1,0 +1,507 @@
+#import <AppKit/AppKit.h>
+#import <AudioToolbox/AudioToolbox.h>
+#include <stdatomic.h>
+#include "pcm-dsp.h"
+#include "dsf.h"
+
+static NSString *const firmware=@"/Library/Audio/Plug-Ins/HAL/DSDAC.driver/Contents/Resources/KORGUA";
+static const unsigned rates[]={44100,48000,88200,96000,176400,192000};
+enum { maxSourceFrames=16000000 };
+
+static unsigned outputRate(NSInteger choice,double inputRate) {
+    if (choice>=1 && choice<=6) return rates[choice-1];
+    if (choice==8) return 192000;
+    unsigned rate=48000;
+    for (unsigned i=0;i<6;++i) {
+        if (rates[i]==inputRate) rate=rates[i];
+        if (choice==7 && inputRate>0 && rates[i]>=inputRate && fmod(rates[i],inputRate)==0)
+            rate=rates[i];
+    }
+    return rate;
+}
+
+typedef struct {
+    PCMResult pcm[2];
+    double trim[2];
+    unsigned rate;
+    size_t cursor;
+    double mix;
+    bool dither[2];
+    uint32_t noiseState;
+    atomic_bool stop;
+    atomic_uint selected;
+    atomic_int started;
+} Session;
+
+static int keepPlaying(void *context) {
+    Session *s=context;
+    return !atomic_load(&s->stop);
+}
+static int running(void *context) {
+    Session *s=context;
+    return !atomic_load(&s->stop) && s->cursor<s->pcm[0].frames;
+}
+static void started(void *context,int ok) {
+    Session *s=context;
+    atomic_store(&s->started,ok ? 1 : -1);
+}
+static double randomUnit(uint32_t *state) {
+    *state=*state*1664525u+1013904223u;
+    return (*state>>8)/16777216.0;
+}
+
+static void render(void *context,float *output,unsigned frames) {
+    Session *s=context;
+    // Crossfade over 10 ms, retaining the same playback position.
+    double target=atomic_load(&s->selected);
+    const double step=100.0/s->rate;
+    for (unsigned i=0;i<frames;++i) {
+        if (s->mix<target) s->mix=fmin(target,s->mix+step);
+        if (s->mix>target) s->mix=fmax(target,s->mix-step);
+        for (unsigned c=0;c<2;++c) {
+            size_t j=2*s->cursor+c;
+            output[2*i+c]=0;
+            if (s->cursor>=s->pcm[0].frames) continue;
+            double sample=(1-s->mix)*s->trim[0]*s->pcm[0].samples[j]+s->mix*s->trim[1]*s->pcm[1].samples[j];
+            double dither=(1-s->mix)*s->dither[0]+s->mix*s->dither[1];
+            if (dither>0) {
+                double first=randomUnit(&s->noiseState),second=randomUnit(&s->noiseState);
+                sample=nearbyint(sample*8388608+dither*(first-second))/8388608;
+            }
+            output[2*i+c]=(float)sample;
+        }
+        if (s->cursor<s->pcm[0].frames) ++s->cursor;
+    }
+}
+
+static NSData *decode(NSURL *url,double *rate,NSString **message) {
+    ExtAudioFileRef file=NULL;
+    OSStatus error=ExtAudioFileOpenURL((__bridge CFURLRef)url,&file);
+    if (error) { *message=[NSString stringWithFormat:@"音源を開けません（%d）",error]; return nil; }
+    AudioStreamBasicDescription source={0};
+    UInt32 size=sizeof source;
+    error=ExtAudioFileGetProperty(file,kExtAudioFileProperty_FileDataFormat,&size,&source);
+    SInt64 frames=0;
+    size=sizeof frames;
+    if (!error) error=ExtAudioFileGetProperty(file,kExtAudioFileProperty_FileLengthFrames,&size,&frames);
+    if (error || frames<=0 || frames>maxSourceFrames || source.mChannelsPerFrame>2 ||
+        source.mChannelsPerFrame==0 || !isfinite(source.mSampleRate) || source.mSampleRate<8000) {
+        *message=@"この音源は処理できません。モノラルまたはステレオ、8 kHz以上、1,600万フレーム以下のPCM音源を選んでください。";
+        ExtAudioFileDispose(file);
+        return nil;
+    }
+    UInt32 channels=source.mChannelsPerFrame;
+    AudioStreamBasicDescription format={source.mSampleRate,kAudioFormatLinearPCM,kAudioFormatFlagsNativeFloatPacked,
+        channels*4,1,channels*4,channels,32,0};
+    error=ExtAudioFileSetProperty(file,kExtAudioFileProperty_ClientDataFormat,sizeof format,&format);
+    NSMutableData *data=[NSMutableData dataWithCapacity:(NSUInteger)frames*8];
+    while (!error) {
+        float samples[8192],stereo[8192];
+        UInt32 count=4096;
+        AudioBufferList buffer={1,{{channels,sizeof samples,samples}}};
+        error=ExtAudioFileRead(file,&count,&buffer);
+        if (error || !count) break;
+        if (data.length/8+count>maxSourceFrames) { error=kAudio_ParamError; break; }
+        for (UInt32 i=0;i<count;++i) for (unsigned c=0;c<2;++c) {
+            float x=samples[i*channels+(channels==2 ? c : 0)];
+            stereo[2*i+c]=isfinite(x) ? x : 0;
+        }
+        [data appendBytes:stereo length:count*8];
+    }
+    ExtAudioFileDispose(file);
+    if (error || !data.length) { *message=@"音源を最後まで読み込めませんでした。"; return nil; }
+    *rate=source.mSampleRate;
+    return data;
+}
+
+static BOOL applyImpulse(PCMResult *pcm,NSURL *url,unsigned rate,NSString **message) {
+    if (!url) return YES;
+    double sourceRate;
+    NSData *data=decode(url,&sourceRate,message);
+    if (!data) return NO;
+    if ((data.length/8)*rate/sourceRate>16384) {
+        *message=@"補正IRは出力レート換算で16,384フレーム以下にしてください。";
+        return NO;
+    }
+    PCMProfile neutral={.bandwidth=94,.attenuation=100,.eqHz=1000,.eqQ=0.707,.taps=128};
+    PCMResult ir=pcmProcess(data.bytes,data.length/8,sourceRate,rate,neutral);
+    BOOL ok=pcmConvolve(pcm,&ir);
+    free(ir.samples);
+    if (!ok) *message=@"補正IRを適用できませんでした。";
+    return ok;
+}
+
+static double rms(PCMResult result) {
+    double sum=0;
+    for (size_t i=0;i<result.frames*2;++i) {
+        double x=result.samples[i]; sum+=x*x;
+    }
+    return sqrt(sum/(2*result.frames));
+}
+
+@interface ResponseView : NSView
+@property(nonatomic,copy) NSData *response;
+@end
+@implementation ResponseView
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    NSRect bounds=NSInsetRect(self.bounds,8,8);
+    for (int row=0;row<3;++row) {
+        [[NSColor separatorColor] setStroke];
+        [NSBezierPath strokeLineFromPoint:NSMakePoint(NSMinX(bounds),NSMinY(bounds)+row*NSHeight(bounds)/2)
+                                 toPoint:NSMakePoint(NSMaxX(bounds),NSMinY(bounds)+row*NSHeight(bounds)/2)];
+    }
+    const float *points=self.response.bytes;
+    NSUInteger count=self.response.length/sizeof(float);
+    if (count<2) return;
+    NSBezierPath *line=[NSBezierPath bezierPath];
+    [[NSColor controlAccentColor] setStroke];
+    for (NSUInteger i=0;i<count;++i) {
+        NSPoint p=NSMakePoint(NSMinX(bounds)+i*NSWidth(bounds)/(count-1),
+                              NSMinY(bounds)+points[i]*NSHeight(bounds));
+        if (!i) [line moveToPoint:p]; else [line lineToPoint:p];
+    }
+    [line stroke];
+}
+@end
+
+static NSTextField *label(NSString *text) {
+    NSTextField *field=[NSTextField wrappingLabelWithString:text];
+    field.selectable=YES;
+    return field;
+}
+static NSStackView *stack(NSArray<NSView *> *views,NSUserInterfaceLayoutOrientation axis,CGFloat gap) {
+    NSStackView *view=[NSStackView stackViewWithViews:views];
+    view.orientation=axis;
+    view.spacing=gap;
+    view.alignment=axis==NSUserInterfaceLayoutOrientationVertical ? NSLayoutAttributeLeading : NSLayoutAttributeCenterY;
+    return view;
+}
+static NSButton *button(NSString *title,id target,SEL action) {
+    return [NSButton buttonWithTitle:title target:target action:action];
+}
+
+@interface Settings : NSObject
+@property NSPopUpButton *phase;
+@property NSButton *dither,*mono,*swap,*invert,*impulseButton;
+@property NSURL *impulse;
+@property NSArray<NSTextField *> *fields;
+@property NSView *view;
+- (PCMProfile)profile;
+- (NSDictionary *)preferences;
+- (void)restore:(NSDictionary *)preferences;
+@end
+@implementation Settings
+- (instancetype)init {
+    if (!(self=[super init])) return nil;
+    _phase=[[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    [_phase addItemsWithTitles:@[@"線形",@"中間",@"最小"]];
+    _dither=[NSButton checkboxWithTitle:@"24ビット TPDF ディザー" target:nil action:NULL];
+    _mono=[NSButton checkboxWithTitle:@"モノラル" target:nil action:NULL];
+    _swap=[NSButton checkboxWithTitle:@"左右入替" target:nil action:NULL];
+    _invert=[NSButton checkboxWithTitle:@"極性反転" target:nil action:NULL];
+    NSArray *titles=@[@"カットオフ (% Nyquist)",@"阻止帯域の設計値 (dB)",@"フィルター長 (タップ)",
+                      @"ヘッドルーム (dB)",@"EQ 中心周波数 (Hz)",@"EQ Q",@"EQ ゲイン (dB)",@"クロスフィード (%)",@"バランス (dB)"];
+    NSArray *defaults=@[@"94",@"100",@"128",@"-3",@"1000",@"0.707",@"0",@"0",@"0"];
+    NSArray *limits=@[@"70–99",@"40–140",@"32–256",@"−24–0",@"20–20000",@"0.1–20",@"−18–18",@"0–50",@"−12–12"];
+    NSMutableArray *fields=[NSMutableArray array],*rows=[NSMutableArray array];
+    [rows addObject:stack(@[label(@"フィルター位相"),_phase],NSUserInterfaceLayoutOrientationHorizontal,8)];
+    for (NSUInteger i=0;i<titles.count;++i) {
+        NSTextField *field=[NSTextField textFieldWithString:defaults[i]];
+        [field.widthAnchor constraintEqualToConstant:66].active=YES;
+        [fields addObject:field];
+        [rows addObject:stack(@[label(titles[i]),field,label(limits[i])],NSUserInterfaceLayoutOrientationHorizontal,8)];
+    }
+    _impulseButton=button(@"補正IRを選ぶ…",self,@selector(chooseImpulse:));
+    [rows addObject:stack(@[_impulseButton,button(@"解除",self,@selector(clearImpulse:))],
+                          NSUserInterfaceLayoutOrientationHorizontal,5)];
+    [rows addObject:_dither];
+    [rows addObject:stack(@[_mono,_swap,_invert],NSUserInterfaceLayoutOrientationHorizontal,5)];
+    _fields=[fields copy];
+    _view=stack(rows,NSUserInterfaceLayoutOrientationVertical,6);
+    return self;
+}
+- (void)chooseImpulse:(id)sender {
+    (void)sender;
+    NSOpenPanel *panel=[NSOpenPanel openPanel];
+    [panel beginSheetModalForWindow:self.view.window completionHandler:^(NSModalResponse response) {
+        if (response!=NSModalResponseOK) return;
+        self.impulse=panel.URL;
+        self.impulseButton.title=@"補正IRを変更…";
+        self.impulseButton.toolTip=panel.URL.path;
+    }];
+}
+- (void)clearImpulse:(id)sender {
+    (void)sender;
+    self.impulse=nil;
+    self.impulseButton.title=@"補正IRを選ぶ…";
+    self.impulseButton.toolTip=nil;
+}
+- (PCMProfile)profile {
+    double values[9];
+    for (unsigned i=0;i<9;++i) {
+        NSScanner *scanner=[NSScanner scannerWithString:self.fields[i].stringValue];
+        double value;
+        if (![scanner scanDouble:&value] || !scanner.isAtEnd || !isfinite(value)) value=NAN;
+        values[i]=value;
+    }
+    double taps=values[2];
+    return (PCMProfile){values[0],values[1],values[3],values[4],values[5],values[6],values[7],values[8],
+        taps>=32 && taps<=256 && floor(taps)==taps ? (unsigned)taps : 0,
+        (unsigned)self.phase.indexOfSelectedItem,self.mono.state==NSControlStateValueOn,
+        self.swap.state==NSControlStateValueOn,self.invert.state==NSControlStateValueOn};
+}
+- (NSDictionary *)preferences {
+    return @{@"Fields":[self.fields valueForKey:@"stringValue"],@"Phase":@(self.phase.indexOfSelectedItem),
+             @"Dither":@(self.dither.state==NSControlStateValueOn),@"Mono":@(self.mono.state),
+             @"Swap":@(self.swap.state),@"Invert":@(self.invert.state),@"Impulse":self.impulse.path ?: @""};
+}
+- (void)restore:(NSDictionary *)preferences {
+    NSArray *fields=preferences[@"Fields"];
+    if (![fields isKindOfClass:[NSArray class]] || fields.count!=self.fields.count) return;
+    for (NSUInteger i=0;i<fields.count;++i)
+        if ([fields[i] isKindOfClass:[NSString class]]) self.fields[i].stringValue=fields[i];
+    NSInteger phase=[preferences[@"Phase"] integerValue];
+    if (phase>=0 && phase<self.phase.numberOfItems) [self.phase selectItemAtIndex:phase];
+    self.dither.state=[preferences[@"Dither"] boolValue];
+    self.mono.state=[preferences[@"Mono"] boolValue];
+    self.swap.state=[preferences[@"Swap"] boolValue];
+    self.invert.state=[preferences[@"Invert"] boolValue];
+    NSString *path=preferences[@"Impulse"];
+    if ([path isKindOfClass:[NSString class]] && path.length) {
+        self.impulse=[NSURL fileURLWithPath:path];
+        self.impulseButton.title=@"補正IRを変更…";
+        self.impulseButton.toolTip=path;
+    }
+}
+@end
+
+@interface Studio : NSObject <NSApplicationDelegate,NSWindowDelegate>
+@property NSWindow *window;
+@property NSButton *openButton,*startButton,*stopButton,*match;
+@property NSTextField *fileLabel,*status;
+@property NSPopUpButton *rate,*transfer;
+@property NSSegmentedControl *selection;
+@property NSArray<Settings *> *settings;
+@property ResponseView *graph,*frequency;
+@property NSURL *url;
+@property Session *session;
+@end
+
+@implementation Studio
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    (void)note;
+    self.settings=@[[Settings new],[Settings new]];
+    [self.settings[1].phase selectItemAtIndex:2];
+    self.openButton=button(@"音源を開く…",self,@selector(open:));
+    self.startButton=button(@"再生",self,@selector(start:));
+    self.stopButton=button(@"停止",self,@selector(stop:));
+    self.startButton.enabled=NO;
+    self.stopButton.enabled=NO;
+    self.rate=[[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    [self.rate addItemsWithTitles:@[@"音源に合わせる",@"44.1 kHz",@"48 kHz",@"88.2 kHz",@"96 kHz",@"176.4 kHz",@"192 kHz",@"最大の整数倍",@"最大レート"]];
+    self.transfer=[[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    [self.transfer addItemsWithTitles:@[@"ドライバ設定",@"標準",@"低遅延",@"安定優先"]];
+    self.selection=[NSSegmentedControl segmentedControlWithLabels:@[@"A",@"B"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(select:)];
+    self.selection.selectedSegment=0;
+    self.match=[NSButton checkboxWithTitle:@"A/BをRMSで音量合わせ" target:nil action:NULL];
+    self.match.state=NSControlStateValueOn;
+    NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
+    [self.settings[0] restore:[defaults dictionaryForKey:@"ProfileA"]];
+    [self.settings[1] restore:[defaults dictionaryForKey:@"ProfileB"]];
+    NSInteger savedRate=[defaults integerForKey:@"RateIndex"];
+    if (savedRate>=0 && savedRate<self.rate.numberOfItems) [self.rate selectItemAtIndex:savedRate];
+    NSInteger savedTransfer=[defaults integerForKey:@"TransferIndex"];
+    if (savedTransfer>=0 && savedTransfer<self.transfer.numberOfItems) [self.transfer selectItemAtIndex:savedTransfer];
+    if ([defaults objectForKey:@"Match"]) self.match.state=[defaults boolForKey:@"Match"];
+    self.fileLabel=label(@"音源が選択されていません");
+    self.status=label(@"DS-DAC-100をUSBで接続し、ほかのアプリでのDAC再生を停止してください。");
+    self.graph=[ResponseView new];
+    self.frequency=[ResponseView new];
+    NSButton *preview=button(@"応答を表示",self,@selector(preview:));
+    NSStackView *controls=stack(@[self.openButton,self.startButton,self.stopButton,label(@"出力"),self.rate,
+        self.selection],NSUserInterfaceLayoutOrientationHorizontal,9);
+    NSStackView *forms=stack(@[stack(@[label(@"プロファイル A"),self.settings[0].view],NSUserInterfaceLayoutOrientationVertical,7),
+        stack(@[label(@"プロファイル B"),self.settings[1].view],NSUserInterfaceLayoutOrientationVertical,7)],
+        NSUserInterfaceLayoutOrientationHorizontal,26);
+    NSStackView *content=stack(@[controls,self.fileLabel,forms,stack(@[label(@"USB転送"),self.transfer,self.match,preview],NSUserInterfaceLayoutOrientationHorizontal,12),
+        label(@"インパルス応答（中央が入力時刻）"),self.graph,label(@"周波数応答（0 Hzから出力ナイキスト、−100〜+20 dB）"),
+        self.frequency,self.status],NSUserInterfaceLayoutOrientationVertical,7);
+    content.edgeInsets=NSEdgeInsetsMake(14,16,14,16);
+    for (NSView *v in @[self.graph,self.frequency,self.status]) {
+        [v.widthAnchor constraintEqualToConstant:660].active=YES;
+    }
+    [self.graph.heightAnchor constraintEqualToConstant:56].active=YES;
+    [self.frequency.heightAnchor constraintEqualToConstant:56].active=YES;
+    self.window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,700,620)
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable
+        backing:NSBackingStoreBuffered defer:NO];
+    self.window.title=@"DS-DAC-100 プレーヤー";
+    self.window.contentView=content;
+    self.window.contentMinSize=content.fittingSize;
+    [self.window setContentSize:content.fittingSize];
+    self.window.delegate=self;
+    [self.window center];
+    [self.window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { (void)sender; return YES; }
+- (void)saveSettings {
+    NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
+    [defaults setObject:self.settings[0].preferences forKey:@"ProfileA"];
+    [defaults setObject:self.settings[1].preferences forKey:@"ProfileB"];
+    [defaults setInteger:self.rate.indexOfSelectedItem forKey:@"RateIndex"];
+    [defaults setInteger:self.transfer.indexOfSelectedItem forKey:@"TransferIndex"];
+    [defaults setBool:self.match.state==NSControlStateValueOn forKey:@"Match"];
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender;
+    [self saveSettings];
+    if (!self.session) return NSTerminateNow;
+    atomic_store(&self.session->stop,true);
+    [self.window orderOut:nil];
+    return NSTerminateLater;
+}
+- (void)open:(id)sender {
+    (void)sender;
+    NSOpenPanel *panel=[NSOpenPanel openPanel];
+    panel.allowsMultipleSelection=NO;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response!=NSModalResponseOK) return;
+        self.url=panel.URL;
+        self.fileLabel.stringValue=panel.URL.lastPathComponent;
+        self.startButton.enabled=YES;
+    }];
+}
+- (void)select:(id)sender {
+    (void)sender;
+    if (self.session) atomic_store(&self.session->selected,(unsigned)self.selection.selectedSegment);
+}
+- (void)preview:(id)sender {
+    (void)sender;
+    PCMProfile profile=self.settings[self.selection.selectedSegment].profile;
+
+    float impulse[1024]={0};
+    impulse[512]=impulse[513]=1;
+    unsigned rate=self.rate.indexOfSelectedItem ? outputRate(self.rate.indexOfSelectedItem,44100) : 96000;
+    // Reference 44.1 kHz input makes the SRC response visible before opening a file.
+    PCMResult response=pcmProcess(impulse,512,44100,rate,profile);
+    if (!response.samples) { self.status.stringValue=@"設定値を範囲内に入力してください。"; return; }
+    float time[256],frequency[256];
+    size_t center=(size_t)lround(256.0*rate/44100);
+    for (unsigned i=0;i<256;++i) {
+        size_t index=center+i-128;
+        double x=index<response.frames ? response.samples[2*index] : 0;
+        time[i]=(float)(0.5+0.5*fmax(-1,fmin(1,x)));
+        double integralRe=0,integralIm=0,omega=M_PI*i/255;
+        for (size_t n=0;n<response.frames;++n) {
+            integralRe+=response.samples[2*n]*cos(omega*n);
+            integralIm-=response.samples[2*n]*sin(omega*n);
+        }
+        double dB=20*log10(fmax(1e-5,hypot(integralRe,integralIm)*44100/rate));
+        frequency[i]=(float)fmax(0,fmin(1,(dB+100)/120));
+    }
+    free(response.samples);
+    self.graph.response=[NSData dataWithBytes:time length:sizeof time];
+    self.frequency.response=[NSData dataWithBytes:frequency length:sizeof frequency];
+    [self.graph setNeedsDisplay:YES];
+    [self.frequency setNeedsDisplay:YES];
+    self.status.stringValue=[NSString stringWithFormat:@"応答プレビュー %@：44.1 kHz → %.1f kHz。音源レートによって応答は変化します。",
+        self.selection.selectedSegment ? @"B" : @"A",rate/1000.0];
+    if (self.settings[self.selection.selectedSegment].impulse)
+        self.status.stringValue=[self.status.stringValue stringByAppendingString:@" 外部補正IRはグラフに含みません。"];
+}
+- (void)stop:(id)sender {
+    (void)sender;
+    if (self.session) atomic_store(&self.session->stop,true);
+    self.stopButton.enabled=NO;
+}
+- (void)start:(id)sender {
+    (void)sender;
+    if (self.session || !self.url) return;
+    [self saveSettings];
+    if (![[NSFileManager defaultManager] isReadableFileAtPath:firmware]) {
+        self.status.stringValue=@"DS-DAC-100ドライバを先にインストールしてください。";
+        return;
+    }
+    Session *session=calloc(1,sizeof *session);
+    if (!session) return;
+    atomic_init(&session->stop,false);
+    atomic_init(&session->selected,(unsigned)self.selection.selectedSegment);
+    atomic_init(&session->started,0);
+    session->mix=self.selection.selectedSegment;
+    self.session=session;
+    PCMProfile a=self.settings[0].profile,b=self.settings[1].profile;
+    session->dither[0]=self.settings[0].dither.state==NSControlStateValueOn;
+    session->dither[1]=self.settings[1].dither.state==NSControlStateValueOn;
+    session->noiseState=0x0dbcfe21;
+    NSInteger rateIndex=self.rate.indexOfSelectedItem;
+    const char *profiles[]={NULL,"Standard","LowLatency","Stable"};
+    const char *transfer=profiles[self.transfer.indexOfSelectedItem];
+    BOOL match=self.match.state==NSControlStateValueOn;
+    NSURL *url=self.url,*impulseA=self.settings[0].impulse,*impulseB=self.settings[1].impulse;
+    self.openButton.enabled=self.startButton.enabled=NO;
+    self.stopButton.enabled=YES;
+    BOOL dsd=[url.pathExtension.lowercaseString isEqualToString:@"dsf"];
+    self.selection.enabled=!dsd;
+    self.status.stringValue=dsd ? @"ネイティブDSDを準備しています…" : @"音源を読み込み、A/BのPCMを処理しています…";
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{ @autoreleasepool {
+        NSString *message=nil;
+        if (dsd) {
+            int result=playDSFFileWhileRunning(firmware.fileSystemRepresentation,url,keepPlaying,started,session);
+            message=atomic_load(&session->stop) ? @"停止しました。" :
+                result ? @"DSFを再生できませんでした。ステレオのDSD64/128とUSB接続を確認してください。" :
+                @"ネイティブDSDの再生が完了しました。";
+        } else {
+            double sourceRate=0;
+            NSData *data=decode(url,&sourceRate,&message);
+            unsigned rate=outputRate(rateIndex,sourceRate);
+            session->rate=rate;
+            if (data && !atomic_load(&session->stop)) {
+                session->pcm[0]=pcmProcess(data.bytes,data.length/8,sourceRate,rate,a);
+                if (!atomic_load(&session->stop)) session->pcm[1]=pcmProcess(data.bytes,data.length/8,sourceRate,rate,b);
+            }
+            if (session->pcm[0].samples && session->pcm[1].samples && !atomic_load(&session->stop) &&
+                applyImpulse(&session->pcm[0],impulseA,rate,&message) &&
+                applyImpulse(&session->pcm[1],impulseB,rate,&message) && !atomic_load(&session->stop)) {
+                double levelA=rms(session->pcm[0]),levelB=rms(session->pcm[1]);
+                session->trim[0]=match && levelA>0 && levelB>0 ? fmin(1,levelB/levelA) : 1;
+                session->trim[1]=match && levelA>0 && levelB>0 ? fmin(1,levelA/levelB) : 1;
+                NSString *metrics=[NSString stringWithFormat:
+                    @"%.1f → %.1f kHz ／ A peak %.1f dBFS・クリップ候補 %zu ／ B peak %.1f dBFS・クリップ候補 %zu",
+                    sourceRate/1000.0,rate/1000.0,20*log10(session->pcm[0].peak*session->trim[0]),session->pcm[0].clipped,
+                    20*log10(session->pcm[1].peak*session->trim[1]),session->pcm[1].clipped];
+                dispatch_async(dispatch_get_main_queue(), ^{ self.status.stringValue=metrics; });
+                int result=playDACWithTransferProfile(firmware.fileSystemRepresentation,rate,render,running,started,session,transfer);
+                message=result && !atomic_load(&session->stop) ?
+                    @"USB再生を完了できませんでした。接続と、ほかのアプリでの再生を確認してください。" : metrics;
+            } else if (!message) {
+                message=atomic_load(&session->stop) ? @"停止しました。" : @"設定値または変換後の音源サイズを確認してください。";
+            }
+        }
+        free(session->pcm[0].samples);
+        free(session->pcm[1].samples);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.session=NULL;
+            free(session);
+            self.status.stringValue=message;
+            self.openButton.enabled=self.startButton.enabled=YES;
+            self.stopButton.enabled=NO;
+            self.selection.enabled=YES;
+            if (!self.window.visible) [NSApp replyToApplicationShouldTerminate:YES];
+        });
+    }});
+}
+@end
+
+int main(void) {
+    @autoreleasepool {
+        NSApplication *app=[NSApplication sharedApplication];
+        Studio *delegate=[Studio new];
+        app.delegate=delegate;
+        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [app run];
+    }
+    return 0;
+}

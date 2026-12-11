@@ -18,7 +18,7 @@ build/test-stream: src/test-stream.m src/usb.m src/playback.m src/playback.h
 	$(OBJC) $(USB) $(filter %.m,$^) -o $@
 	codesign --force --sign - $@
 
-build/play-file: src/play-file.m src/dsf.m src/usb.m src/playback.m src/playback.h
+build/play-file: src/play-file.m src/dsf.m src/dsf.h src/usb.m src/playback.m src/playback.h
 	@mkdir -p build
 	$(OBJC) $(USB) -framework AudioToolbox $(filter %.m,$^) -o $@
 	codesign --force --sign - $@
@@ -32,7 +32,7 @@ build/test-hal: src/test-hal.m
 	$(OBJC) -Wno-unused-parameter -framework Foundation -framework CoreAudio $< -o $@
 
 .PHONY: package
-package: all
+package: all studio
 	scripts/package.sh
 	install -m 755 build/play-file dist/DSF/play-file
 
@@ -42,3 +42,21 @@ check: package
 	xcrun clang++ -std=c++17 -fobjc-arc $(ARCHS) -Ibuild/libASPL/include tests/reconnect.mm $(filter-out build/obj/dac_entry.o build/obj/playback.o build/obj/usb.o,$(wildcard build/obj/*.o)) $(USB) -framework CoreAudio -framework Accelerate -o build/test-reconnect
 	build/test-playback
 	build/test-reconnect
+
+STUDIO = dist/DSDAC Studio.app
+.PHONY: studio
+studio: build/dsdac-studio
+	mkdir -p "$(STUDIO)/Contents/MacOS"
+	cp src/Studio.plist "$(STUDIO)/Contents/Info.plist"
+	cp build/dsdac-studio "$(STUDIO)/Contents/MacOS/"
+	codesign --force --sign - "$(STUDIO)"
+	codesign --verify --strict --all-architectures "$(STUDIO)"
+
+build/dsdac-studio: src/studio.m src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h src/playback.h src/playback.m src/usb.m
+	@mkdir -p build
+	$(OBJC) -O3 $(USB) -framework AppKit -framework AudioToolbox $(filter %.m %.c,$^) -o $@
+
+.PHONY: check-studio
+check-studio: studio
+	xcrun clang $(ARCHS) -O3 -Wall -Wextra -Werror tests/pcm-dsp.c src/pcm-dsp.c -o build/test-pcm-dsp
+	build/test-pcm-dsp

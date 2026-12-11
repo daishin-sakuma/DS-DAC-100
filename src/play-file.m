@@ -1,9 +1,8 @@
 #import <Foundation/Foundation.h>
 #import <AudioToolbox/AudioToolbox.h>
-#include "playback.h"
+#include "dsf.h"
 #include <stdio.h>
 
-int playDSFFile(const char *firmware, NSURL *url);
 typedef struct {
     ExtAudioFileRef file;
     float samples[2048];

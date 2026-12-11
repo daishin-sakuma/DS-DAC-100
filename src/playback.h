@@ -10,6 +10,8 @@ typedef int (*DACRunning)(void *context);
 typedef void (*DACStarted)(void *context, int success);
 int playDAC(const char *firmware, unsigned rate, DACRender render, DACRunning running,
             DACStarted started, void *context);
+int playDACWithTransferProfile(const char *firmware,unsigned rate,DACRender render,DACRunning running,
+                              DACStarted started,void *context,const char *profile);
 int playDSD(const char *firmware, unsigned rate, DACRenderDSD render, DACRunning running,
             DACStarted started, void *context);
 #ifdef __cplusplus

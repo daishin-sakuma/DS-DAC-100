@@ -1,11 +1,14 @@
 #import <Foundation/Foundation.h>
-#include "playback.h"
+#include "dsf.h"
 #include <stdio.h>
 
 typedef struct {
     const uint8_t *data;
     uint64_t bits, offset;
     BOOL lsbFirst;
+    DACRunning keepPlaying;
+    DACStarted notify;
+    void *context;
 } DSF;
 static uint32_t le32(const void *p) { uint32_t v; memcpy(&v,p,4); return CFSwapInt32LittleToHost(v); }
 static uint64_t le64(const void *p) { uint64_t v; memcpy(&v,p,8); return CFSwapInt64LittleToHost(v); }
@@ -36,10 +39,17 @@ static void render(void *ctx,uint32_t *words,unsigned frames) {
         }
     }
 }
-static int running(void *ctx) { DSF *s=ctx; return s->offset<(s->bits+7)/8; }
-static void started(void *ctx,int ok) { (void)ctx; (void)ok; }
+static int running(void *ctx) {
+    DSF *s=ctx;
+    return s->offset<(s->bits+7)/8 && (!s->keepPlaying || s->keepPlaying(s->context));
+}
+static void started(void *ctx,int ok) {
+    DSF *s=ctx;
+    if (s->notify) s->notify(s->context,ok);
+}
 
-int playDSFFile(const char *firmware,NSURL *url) {
+int playDSFFileWhileRunning(const char *firmware,NSURL *url,DACRunning keepPlaying,
+                           DACStarted notify,void *context) {
     NSData * __attribute__((objc_precise_lifetime)) file=
         [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:NULL];
     const uint8_t *p=file.bytes;
@@ -52,6 +62,10 @@ int playDSFFile(const char *firmware,NSURL *url) {
     if ((rate!=2822400 && rate!=5644800) || (order!=1 && order!=8) ||
         !bits || bits>UINT64_MAX-32768 || data<12 || data>file.length-80 ||
         (bits+32767)/32768>(data-12)/8192) return 1;
-    DSF s={p+92,bits,0,order==1};
+    DSF s={p+92,bits,0,order==1,keepPlaying,notify,context};
     return playDSD(firmware,rate,render,running,started,&s);
+}
+
+int playDSFFile(const char *firmware,NSURL *url) {
+    return playDSFFileWhileRunning(firmware,url,NULL,NULL,NULL);
 }

@@ -294,7 +294,7 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
 }
 
 static int play(const char *file,unsigned sampleRate,DACRender render,DACRenderDSD dsdRender,DACRunning running,
-            DACStarted started,void *ctx) {
+            DACStarted started,void *ctx,const char *profile) {
     @autoreleasepool {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
         const Rate *rate=NULL;
@@ -307,6 +307,7 @@ static int play(const char *file,unsigned sampleRate,DACRender render,DACRenderD
                 NSString *directory=[[NSString stringWithUTF8String:file] stringByDeletingLastPathComponent];
                 NSDictionary *preferences=[NSDictionary dictionaryWithContentsOfFile:
                     [directory stringByAppendingPathComponent:@"Transfer.plist"]];
+                if (profile) preferences=@{@"Profile":@(profile)};
                 ok=streamAudio(device,rate,render,dsdRender,running,started,ctx,&announced,
                                transferSettings(preferences));
             }
@@ -319,8 +320,12 @@ static int play(const char *file,unsigned sampleRate,DACRender render,DACRenderD
 
 
 int playDAC(const char *file,unsigned rate,DACRender render,DACRunning running,DACStarted started,void *ctx) {
-    return play(file,rate,render,NULL,running,started,ctx);
+    return play(file,rate,render,NULL,running,started,ctx,NULL);
+}
+int playDACWithTransferProfile(const char *file,unsigned rate,DACRender render,DACRunning running,
+                              DACStarted started,void *ctx,const char *profile) {
+    return play(file,rate,render,NULL,running,started,ctx,profile);
 }
 int playDSD(const char *file,unsigned rate,DACRenderDSD render,DACRunning running,DACStarted started,void *ctx) {
-    return play(file,rate,NULL,render,running,started,ctx);
+    return play(file,rate,NULL,render,running,started,ctx,NULL);
 }
