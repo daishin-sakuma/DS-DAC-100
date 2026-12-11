@@ -8,6 +8,7 @@
 #include <math.h>
 #include "front-panel.h"
 #include "monitor-meter.h"
+#import "driver-settings.h"
 
 typedef struct {
     MonitorMeter meter;
@@ -47,6 +48,26 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
     atomic_store_explicit(&analysis->signal,reading.signal,memory_order_relaxed);
     atomic_fetch_add_explicit(&analysis->callbacks,1,memory_order_relaxed);
     return noErr;
+}
+
+static AudioObjectID meterDriver(void) {
+    AudioObjectPropertyAddress address={kAudioHardwarePropertyTranslateBundleIDToPlugIn,
+        kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+    CFStringRef bundle=CFSTR("local.dsdac100.driver");
+    AudioObjectID object=kAudioObjectUnknown;
+    UInt32 size=sizeof object;
+    AudioObjectGetPropertyData(kAudioObjectSystemObject,&address,sizeof bundle,&bundle,&size,&object);
+    return object;
+}
+
+static NSDictionary *meterSnapshot(AudioObjectID object) {
+    if (!object) return nil;
+    AudioObjectPropertyAddress address={DSDACMonitorProperty,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+    CFPropertyListRef data=NULL;
+    UInt32 size=sizeof data;
+    if (AudioObjectGetPropertyData(object,&address,0,NULL,&size,&data)) return nil;
+    id snapshot=CFBridgingRelease(data);
+    return [snapshot isKindOfClass:NSDictionary.class] ? snapshot : nil;
 }
 
 static AudioObjectID loopbackDevice(void) {
@@ -228,8 +249,10 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
 @property SystemTap *tap;
 @property NSTimer *timer;
 @property dispatch_queue_t captureQueue;
-@property BOOL ready,terminating,loopback;
-@property NSMenuItem *tapItem,*loopbackItem;
+@property BOOL ready,terminating,loopback,driverMode;
+@property AudioObjectID meterObject;
+@property NSTimeInterval nextMeterLookup;
+@property NSMenuItem *tapItem,*loopbackItem,*driverItem;
 @property unsigned lastCallbacks;
 @property NSTimeInterval lastCallbackTime,lastFormatCheck;
 @end
@@ -256,6 +279,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     self.window.movableByWindowBackground=YES;
     self.window.contentView=self.panel;
     self.window.level=[defaults boolForKey:@"FloatOnTop"] ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    self.driverMode=[defaults boolForKey:@"UseDSDACOutput"];
     self.loopback=YES;
     if (@available(macOS 14.2,*)) self.loopback=[defaults boolForKey:@"UseBlackHole"];
     [self installMenu];
@@ -283,11 +307,14 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     if (@available(macOS 14.2,*)) {
         self.tapItem=[menu addItemWithTitle:@"音源：Core Audio タップ" action:@selector(selectSource:) keyEquivalent:@""];
         self.tapItem.target=self;
-        self.tapItem.state=!self.loopback;
+        self.tapItem.state=!self.driverMode && !self.loopback;
     }
     self.loopbackItem=[menu addItemWithTitle:@"音源：BlackHole 2ch" action:@selector(selectSource:) keyEquivalent:@""];
     self.loopbackItem.target=self;
-    self.loopbackItem.state=self.loopback;
+    self.loopbackItem.state=!self.driverMode && self.loopback;
+    self.driverItem=[menu addItemWithTitle:@"音源：DS-DAC-100出力" action:@selector(selectSource:) keyEquivalent:@""];
+    self.driverItem.target=self;
+    self.driverItem.state=self.driverMode;
     [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *settings=[menu addItemWithTitle:@"オーディオの監視を再接続" action:@selector(startCapture:) keyEquivalent:@"r"];
     settings.target=self;
@@ -321,12 +348,16 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     return YES;
 }
 - (void)selectSource:(NSMenuItem *)item {
+    BOOL driver=item==self.driverItem;
     BOOL legacy=item==self.loopbackItem;
-    if (legacy==self.loopback) return;
-    self.loopback=legacy;
-    self.tapItem.state=!legacy;
-    self.loopbackItem.state=legacy;
-    [NSUserDefaults.standardUserDefaults setBool:legacy forKey:@"UseBlackHole"];
+    if (driver==self.driverMode && (driver || legacy==self.loopback)) return;
+    self.driverMode=driver;
+    if (!driver) self.loopback=legacy;
+    self.driverItem.state=driver;
+    self.tapItem.state=!driver && !legacy;
+    self.loopbackItem.state=!driver && legacy;
+    [NSUserDefaults.standardUserDefaults setBool:driver forKey:@"UseDSDACOutput"];
+    if (!driver) [NSUserDefaults.standardUserDefaults setBool:legacy forKey:@"UseBlackHole"];
     [self startCapture:nil];
 }
 - (void)toggleFloating:(NSMenuItem *)item {
@@ -351,11 +382,21 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
         atomic_store_explicit(&analysis->reference,reference20 ? VUAlternateReferenceDBFS : VUReferenceDBFS,memory_order_relaxed);
     }
     [self.panel setNeedsDisplay:YES];
+    if (self.driverMode) [self refreshDriver];
 }
 - (void)startCapture:(id)sender {
     (void)sender;
     if (self.terminating || (self.tap && !self.ready)) return;
     SystemTap *previous=self.tap;
+    if (self.driverMode) {
+        self.tap=nil;
+        self.ready=NO;
+        self.meterObject=kAudioObjectUnknown;
+        self.nextMeterLookup=0;
+        if (previous) dispatch_async(self.captureQueue,^{ [previous stop]; });
+        [self refreshDriver];
+        return;
+    }
     SystemTap *tap=[SystemTap new];
     self.tap=tap;
     self.ready=NO;
@@ -392,7 +433,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
 - (void)completeTap:(SystemTap *)tap error:(OSStatus)error message:(NSString *)message {
     if (error) [tap stop];
     dispatch_async(dispatch_get_main_queue(),^{
-        if (self.terminating) return;
+        if (self.terminating || self.tap!=tap) return;
         if (error) {
             self.tap=nil;
             self.panel.status=[NSString stringWithFormat:@"入力未接続 (%d) · %@",error,message];
@@ -406,6 +447,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     });
 }
 - (void)refresh {
+    if (self.driverMode) { [self refreshDriver]; return; }
     if (!self.ready || !self.tap) return;
     TapAnalysis *analysis=&self.tap->analysis;
     unsigned callbacks=atomic_load_explicit(&analysis->callbacks,memory_order_relaxed);
@@ -428,6 +470,33 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     NSString *state=signal ? @"信号あり" : flowing ? @"無音" : @"入力待ち";
     NSString *status=[NSString stringWithFormat:@"%@    %.1f kHz / STEREO    %@",
         self.loopback ? @"BLACKHOLE 2CH" : @"CORE AUDIO",self.tap.rate/1000.0,state];
+    [self displayStatus:status left:left right:right peak:peak clip:clip over:over];
+}
+- (void)refreshDriver {
+    NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    if (!self.meterObject && now>=self.nextMeterLookup) {
+        self.meterObject=meterDriver();
+        self.nextMeterLookup=now+1;
+    }
+    NSDictionary *meter=meterSnapshot(self.meterObject);
+    if (!meter) self.meterObject=kAudioObjectUnknown;
+    BOOL running=[meter[@"Running"] boolValue];
+    BOOL tp=self.panel.peakMode.state==NSControlStateValueOn;
+    double trim=self.panel.trimKnob.decibels+(self.panel.referenceMode.state==NSControlStateValueOn ? 2 : 0);
+    double left=running ? fmax(-60,fmin(3,[meter[@"Left"] doubleValue]/10+trim)) : -60;
+    double right=running ? fmax(-60,fmin(3,[meter[@"Right"] doubleValue]/10+trim)) : -60;
+    unsigned peak=running ? [meter[tp ? @"TruePeak" : @"SamplePeak"] unsignedIntValue] : 0;
+    unsigned clip=running ? [meter[@"Clip"] unsignedIntValue] : 0;
+    unsigned over=running && tp ? [meter[@"Over"] unsignedIntValue] : 0;
+    NSString *status;
+    if (!meter) status=@"DS-DAC-100    ドライバ0.3.2以降が必要";
+    else if (!running) status=@"DS-DAC-100    PCM出力待ち";
+    else status=[NSString stringWithFormat:@"DS-DAC-100    %.1f kHz / PCM    %@",
+        [meter[@"Rate"] doubleValue]/1000,[meter[@"Signal"] boolValue] ? @"信号あり" : @"無音"];
+    [self displayStatus:status left:left right:right peak:peak clip:clip over:over];
+}
+- (void)displayStatus:(NSString *)status left:(double)left right:(double)right
+                 peak:(unsigned)peak clip:(unsigned)clip over:(unsigned)over {
     if (left==self.panel.leftVU && right==self.panel.rightVU && peak==self.panel.peakMask &&
         clip==self.panel.clipMask && over==self.panel.overMask && [status isEqualToString:self.panel.status]) return;
     self.panel.leftVU=left;

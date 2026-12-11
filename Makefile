@@ -13,12 +13,12 @@ build/bootstrap: src/bootstrap.m src/usb.m
 	$(OBJC) $(USB) $^ -o $@
 	codesign --force --sign - $@
 
-build/test-stream: src/test-stream.m src/usb.m src/playback.m src/playback.h
+build/test-stream: src/test-stream.m src/usb.m src/playback.m src/playback.h src/pcm24.h
 	@mkdir -p build
 	$(OBJC) $(USB) $(filter %.m,$^) -o $@
 	codesign --force --sign - $@
 
-build/play-file: src/play-file.m src/dsf.m src/dsf.h src/usb.m src/playback.m src/playback.h
+build/play-file: src/play-file.m src/dsf.m src/dsf.h src/usb.m src/playback.m src/playback.h src/pcm24.h
 	@mkdir -p build
 	$(OBJC) $(USB) -framework AudioToolbox $(filter %.m,$^) -o $@
 	codesign --force --sign - $@
@@ -55,7 +55,7 @@ studio: build/dsdac-studio
 	codesign --force --sign - "$(STUDIO)"
 	codesign --verify --strict --all-architectures "$(STUDIO)"
 
-build/dsdac-studio: src/studio.m src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h src/playback.h src/playback.m src/usb.m
+build/dsdac-studio: src/studio.m src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h src/playback.h src/playback.m src/pcm24.h src/usb.m
 	@mkdir -p build
 	$(OBJC) -O3 $(USB) -framework AppKit -framework CoreText -framework AudioToolbox $(filter %.m %.c,$^) -o $@
 
@@ -77,7 +77,7 @@ monitor: build/vu-monitor
 	codesign --force --sign - "$(MONITOR)"
 	codesign --verify --strict --all-architectures "$(MONITOR)"
 
-build/vu-monitor: src/system-monitor.m src/monitor-meter.c src/monitor-meter.h src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h
+build/vu-monitor: src/system-monitor.m src/monitor-meter.c src/monitor-meter.h src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/driver-settings.h
 	@mkdir -p build
 	xcrun clang $(MONITOR_ARCHS) -fobjc-arc -O3 -Wall -Wextra -Werror -Werror=unguarded-availability -framework AppKit -framework CoreAudio -framework CoreText -framework AudioToolbox -framework AVFoundation $(filter %.m %.c,$^) -o $@
 
@@ -106,6 +106,6 @@ driver-panel: build/dsdac-settings
 	codesign --verify --strict --all-architectures "$(PANEL)"
 	ditto -c -k --sequesterRsrc --keepParent "$(PANEL)" dist/DS-DAC-100-Settings.zip
 
-build/dsdac-settings: src/driver-panel.m src/driver-settings.m src/driver-settings.h src/driver-dsp.c src/driver-dsp.h src/vu-meter.c src/vu-meter.h
+build/dsdac-settings: src/driver-panel.m src/driver-settings.m src/driver-settings.h src/driver-dsp.c src/driver-dsp.h src/pcm24.h src/vu-meter.c src/vu-meter.h
 	@mkdir -p build
 	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio -framework CoreText $(filter %.m %.c,$^) -o $@

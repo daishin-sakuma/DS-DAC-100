@@ -1,3 +1,4 @@
+#include "pcm24.h"
 #import <IOUSBHost/IOUSBHost.h>
 #include "playback.h"
 #include <math.h>
@@ -120,9 +121,7 @@ static TransferSettings transferSettings(NSDictionary *settings) {
 @end
 
 static uint32_t pcmWord(float sample) {
-    if (!isfinite(sample)) return 0x40000000;
-    float x=fminf(8388607.0f,fmaxf(-8388608.0f,sample*8388608.0f));
-    return 0x40000000 | ((uint32_t)(int32_t)x & 0xffffff);
+    return 0x40000000 | ((uint32_t)pcm24Sample(sample) & 0xffffff);
 }
 
 static BOOL queueBatch(Batch *batch, IOUSBHostPipe *input, IOUSBHostPipe *output,

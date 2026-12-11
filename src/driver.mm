@@ -5,12 +5,16 @@
 #include "playback.h"
 #include "driver-settings.h"
 #include "driver-dsp.h"
+#include "monitor-meter.h"
+#include "pcm24.h"
 extern "C" {
 #include "pcm-dsp.h"
 }
 #include <array>
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <chrono>
 #include <thread>
 
 namespace {
@@ -95,6 +99,16 @@ public:
           @"OutputRate":@(outputRate_.load()),@"DiscardedFrames":@(overrunFrames_.load()),
           @"SilenceFrames":@(underrunFrames_.load()),@"ClipCandidates":@(clips_.load()),@"Peak":@(peak_.load()),@"TruePeakEnabled":@(truePeakEnabled_.load()),@"TruePeak":@(truePeak_.load())});
     }
+    CFPropertyListRef copyMeter() {
+        monitorRequestedUntil_=monitorClock()+500;
+        uint64_t reading=monitorReading_.load();
+        return CFBridgingRetain(@{
+            @"Running":@(active_.load() && reading!=0),@"Rate":@(outputRate_.load()),
+            @"Left":@((int)(reading & 0xffff)-32768),@"Right":@((int)((reading>>16) & 0xffff)-32768),
+            @"SamplePeak":@((reading>>32)&3),@"TruePeak":@((reading>>34)&3),
+            @"Clip":@((reading>>36)&3),@"Over":@((reading>>38)&3),@"Signal":@((reading>>40)&1)
+        });
+    }
     OSStatus OnStartIO() override {
         OnStopIO();
         auto device=device_.lock();
@@ -130,6 +144,11 @@ public:
             if (!srcKernel_) return kAudioHardwareUnspecifiedError;
         }
         driverDSPInit(&dsp_,signalSettings(settings),rate);
+        monitor_={};
+        monitor_.rate=rate;
+        monitor_.calibration=vuCalibration(rate);
+        monitorReading_=0;
+        monitoring_=false;
         clips_=0;
         peak_=0;
         truePeak_=0;
@@ -145,6 +164,7 @@ public:
                                   playDAC(firmware_.c_str(),rate,render,running,started,this);
             };
             while (play() && active_ && reconnect_) {
+                resetMonitor();
                 {
                     std::lock_guard guard(mutex_);
                     if (ready_<=0) break;
@@ -208,9 +228,45 @@ private:
         auto *self=static_cast<Output *>(ctx);
         self->read(samples,frames);
         driverDSPRender(&self->dsp_,samples,frames);
+        self->measure(samples,frames);
         self->clips_.store(self->dsp_.clips,std::memory_order_relaxed);
         self->truePeak_.store(self->dsp_.truePeak,std::memory_order_relaxed);
         self->peak_.store(self->dsp_.peak,std::memory_order_relaxed);
+    }
+    static int64_t monitorClock() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    void resetMonitor() {
+        monitor_.meters[0]={};
+        monitor_.meters[1]={};
+        memset(monitor_.clockHold,0,sizeof monitor_.clockHold);
+        monitor_.signalHoldFrames=0;
+        monitorReading_=0;
+        monitoring_=false;
+    }
+    void measure(const float *samples,unsigned frames) {
+        if (monitorRequestedUntil_.load(std::memory_order_relaxed)<monitorClock()) {
+            if (monitoring_) resetMonitor();
+            return;
+        }
+        monitoring_=true;
+        // The transport renders a microframe at a time. Chunk defensively for other callers.
+        MonitorReading reading{};
+        while (frames) {
+            float packed[64];
+            unsigned count=std::min(frames,32u);
+            for (unsigned i=0;i<2*count;++i) packed[i]=pcm24Sample(samples[i])/8388608.0f;
+            reading=monitorMeasure(&monitor_,packed,packed+1,count,2,0,VUReferenceDBFS,true);
+            frames-=count;
+            samples+=2*count;
+        }
+        auto level=[this](unsigned channel) {
+            return uint64_t(32768+std::clamp(int(lround(10*vuReading(&monitor_.meters[channel]))),-32767,32767));
+        };
+        monitorReading_=level(0)|(level(1)<<16)|(uint64_t(reading.samplePeakMask)<<32)|
+            (uint64_t(reading.peakMask)<<34)|(uint64_t(reading.clipMask)<<36)|
+            (uint64_t(reading.overMask)<<38)|(uint64_t(reading.signal)<<40);
     }
     void read(float *samples,unsigned frames) {
         unsigned tail=tail_.load(std::memory_order_relaxed);
@@ -254,6 +310,10 @@ private:
     NSArray<NSDictionary *> *schema_;
     NSDictionary *initial_;
     DriverDSP dsp_{};
+    MonitorMeter monitor_{};
+    std::atomic<int64_t> monitorRequestedUntil_{0};
+    std::atomic<uint64_t> monitorReading_{0};
+    bool monitoring_=false;
     float *srcKernel_=nullptr;
     unsigned srcIndex_=0,srcOrigin_=0,srcTaps_=0,limit_=capacity,prefill_=0;
     int srcAnchor_=0;
@@ -388,6 +448,7 @@ std::shared_ptr<aspl::Driver> createDriver() {
     plugin->RegisterCustomProperty(DSDACSettingsProperty,std::function<CFPropertyListRef()>(settingsGetter),
         std::function<void(CFPropertyListRef)>(settingsSetter));
     plugin->RegisterCustomProperty(DSDACDiagnosticsProperty,diagnostics);
+    plugin->RegisterCustomProperty(DSDACMonitorProperty,[handler]() -> CFPropertyListRef { return handler->copyMeter(); });
     driver->SetDriverHandler(std::make_shared<Monitor>(plugin,device));
     return driver;
 }

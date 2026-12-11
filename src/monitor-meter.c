@@ -23,9 +23,9 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
             double peak=samplePeak;
             if (truePeak) peak=vuStepPeak(&meter->meters[c],&meter->calibration,x,gain);
             else vuStep(&meter->meters[c],&meter->calibration,x,gain);
-            bool lit[]={peak>=.8912509381337456,fullScale,truePeak && peak>1.0+1e-9};
-            unsigned holds[]={meter->rate/2,meter->rate*2,meter->rate*2};
-            for (unsigned k=0;k<3;++k) {
+            bool lit[]={peak>=.8912509381337456,fullScale,truePeak && peak>1.0+1e-9,samplePeak>=.8912509381337456};
+            unsigned holds[]={meter->rate/2,meter->rate*2,meter->rate*2,meter->rate/2};
+            for (unsigned k=0;k<4;++k) {
                 if (lit[k]) meter->clockHold[c][k]=holds[k];
                 else if (meter->clockHold[c][k]) --meter->clockHold[c][k];
             }
@@ -36,6 +36,7 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
         if (meter->clockHold[c][0]) reading.peakMask|=1u<<c;
         if (meter->clockHold[c][1]) reading.clipMask|=1u<<c;
         if (meter->clockHold[c][2]) reading.overMask|=1u<<c;
+        if (meter->clockHold[c][3]) reading.samplePeakMask|=1u<<c;
     }
     // Detect programme above a quiet noise floor, independently of meter trim.
     // Hysteresis and a short hold keep the status stable between notes.

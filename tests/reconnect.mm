@@ -3,9 +3,19 @@
 using namespace std::chrono_literals;
 static std::atomic<bool> connected{false}, resumed{false};
 static std::atomic<unsigned> probes{0}, attempts{0};
+static bool meterTest=false;
 static bool simulatedPresence() { ++probes; return connected; }
-extern "C" int playDAC(const char *, unsigned, DACRender render, DACRunning,
+extern "C" int playDAC(const char *, unsigned, DACRender render, DACRunning running,
                        DACStarted started, void *context) {
+    if (meterTest) {
+        started(context,1);
+        while (running(context)) {
+            float stereo[48]={};
+            render(context,stereo,24);
+            std::this_thread::sleep_for(1ms);
+        }
+        return 0;
+    }
     ++attempts;
     started(context,1);
     if (attempts==2) {
@@ -39,4 +49,22 @@ int main() { @autoreleasepool {
     await([]{return probes>=4;});
     output.OnStopIO();
     assert(attempts==2);
+
+    meterTest=true;
+    assert(output.OnStartIO()==noErr);
+    NSDictionary *initial=CFBridgingRelease(output.copyMeter());
+    assert(![initial[@"Signal"] boolValue]);
+    float tone[4096*2];
+    for (unsigned i=0;i<4096;++i) {
+        tone[2*i]=(i%2 ? -.98f : .98f);
+        tone[2*i+1]=0;
+    }
+    output.OnWriteMixedOutput({},0,0,tone,sizeof tone);
+    await([&] {
+        NSDictionary *reading=CFBridgingRelease(output.copyMeter());
+        return [reading[@"Signal"] boolValue] && [reading[@"SamplePeak"] unsignedIntValue]==1;
+    });
+    output.OnStopIO();
+    NSDictionary *stopped=CFBridgingRelease(output.copyMeter());
+    assert(![stopped[@"Running"] boolValue]);
 } }

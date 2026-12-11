@@ -1,4 +1,5 @@
 #include "driver-dsp.h"
+#include "pcm24.h"
 #include <math.h>
 #include <complex.h>
 #include <string.h>
@@ -187,8 +188,7 @@ void driverDSPRender(DriverDSP *d,float *samples,unsigned frames) {
             }
             samples[2*i+c]=(float)x[c];
             if (p->truePeak) {
-                float packed=fminf(8388607.0f,fmaxf(-8388608.0f,samples[2*i+c]*8388608.0f));
-                double observed=reconstructedPeak(&d->peakHistory[c],&d->peakCalibration,truncf(packed)/8388608.0);
+                double observed=reconstructedPeak(&d->peakHistory[c],&d->peakCalibration,pcm24Sample(samples[2*i+c])/8388608.0);
                 d->truePeak=fmax(d->truePeak,observed);
             }
         }

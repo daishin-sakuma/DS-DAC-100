@@ -36,7 +36,7 @@ int main(void) {
     assert(read.peakMask==2 && read.clipMask==2 && read.overMask==0);
     vu=meter();
     read=monitorMeasure(&vu,samples,samples+1,frames-1,2,-30,VUReferenceDBFS,true);
-    assert((read.overMask&1)==1 && read.clipMask==2 && read.peakMask==3);
+    assert((read.overMask&1)==1 && read.clipMask==2 && read.peakMask==3 && read.samplePeakMask==2);
     for (unsigned i=0;i<5;++i) read=monitorMeasure(&vu,NULL,NULL,frames,1,0,VUReferenceDBFS,true);
     assert(!read.signal && !read.clipMask && !read.peakMask && !read.overMask);
     vu=meter();

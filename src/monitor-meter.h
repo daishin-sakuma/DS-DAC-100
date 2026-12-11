@@ -7,7 +7,7 @@
 typedef struct {
     VUCalibration calibration;
     VUMeter meters[2];
-    unsigned clockHold[2][3];
+    unsigned clockHold[2][4];
     unsigned rate;
     size_t signalHoldFrames;
     bool truePeak;
@@ -15,11 +15,19 @@ typedef struct {
 
 typedef struct {
     int vuTenths[2];
-    unsigned peakMask,clipMask,overMask;
+    unsigned peakMask,clipMask,overMask,samplePeakMask;
     bool signal;
 } MonitorReading;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 // The audio buffers are read-only, one pointer per channel. Stride is 2 for
 // interleaved stereo and 1 for planar or mono input.
 MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float *right,
                               size_t frames,unsigned stride,double trimDB,int referenceDB,bool truePeak);
+
+#ifdef __cplusplus
+}
+#endif
