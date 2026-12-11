@@ -57,7 +57,7 @@ studio: build/dsdac-studio
 
 build/dsdac-studio: src/studio.m src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h src/playback.h src/playback.m src/usb.m
 	@mkdir -p build
-	$(OBJC) -O3 $(USB) -framework AppKit -framework AudioToolbox $(filter %.m %.c,$^) -o $@
+	$(OBJC) -O3 $(USB) -framework AppKit -framework CoreText -framework AudioToolbox $(filter %.m %.c,$^) -o $@
 
 .PHONY: check-studio
 check-studio: studio
@@ -79,7 +79,7 @@ monitor: build/vu-monitor
 
 build/vu-monitor: src/system-monitor.m src/monitor-meter.c src/monitor-meter.h src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h
 	@mkdir -p build
-	xcrun clang $(MONITOR_ARCHS) -fobjc-arc -O3 -Wall -Wextra -Werror -Werror=unguarded-availability -framework AppKit -framework CoreAudio -framework AudioToolbox -framework AVFoundation $(filter %.m %.c,$^) -o $@
+	xcrun clang $(MONITOR_ARCHS) -fobjc-arc -O3 -Wall -Wextra -Werror -Werror=unguarded-availability -framework AppKit -framework CoreAudio -framework CoreText -framework AudioToolbox -framework AVFoundation $(filter %.m %.c,$^) -o $@
 
 .PHONY: check-monitor
 check-monitor: monitor

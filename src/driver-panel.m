@@ -124,18 +124,18 @@ static PanelButton *panelButton(NSString *title, id target, SEL action) {
     button.bordered = NO;
     button.font = panelFont(12, NSFontWeightMedium);
     button.alignment = NSTextAlignmentCenter;
-    [button.heightAnchor constraintEqualToConstant:26].active = YES;
     return button;
 }
 
 static PanelButton *panelIconButton(NSString *icon, NSString *fallback, id target, SEL action) {
-    NSImage *image = heroIcon(icon, 15);
+    NSImage *image = heroIcon(icon, 16);
     PanelButton *button = panelButton(image ? @"" : fallback, target, action);
     if (image) {
         button.image = image;
         button.imagePosition = NSImageOnly;
     }
     button.contentTintColor = panelColor(foreground);
+    [button.heightAnchor constraintEqualToConstant:32].active = YES;
     return button;
 }
 
@@ -145,10 +145,10 @@ static PanelButton *panelIconButton(NSString *icon, NSString *fallback, id targe
 @implementation PanelSegmentButton
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
-    NSRect shape = NSInsetRect(self.bounds, 1, 1);
+    NSRect shape = NSInsetRect(self.bounds, .5, .5);
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:shape xRadius:5 yRadius:5];
-    if (self.selected || self.hovered || self.highlighted) {
-        [panelColor(self.selected ? surface : border) setFill];
+    if (self.selected || self.highlighted) {
+        [panelColor(self.selected ? surface : muted) setFill];
         [path fill];
     }
     if (self.selected || (self.window.isKeyWindow && self.window.firstResponder == self)) {
@@ -209,25 +209,26 @@ static PanelButton *panelIconButton(NSString *icon, NSString *fallback, id targe
     for (NSString *label in labels) {
         PanelSegmentButton *button = [[PanelSegmentButton alloc] initWithFrame:NSZeroRect];
         button.title = label;
-        button.font = panelFont(12, NSFontWeightMedium);
+        button.font = panelFont(14, NSFontWeightMedium);
         button.target = self;
         button.action = @selector(selectButton:);
         button.bordered = NO;
         button.tracksHover = YES;
         button.focusRingType = NSFocusRingTypeNone;
         [button setButtonType:NSButtonTypeToggle];
-        [button.heightAnchor constraintEqualToConstant:26].active = YES;
+        // TabsList h-9 with 3 px padding; TabsTrigger is one point shorter than its content well.
+        [button.heightAnchor constraintEqualToConstant:29].active = YES;
         button.tag = buttons.count;
-        CGFloat width = ceil([label sizeWithAttributes:@{NSFontAttributeName:button.font}].width) + 16;
+        CGFloat width = ceil([label sizeWithAttributes:@{NSFontAttributeName:button.font}].width) + 18;
         [button.widthAnchor constraintEqualToConstant:width].active = YES;
         [buttons addObject:button];
     }
     self.buttons = buttons;
     self.stack = [NSStackView stackViewWithViews:buttons];
-    self.stack.spacing = 2;
-    self.stack.edgeInsets = NSEdgeInsetsMake(3, 3, 3, 3);
+    self.stack.spacing = 0;
+    self.stack.edgeInsets = NSEdgeInsetsMake(3.5, 3, 3.5, 3);
     self.stack.translatesAutoresizingMaskIntoConstraints = NO;
-    surfaceStyle(self, muted, 7, 0);
+    surfaceStyle(self, muted, 8, 0);
     [self addSubview:self.stack];
     [NSLayoutConstraint activateConstraints:@[
         [self.stack.topAnchor constraintEqualToAnchor:self.topAnchor],
@@ -707,6 +708,7 @@ static BOOL gainFilter(NSInteger type) {
     presets.image = heroIcon(@"chevron-down", 13);
     presets.imagePosition = NSImageTrailing;
     presets.accessibilityLabel = @"設定ファイルと復元";
+    [presets.heightAnchor constraintEqualToConstant:32].active = YES;
     [presets.widthAnchor constraintEqualToConstant:148].active = YES;
     self.presetMenu = [NSMenu new];
     NSArray *commands = @[@"開く…", @"保存…", @"ドライバから再読み込み", @"初期値に戻す"];
@@ -1075,11 +1077,12 @@ static BOOL gainFilter(NSInteger type) {
             restore.accessibilityLabel = label;
             restore.toolTip = [NSString stringWithFormat:@"%@（%@）", label,
                 [item[@"default"] description].length ? item[@"default"] : @"空欄"];
-            [restore.widthAnchor constraintEqualToConstant:27].active = YES;
+            [restore.widthAnchor constraintEqualToConstant:32].active = YES;
             [lineViews addObject:restore];
         }
         NSStackView *line = [NSStackView stackViewWithViews:lineViews];
         line.alignment = NSLayoutAttributeCenterY;
+        line.spacing = 8;
         line.distribution = NSStackViewDistributionFill;
         [space setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
         [card addArrangedSubview:line];

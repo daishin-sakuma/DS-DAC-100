@@ -1,4 +1,5 @@
 #import "front-panel.h"
+#import <CoreText/CoreText.h>
 #include "vu-meter.h"
 #include <math.h>
 
@@ -174,7 +175,13 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 @end
 
 @implementation PanelToggle
-- (NSSize)intrinsicContentSize { return NSMakeSize(45,59); }
+- (NSSize)intrinsicContentSize { return NSMakeSize(55,63); }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return self.enabled; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (self.enabled) [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor];
+}
 - (BOOL)isFlipped { return YES; }
 - (void)setState:(NSControlStateValue)state {
     [super setState:state];
@@ -182,6 +189,7 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 }
 - (void)setEnabled:(BOOL)enabled {
     [super setEnabled:enabled];
+    [self.window invalidateCursorRectsForView:self];
     [self setNeedsDisplay:YES];
 }
 - (void)selectUpperPosition:(BOOL)upper {
@@ -194,9 +202,9 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 - (void)mouseDown:(NSEvent *)event {
     if (!self.enabled) return;
     CGFloat y=[self convertPoint:event.locationInWindow fromView:nil].y;
-    if (y>=20 && y<=49) { [super mouseDown:event]; return; }
     [self.window makeFirstResponder:self];
-    [self selectUpperPosition:y<20];
+    BOOL lever=y>=20 && y<49;
+    [self selectUpperPosition:lever ? self.state!=NSControlStateValueOn : y<20];
 }
 - (void)keyDown:(NSEvent *)event {
     if (event.keyCode==126 || event.keyCode==125) {
@@ -281,8 +289,21 @@ static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active,BOOL
     [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(lens,-.7,-.7)] fill];
     [rgb(active ? color : 0x665d51) setFill];
     [[NSBezierPath bezierPathWithOvalInRect:lens] fill];
-    NSRect label=NSMakeRect(position.x+(rightCorner ? -35 : 9),position.y,31,11);
-    text(name,label,7.5,0x3b3831,YES,rightCorner ? NSTextAlignmentRight : NSTextAlignmentLeft);
+    NSFont *font=[NSFont monospacedDigitSystemFontOfSize:7.5 weight:NSFontWeightMedium];
+    NSAttributedString *label=[[NSAttributedString alloc] initWithString:name
+        attributes:@{NSFontAttributeName:font,NSForegroundColorAttributeName:rgb(0x3b3831)}];
+    CTLineRef letters=CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)label);
+    CGRect ink=CTLineGetBoundsWithOptions(letters,kCTLineBoundsUseGlyphPathBounds);
+    CGFloat x=rightCorner ? NSMinX(lens)-4-CGRectGetMaxX(ink) : NSMaxX(lens)+4-CGRectGetMinX(ink);
+    // Align the visible capital letters with the lens, rather than the font's line box.
+    CGFloat y=NSMidY(lens)-CGRectGetMidY(ink);
+    CGContextRef context=NSGraphicsContext.currentContext.CGContext;
+    CGContextSaveGState(context);
+    CGContextSetTextMatrix(context,CGAffineTransformIdentity);
+    CGContextSetTextPosition(context,x,y);
+    CTLineDraw(letters,context);
+    CGContextRestoreGState(context);
+    CFRelease(letters);
 }
 
 @implementation FrontPanel
@@ -356,8 +377,8 @@ static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active,BOOL
         _status=@"待機中";
         _trimKnob=[[VUTrimKnob alloc] initWithFrame:NSMakeRect(665,112,52,52)];
         [self addSubview:_trimKnob];
-        _peakMode=[[PanelToggle alloc] initWithFrame:NSMakeRect(640,39,45,55)];
-        _referenceMode=[[PanelToggle alloc] initWithFrame:NSMakeRect(697,39,45,55)];
+        _peakMode=[[PanelToggle alloc] initWithFrame:NSMakeRect(635,31,55,63)];
+        _referenceMode=[[PanelToggle alloc] initWithFrame:NSMakeRect(692,31,55,63)];
         for (PanelToggle *toggle in @[_peakMode,_referenceMode]) {
             [toggle setButtonType:NSButtonTypeSwitch];
             toggle.bordered=NO;
