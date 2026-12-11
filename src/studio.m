@@ -22,6 +22,10 @@ static unsigned outputRate(NSInteger choice,double inputRate) {
     return rate;
 }
 
+enum { MeterPostFader=1u, MeterTruePeak=2u, MeterReference20=4u };
+enum { PeakLeft=1u, ClipLeft=4u, OverLeft=16u };
+static const double peakWarning=0.8912509381337456; // -1 dBFS / dBTP
+
 typedef struct {
     PCMResult pcm[2];
     double trim[2];
@@ -38,6 +42,10 @@ typedef struct {
     atomic_uint positionPermille;
     atomic_int meterTenths[2];
     atomic_int vuTrimTenths;
+    atomic_uint meterOptions, lamps;
+    unsigned lastMeterOptions;
+    unsigned peakHold[2],clipHold[2],overHold[2];
+    PCMReconstruction peakInput[2];
     double gain;
     VUCalibration vu;
     VUMeter meters[2];
@@ -68,35 +76,73 @@ static void render(void *context,float *output,unsigned frames) {
     bool paused=atomic_load_explicit(&s->paused,memory_order_relaxed);
     double volume=paused ? 0 : pow(10,atomic_load_explicit(&s->gainTenths,memory_order_relaxed)/200.0);
     double gainCoefficient=1-exp(-1/(0.006*s->rate));
-    double meterTrim=pow(10,atomic_load_explicit(&s->vuTrimTenths,memory_order_relaxed)/200.0);
+    unsigned options=atomic_load_explicit(&s->meterOptions,memory_order_relaxed);
+    unsigned changed=options^s->lastMeterOptions;
+    if (changed&(MeterTruePeak|MeterPostFader)) {
+        memset(s->peakHold,0,sizeof s->peakHold);
+        memset(s->overHold,0,sizeof s->overHold);
+    }
+    if (changed&MeterPostFader) {
+        for (unsigned c=0;c<2;++c) {
+            if (options&MeterPostFader) s->meters[c].input=s->peakInput[c];
+            else {
+                if (s->lastMeterOptions&MeterTruePeak) s->peakInput[c]=s->meters[c].input;
+                memset(&s->meters[c].input,0,sizeof s->meters[c].input);
+            }
+        }
+    }
+    if ((changed&MeterTruePeak) && options&MeterPostFader && !(options&MeterTruePeak))
+        for (unsigned c=0;c<2;++c) s->peakInput[c]=s->meters[c].input;
+    s->lastMeterOptions=options;
+    double referenceOffset=options&MeterReference20 ? VUReferenceDBFS-VUAlternateReferenceDBFS : 0;
+    double meterTrim=pow(10,(atomic_load_explicit(&s->vuTrimTenths,memory_order_relaxed)/10.0+referenceOffset)/20);
+    bool post=options&MeterPostFader, truePeak=options&MeterTruePeak;
+    bool clipped[2]={false,false};
+    double peaks[2]={0,0};
     for (unsigned i=0;i<frames;++i) {
         s->gain+=gainCoefficient*(volume-s->gain);
         if (s->mix<target) s->mix=fmin(target,s->mix+step);
         if (s->mix>target) s->mix=fmax(target,s->mix-step);
         for (unsigned c=0;c<2;++c) {
             size_t j=2*s->cursor+c;
-            output[2*i+c]=0;
-            if ((paused && s->gain<0.001) || s->cursor>=s->pcm[0].frames) {
-                vuStep(&s->meters[c],&s->vu,0,meterTrim);
-                continue;
-            }
-            double sample=(1-s->mix)*s->trim[0]*s->pcm[0].samples[j]+s->mix*s->trim[1]*s->pcm[1].samples[j];
-            vuStep(&s->meters[c],&s->vu,sample,meterTrim);
-            sample*=s->gain;
+            bool playing=(!paused || s->gain>=0.001) && s->cursor<s->pcm[0].frames;
+            double before=playing ?
+                (1-s->mix)*s->trim[0]*s->pcm[0].samples[j]+s->mix*s->trim[1]*s->pcm[1].samples[j] : 0;
+            double sample=before*s->gain;
             double dither=(1-s->mix)*s->dither[0]+s->mix*s->dither[1];
-            if (dither>0) {
+            if (playing && dither>0) {
                 double first=randomUnit(&s->noiseState),second=randomUnit(&s->noiseState);
                 sample=nearbyint(sample*8388608+dither*(first-second))/8388608;
             }
+            clipped[c]|=sample<-1 || sample>8388607.0/8388608;
             sample=fmax(-1,fmin(8388607.0/8388608,sample));
+            // Meter the quantized output value while keeping playback unchanged.
+            double sent=trunc(sample*8388608)/8388608;
+            double peak;
+            if (post && truePeak) {
+                peak=vuStepPeak(&s->meters[c],&s->vu,sent,meterTrim);
+            } else {
+                vuStep(&s->meters[c],&s->vu,post ? sent : before,meterTrim);
+                if (truePeak) peak=reconstructedPeak(&s->peakInput[c],&s->vu,sent);
+                else { pushPCMSample(&s->peakInput[c],sent); peak=fabs(sent); }
+            }
+            peaks[c]=fmax(peaks[c],peak);
             output[2*i+c]=(float)sample;
         }
         if ((!paused || s->gain>=0.001) && s->cursor<s->pcm[0].frames) ++s->cursor;
     }
+    unsigned lamps=0;
     for (unsigned c=0;c<2;++c) {
+        s->peakHold[c]=peaks[c]>=peakWarning ? s->rate/2 : (s->peakHold[c]>frames ? s->peakHold[c]-frames : 0);
+        s->clipHold[c]=clipped[c] ? s->rate*2 : (s->clipHold[c]>frames ? s->clipHold[c]-frames : 0);
+        s->overHold[c]=truePeak && peaks[c]>1.0+1e-9 ? s->rate*2 : (s->overHold[c]>frames ? s->overHold[c]-frames : 0);
+        if (s->peakHold[c]) lamps|=PeakLeft<<c;
+        if (s->clipHold[c]) lamps|=ClipLeft<<c;
+        if (s->overHold[c]) lamps|=OverLeft<<c;
         double vu=vuReading(&s->meters[c]);
         atomic_store_explicit(&s->meterTenths[c],(int)lround(fmax(-60,fmin(3,vu))*10),memory_order_relaxed);
     }
+    atomic_store_explicit(&s->lamps,lamps,memory_order_relaxed);
     atomic_store_explicit(&s->positionPermille,(unsigned)(1000*s->cursor/s->pcm[0].frames),memory_order_relaxed);
 }
 
@@ -322,7 +368,8 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
 @interface Studio : NSObject <NSApplicationDelegate,NSWindowDelegate>
 @property NSWindow *window,*settingsWindow;
 @property PanelButton *openButton,*startButton,*stopButton,*profileButton;
-@property NSButton *match;
+@property NSButton *match,*truePeak;
+@property NSPopUpButton *vuPosition,*vuReference;
 @property NSSlider *vuTrim;
 @property NSTextField *vuTrimLabel;
 @property NSTextField *status,*detailStatus;
@@ -335,6 +382,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
 @property NSURL *url;
 @property Session *session;
 @property BOOL terminating;
+@property NSTimeInterval finalLampDeadline;
 @end
 
 @implementation Studio
@@ -379,6 +427,19 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     self.vuTrimLabel=label(@"");
     [self.vuTrimLabel.widthAnchor constraintEqualToConstant:75].active=YES;
     [self vuTrimChanged:nil];
+    self.vuPosition=[[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    [self.vuPosition addItemsWithTitles:@[@"音量ノブ前",@"音量ノブ後"]];
+    self.vuReference=[[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    [self.vuReference addItemsWithTitles:@[@"−18 dBFS / 0 VU",@"−20 dBFS / 0 VU"]];
+    self.truePeak=[NSButton checkboxWithTitle:@"True Peak推定" target:self action:@selector(meterOptionsChanged:)];
+    self.truePeak.state=[defaults boolForKey:@"UseTruePeak"];
+    [self.vuPosition selectItemAtIndex:[defaults boolForKey:@"VUPostFader"] ? 1 : 0];
+    [self.vuReference selectItemAtIndex:[defaults boolForKey:@"VUReference20"] ? 1 : 0];
+    for (NSPopUpButton *option in @[self.vuPosition,self.vuReference]) {
+        option.target=self;
+        option.action=@selector(meterOptionsChanged:);
+    }
+    [self meterOptionsChanged:nil];
     self.status=label(@"DS-DAC-100をUSBで接続し、ほかのアプリでのDAC再生を停止してください。");
     self.detailStatus=label(@"");
     self.graph=[ResponseView new];
@@ -394,6 +455,8 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
              NSUserInterfaceLayoutOrientationHorizontal,8),forms,stack(@[label(@"USB転送"),self.transfer,self.match,preview],NSUserInterfaceLayoutOrientationHorizontal,12),
         stack(@[label(@"VU入力ゲイン"),self.vuTrim,self.vuTrimLabel,
                 button(@"0 dBに戻す",self,@selector(resetVUTrim:)),label(@"表示のみ")],
+              NSUserInterfaceLayoutOrientationHorizontal,8),
+        stack(@[label(@"VU測定位置"),self.vuPosition,label(@"校正"),self.vuReference,self.truePeak],
               NSUserInterfaceLayoutOrientationHorizontal,8),
         label(@"インパルス応答（中央が入力時刻）"),self.graph,label(@"周波数応答（0 Hzから出力ナイキスト、−100〜+20 dB）"),
         self.frequency,self.detailStatus],NSUserInterfaceLayoutOrientationVertical,7);
@@ -471,12 +534,24 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
 }
 - (void)refreshPanel {
     Session *session=self.session;
-    if (!session || atomic_load(&session->started)!=1 || atomic_load(&session->stop)) return;
+    if (!session) {
+        if (self.finalLampDeadline && NSProcessInfo.processInfo.systemUptime>=self.finalLampDeadline) {
+            self.finalLampDeadline=0;
+            self.panel.peakMask=self.panel.clipMask=self.panel.overMask=0;
+            [self.panel setNeedsDisplay:YES];
+        }
+        return;
+    }
+    if (atomic_load(&session->started)!=1 || atomic_load(&session->stop)) return;
     if (self.panel.nativeDSD) {
         self.panel.transport=@"DSD 再生中";
     } else {
         BOOL paused=atomic_load(&session->paused);
         self.panel.transport=paused ? @"一時停止" : (self.selection.selectedSegment ? @"再生中 · B" : @"再生中 · A");
+        unsigned lamps=atomic_load_explicit(&session->lamps,memory_order_relaxed);
+        self.panel.peakMask=lamps&3u;
+        self.panel.clipMask=(lamps>>2)&3u;
+        self.panel.overMask=(lamps>>4)&3u;
         self.panel.leftVU=atomic_load(&session->meterTenths[0])/10.0;
         self.panel.rightVU=atomic_load(&session->meterTenths[1])/10.0;
         self.panel.progress=atomic_load(&session->positionPermille)/1000.0;
@@ -484,6 +559,26 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
         self.startButton.title=paused ? @"再開" : @"一時停止";
         self.startButton.enabled=YES;
     }
+    [self.panel setNeedsDisplay:YES];
+}
+- (unsigned)meterOptions {
+    unsigned options=0;
+    if (self.vuPosition.indexOfSelectedItem==1) options|=MeterPostFader;
+    if (self.vuReference.indexOfSelectedItem==1) options|=MeterReference20;
+    if (self.truePeak.state==NSControlStateValueOn) options|=MeterTruePeak;
+    return options;
+}
+- (void)meterOptionsChanged:(id)sender {
+    (void)sender;
+    unsigned options=self.meterOptions;
+    NSUserDefaults *defaults=[NSUserDefaults standardUserDefaults];
+    [defaults setBool:(options&MeterPostFader)!=0 forKey:@"VUPostFader"];
+    [defaults setBool:(options&MeterReference20)!=0 forKey:@"VUReference20"];
+    [defaults setBool:(options&MeterTruePeak)!=0 forKey:@"UseTruePeak"];
+    self.panel.postFader=(options&MeterPostFader)!=0;
+    self.panel.truePeak=(options&MeterTruePeak)!=0;
+    self.panel.referenceDBFS=options&MeterReference20 ? VUAlternateReferenceDBFS : VUReferenceDBFS;
+    if (self.session) atomic_store_explicit(&self.session->meterOptions,options,memory_order_relaxed);
     [self.panel setNeedsDisplay:YES];
 }
 - (void)vuTrimChanged:(id)sender {
@@ -621,6 +716,8 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     atomic_init(&session->positionPermille,0);
     atomic_init(&session->meterTenths[0],-600);
     atomic_init(&session->meterTenths[1],-600);
+    atomic_init(&session->meterOptions,self.meterOptions);
+    atomic_init(&session->lamps,0);
     atomic_init(&session->vuTrimTenths,(int)lround(self.vuTrim.doubleValue*10));
     session->gain=pow(10,self.panel.volume.decibels/20);
     session->mix=self.selection.selectedSegment;
@@ -647,6 +744,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     self.panel.notice=nil;
     self.panel.format=dsd ? @"NATIVE DSD" : @"PCM";
     self.panel.progress=0;
+    self.panel.peakMask=self.panel.clipMask=self.panel.overMask=0;
     [self.panel setNeedsDisplay:YES];
     self.status.stringValue=dsd ? @"ネイティブDSDを準備しています…" : @"音源を読み込み、A/BのPCMを処理しています…";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{ @autoreleasepool {
@@ -698,9 +796,14 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
             self.session=NULL;
 
             self.panel.progress=atomic_load(&session->positionPermille)/1000.0;
+            unsigned lastLamps=completed && !dsd ? atomic_load_explicit(&session->lamps,memory_order_relaxed) : 0;
             free(session);
             self.panel.transport=completed ? @"再生終了" : @"停止";
             if (!completed && ![message isEqualToString:@"停止しました。"]) self.panel.notice=message;
+            self.panel.peakMask=lastLamps&3u;
+            self.panel.clipMask=(lastLamps>>2)&3u;
+            self.panel.overMask=(lastLamps>>4)&3u;
+            self.finalLampDeadline=lastLamps ? NSProcessInfo.processInfo.systemUptime+2 : 0;
             self.panel.leftVU=self.panel.rightVU=-60;
             self.panel.volume.enabled=YES;
             self.panel.nativeDSD=NO;

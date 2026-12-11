@@ -196,6 +196,15 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
     [NSGraphicsContext restoreGraphicsState];
 }
 
+static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active) {
+    NSRect lens=NSMakeRect(position.x,position.y+3,5,5);
+    [rgb(0x5c5850) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(lens,-.7,-.7)] fill];
+    [rgb(active ? color : 0x665d51) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:lens] fill];
+    text(name,NSMakeRect(position.x+9,position.y,31,11),7.5,0x3b3831,YES,NSTextAlignmentLeft);
+}
+
 @implementation FrontPanel
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self=[super initWithFrame:frame])) {
@@ -208,6 +217,7 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
         _format=@"DS-DAC-100";
         _transport=@"待機中";
         _leftVU=_rightVU=-60;
+        _referenceDBFS=VUReferenceDBFS;
     }
     return self;
 }
@@ -226,6 +236,14 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
              fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
     meter(NSMakeRect(70,97,168,73),@"L",self.leftVU,!self.nativeDSD);
     meter(NSMakeRect(267,97,165,73),@"R",self.rightVU,!self.nativeDSD);
+    if (!self.nativeDSD) for (unsigned c=0;c<2;++c) {
+        unsigned bit=1u<<c;
+        CGFloat x=c ? 272 : 75;
+        BOOL over=self.truePeak && (self.overMask&bit);
+        lamp(self.truePeak ? @"TP" : @"PEAK",NSMakePoint(x,81),over ? 0xf36b50 : 0xe7aa45,
+             over || (self.peakMask&bit));
+        lamp(@"CLIP",NSMakePoint(x+48,81),0xf3584b,(self.clipMask&bit)!=0);
+    }
     text(self.track,NSMakeRect(76,55,351,13),11,0xd0d4c7,NO,NSTextAlignmentLeft);
     text(self.format,NSMakeRect(76,44,155,10),8,0xb1beaf,YES,NSTextAlignmentLeft);
     text(self.transport,NSMakeRect(245,44,181,10),8,0xb1beaf,YES,NSTextAlignmentRight);
@@ -241,9 +259,8 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
     double trim=self.trimKnob.decibels;
     NSString *trimLevel=self.trimKnob.enabled ? [NSString stringWithFormat:@"%+.1f dB",trim] : @"DIRECT";
     text(trimLevel,NSMakeRect(499,92,86,12),8,0x393a33,YES,NSTextAlignmentCenter);
-    NSString *calibration=trim ?
-        [NSString stringWithFormat:@"0 VU = %+.1f dBFS · VU TRIM %+.1f dB",VUReferenceDBFS-trim,trim] :
-        @"0 VU = −18 dBFS";
+    NSString *calibration=[NSString stringWithFormat:@"0 VU = %+.1f dBFS   ·   %@",
+        self.referenceDBFS-trim,self.postFader ? @"POST" : @"PRE"];
     NSString *caption=self.notice.length ? self.notice : (self.nativeDSD ? @"DSD DIRECT" : calibration);
     text(caption,NSMakeRect(70,23,365,11),8,0x393a33,NO,NSTextAlignmentLeft);
     [NSGraphicsContext restoreGraphicsState];

@@ -40,6 +40,17 @@ int main(void) {
             vuStep(&negative,&calibration,-x,1);
         }
         assert(positive.position==negative.position);
+        PCMReconstruction reconstruction={0};
+        double sampled=0,reconstructed=0;
+        for (unsigned i=0;i<512;++i) {
+            double x=1.05*sin(M_PI/2*(i%4)+M_PI/4);
+            double peak=reconstructedPeak(&reconstruction,&calibration,x);
+            if (i>64) {
+                sampled=fmax(sampled,fabs(x));
+                reconstructed=fmax(reconstructed,peak);
+            }
+        }
+        assert(sampled<.75 && reconstructed>1.045 && reconstructed<1.055);
         for (unsigned i=0;i<7;++i) {
             const double frequencies[]={25,35,5000,8000,10000,12000,16000};
             double response=tone(&calibration,rate,frequencies[i],-18,0);

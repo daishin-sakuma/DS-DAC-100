@@ -42,26 +42,56 @@ VUCalibration vuCalibration(double sampleRate) {
 }
 
 static void rectify(VUMeter *meter,const VUCalibration *calibration,double sample,double trim) {
-    double drive=pow(fabs(sample)*trim,exponent)/calibration->referenceDrive;
+    double drive=sample==0 ? 0 : pow(fabs(sample)*trim,exponent)/calibration->referenceDrive;
     double error=meter->position-drive;
     double velocity=calibration->a21*error+calibration->a22*meter->velocity;
     meter->position=drive+calibration->a11*error+calibration->a12*meter->velocity;
     meter->velocity=velocity;
 }
 
-void vuStep(VUMeter *meter,const VUCalibration *calibration,double sample,double trim) {
+void pushPCMSample(PCMReconstruction *state,double sample) {
     if (!isfinite(sample)) sample=0;
-    unsigned next=meter->next;
-    meter->history[next]=meter->history[next+VUReconstructionTaps]=sample;
-    meter->next=(next+1)%VUReconstructionTaps;
-    const double *history=meter->history+meter->next;
-    rectify(meter,calibration,history[VUReconstructionTaps/2-1],trim);
-    for (unsigned phase=0;phase<VUReconstructionPhases-1;++phase) {
-        double reconstructed=0;
+    unsigned next=state->next;
+    state->history[next]=state->history[next+VUReconstructionTaps]=sample;
+    state->next=(next+1)%VUReconstructionTaps;
+}
+
+static void reconstruct(PCMReconstruction *state,const VUCalibration *calibration,double sample,
+                        double values[VUReconstructionPhases]) {
+    pushPCMSample(state,sample);
+    const double *history=state->history+state->next;
+    values[0]=history[VUReconstructionTaps/2-1];
+    for (unsigned phase=1;phase<VUReconstructionPhases;++phase) {
+        double value=0;
         for (unsigned k=0;k<VUReconstructionTaps;++k)
-            reconstructed+=history[k]*calibration->kernel[phase][k];
-        rectify(meter,calibration,reconstructed,trim);
+            value+=history[k]*calibration->kernel[phase-1][k];
+        values[phase]=value;
     }
+}
+
+void vuStep(VUMeter *meter,const VUCalibration *calibration,double sample,double trim) {
+    double values[VUReconstructionPhases];
+    reconstruct(&meter->input,calibration,sample,values);
+    for (unsigned i=0;i<VUReconstructionPhases;++i) rectify(meter,calibration,values[i],trim);
+}
+
+double vuStepPeak(VUMeter *meter,const VUCalibration *calibration,double sample,double trim) {
+    double values[VUReconstructionPhases];
+    reconstruct(&meter->input,calibration,sample,values);
+    double peak=fabs(sample);
+    for (unsigned i=0;i<VUReconstructionPhases;++i) {
+        rectify(meter,calibration,values[i],trim);
+        peak=fmax(peak,fabs(values[i]));
+    }
+    return peak;
+}
+
+double reconstructedPeak(PCMReconstruction *state,const VUCalibration *calibration,double sample) {
+    double values[VUReconstructionPhases];
+    reconstruct(state,calibration,sample,values);
+    double peak=fabs(sample);
+    for (unsigned i=0;i<VUReconstructionPhases;++i) peak=fmax(peak,fabs(values[i]));
+    return peak;
 }
 
 double vuReading(const VUMeter *meter) {

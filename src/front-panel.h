@@ -20,5 +20,7 @@
 @property(copy) NSString *format;
 @property(copy) NSString *transport;
 @property double leftVU,rightVU,progress;
-@property BOOL nativeDSD;
+@property BOOL nativeDSD,postFader,truePeak;
+@property NSInteger referenceDBFS;
+@property unsigned peakMask,clipMask,overMask;
 @end
