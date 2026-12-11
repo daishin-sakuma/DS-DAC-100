@@ -63,3 +63,23 @@ check-studio: studio
 	build/test-pcm-dsp
 	xcrun clang $(ARCHS) -O3 -Wall -Wextra -Werror tests/vu-meter.c src/vu-meter.c -o build/test-vu-meter
 	build/test-vu-meter
+
+MONITOR = dist/VU Monitor.app
+MONITOR_ARCHS = -arch arm64 -arch x86_64 -mmacosx-version-min=14.2
+.PHONY: monitor
+monitor: build/vu-monitor
+	mkdir -p "$(MONITOR)/Contents/MacOS" "$(MONITOR)/Contents/Resources"
+	cp src/Monitor.plist "$(MONITOR)/Contents/Info.plist"
+	cp assets/FrontFace.png assets/SwitchLevers.png "$(MONITOR)/Contents/Resources/"
+	cp build/vu-monitor "$(MONITOR)/Contents/MacOS/"
+	codesign --force --sign - "$(MONITOR)"
+	codesign --verify --strict --all-architectures "$(MONITOR)"
+
+build/vu-monitor: src/system-monitor.m src/monitor-meter.c src/monitor-meter.h src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h
+	@mkdir -p build
+	xcrun clang $(MONITOR_ARCHS) -fobjc-arc -O3 -Wall -Wextra -Werror -Werror=unguarded-availability -framework AppKit -framework CoreAudio $(filter %.m %.c,$^) -o $@
+
+.PHONY: check-monitor
+check-monitor: monitor
+	xcrun clang $(MONITOR_ARCHS) -O3 -Wall -Wextra -Werror tests/monitor-meter.c src/monitor-meter.c src/vu-meter.c -o build/test-monitor-meter
+	build/test-monitor-meter

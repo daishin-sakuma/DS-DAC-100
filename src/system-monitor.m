@@ -1,0 +1,309 @@
+#import <AppKit/AppKit.h>
+#import <CoreAudio/CoreAudio.h>
+#import <CoreAudio/CATapDescription.h>
+#import <CoreAudio/AudioHardwareTapping.h>
+#include <stdatomic.h>
+#include <math.h>
+#include "front-panel.h"
+#include "monitor-meter.h"
+
+typedef struct {
+    MonitorMeter meter;
+    atomic_int trimTenths,reference,vu[2];
+    atomic_bool truePeak,signal;
+    atomic_uint lamps,callbacks;
+} TapAnalysis;
+
+static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const AudioBufferList *input,
+                          const AudioTimeStamp *inputTime,AudioBufferList *output,
+                          const AudioTimeStamp *outputTime,void *context) {
+    (void)device; (void)now; (void)inputTime; (void)output; (void)outputTime;
+    if (!input || !input->mNumberBuffers) return noErr;
+    const AudioBuffer *first=&input->mBuffers[0];
+    unsigned channels=first->mNumberChannels;
+    if (!channels || channels>2) return noErr;
+    const float *left=first->mData,*right=left;
+    size_t frames=first->mDataByteSize/(channels*sizeof(float));
+    if (channels==2) right=left ? left+1 : NULL;
+    else if (input->mNumberBuffers>=2) {
+        const AudioBuffer *second=&input->mBuffers[1];
+        if (second->mNumberChannels!=1) return noErr;
+        right=second->mData;
+        frames=MIN(frames,second->mDataByteSize/sizeof(float));
+    }
+    if (!frames) return noErr;
+    TapAnalysis *analysis=context;
+    MonitorReading reading=monitorMeasure(&analysis->meter,left,right,frames,channels,
+        atomic_load_explicit(&analysis->trimTenths,memory_order_relaxed)/10.0,
+        atomic_load_explicit(&analysis->reference,memory_order_relaxed),
+        atomic_load_explicit(&analysis->truePeak,memory_order_relaxed));
+    for (unsigned c=0;c<2;++c) atomic_store_explicit(&analysis->vu[c],reading.vuTenths[c],memory_order_relaxed);
+    atomic_store_explicit(&analysis->lamps,reading.peakMask|(reading.clipMask<<2)|(reading.overMask<<4),memory_order_relaxed);
+    atomic_store_explicit(&analysis->signal,reading.signal,memory_order_relaxed);
+    atomic_fetch_add_explicit(&analysis->callbacks,1,memory_order_relaxed);
+    return noErr;
+}
+
+@interface SystemTap : NSObject {
+@public
+    TapAnalysis analysis;
+}
+@property(readonly) unsigned rate;
+- (OSStatus)start;
+- (unsigned)currentRate;
+- (void)stop;
+@end
+
+@implementation SystemTap {
+    AudioObjectID _tapID,_deviceID;
+    AudioDeviceIOProcID _io;
+    BOOL _running;
+}
+- (instancetype)init {
+    if ((self=[super init])) {
+        atomic_init(&analysis.vu[0],-600);
+        atomic_init(&analysis.vu[1],-600);
+        atomic_init(&analysis.lamps,0);
+        atomic_init(&analysis.callbacks,0);
+        atomic_init(&analysis.trimTenths,0);
+        atomic_init(&analysis.reference,VUReferenceDBFS);
+        atomic_init(&analysis.truePeak,false);
+        atomic_init(&analysis.signal,false);
+    }
+    return self;
+}
+- (OSStatus)readFormat:(AudioStreamBasicDescription *)format {
+    AudioObjectPropertyAddress address={kAudioTapPropertyFormat,kAudioObjectPropertyScopeGlobal,
+                                        kAudioObjectPropertyElementMain};
+    UInt32 size=sizeof *format;
+    return AudioObjectGetPropertyData(_tapID,&address,0,NULL,&size,format);
+}
+- (unsigned)currentRate {
+    AudioStreamBasicDescription format={0};
+    if ([self readFormat:&format] || !isfinite(format.mSampleRate) ||
+        format.mSampleRate<8000 || format.mSampleRate>384000) return 0;
+    return (unsigned)lround(format.mSampleRate);
+}
+- (unsigned)rate { return analysis.meter.rate; }
+- (OSStatus)start {
+    CATapDescription *tap=[[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
+    tap.name=@"VU Monitor";
+    tap.privateTap=YES;
+    tap.muteBehavior=CATapUnmuted;
+    OSStatus status=AudioHardwareCreateProcessTap(tap,&_tapID);
+    if (status) return status;
+    AudioStreamBasicDescription format={0};
+    status=[self readFormat:&format];
+    if (status) return status;
+    if (format.mFormatID!=kAudioFormatLinearPCM || format.mBitsPerChannel!=32 ||
+        !(format.mFormatFlags&kAudioFormatFlagIsFloat) ||
+        (format.mFormatFlags&kAudioFormatFlagIsBigEndian) || !isfinite(format.mSampleRate) ||
+        format.mSampleRate<8000 || format.mSampleRate>384000) return kAudioDeviceUnsupportedFormatError;
+    analysis.meter.rate=(unsigned)lround(format.mSampleRate);
+    analysis.meter.calibration=vuCalibration(analysis.meter.rate);
+
+    NSDictionary *properties=@{
+        @kAudioAggregateDeviceNameKey:@"VU Monitor input",
+        @kAudioAggregateDeviceUIDKey:NSUUID.UUID.UUIDString,
+        @kAudioAggregateDeviceIsPrivateKey:@YES,
+        @kAudioAggregateDeviceTapListKey:@[@{@kAudioSubTapUIDKey:tap.UUID.UUIDString,
+                                            @kAudioSubTapDriftCompensationKey:@YES}]
+    };
+    status=AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)properties,&_deviceID);
+    if (!status) status=AudioDeviceCreateIOProcID(_deviceID,monitorIO,&analysis,&_io);
+    if (!status) status=AudioDeviceStart(_deviceID,_io);
+    _running=status==noErr;
+    return status;
+}
+- (void)stop {
+    if (_running) AudioDeviceStop(_deviceID,_io);
+    if (_io) AudioDeviceDestroyIOProcID(_deviceID,_io);
+    if (_deviceID) AudioHardwareDestroyAggregateDevice(_deviceID);
+    if (_tapID) AudioHardwareDestroyProcessTap(_tapID);
+    _running=NO;
+    _deviceID=_tapID=kAudioObjectUnknown;
+    _io=NULL;
+}
+@end
+
+@interface MeterWindow : NSWindow
+@end
+@implementation MeterWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+@end
+
+@interface MonitorApp : NSObject<NSApplicationDelegate>
+@property MeterWindow *window;
+@property MonitorPanel *panel;
+@property SystemTap *tap;
+@property NSTimer *timer;
+@property dispatch_queue_t captureQueue;
+@property BOOL ready,terminating;
+@property unsigned lastCallbacks;
+@property NSTimeInterval lastCallbackTime,lastFormatCheck;
+@end
+
+@implementation MonitorApp
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    (void)notification;
+    self.captureQueue=dispatch_queue_create("local.dsdac100.meter.capture",DISPATCH_QUEUE_SERIAL);
+    self.panel=[[MonitorPanel alloc] initWithFrame:NSMakeRect(0,0,766,217)];
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    self.panel.trimKnob.decibels=[defaults doubleForKey:@"InputTrimDB"];
+    self.panel.peakMode.state=[defaults boolForKey:@"TruePeak"] ? NSControlStateValueOn : NSControlStateValueOff;
+    self.panel.referenceMode.state=[defaults boolForKey:@"Reference20"] ? NSControlStateValueOn : NSControlStateValueOff;
+    for (NSControl *control in @[self.panel.trimKnob,self.panel.peakMode,self.panel.referenceMode]) {
+        control.target=self;
+        control.action=@selector(settingsChanged:);
+    }
+    self.window=[[MeterWindow alloc] initWithContentRect:self.panel.frame styleMask:NSWindowStyleMaskBorderless
+                    backing:NSBackingStoreBuffered defer:NO];
+    self.window.title=@"VU Monitor";
+    self.window.opaque=NO;
+    self.window.backgroundColor=NSColor.clearColor;
+    self.window.hasShadow=YES;
+    self.window.movableByWindowBackground=YES;
+    self.window.contentView=self.panel;
+    self.window.level=[defaults boolForKey:@"FloatOnTop"] ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    [self installMenu];
+    [self.window center];
+    [self.window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    __weak MonitorApp *weakSelf=self;
+    self.timer=[NSTimer scheduledTimerWithTimeInterval:1.0/30 repeats:YES block:^(NSTimer *timer) {
+        MonitorApp *app=weakSelf;
+        if (app) [app refresh]; else [timer invalidate];
+    }];
+    [self startCapture:nil];
+}
+- (void)installMenu {
+    NSMenu *main=[NSMenu new];
+    NSMenuItem *root=[NSMenuItem new];
+    [main addItem:root];
+    NSMenu *menu=[[NSMenu alloc] initWithTitle:@"VU Monitor"];
+    root.submenu=menu;
+    NSMenuItem *settings=[menu addItemWithTitle:@"オーディオの監視を再接続" action:@selector(startCapture:) keyEquivalent:@"r"];
+    settings.target=self;
+    NSMenuItem *floating=[menu addItemWithTitle:@"常に手前に表示" action:@selector(toggleFloating:) keyEquivalent:@"t"];
+    floating.target=self;
+    floating.state=self.window.level==NSFloatingWindowLevel;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"VU Monitorを隠す" action:@selector(hide:) keyEquivalent:@"h"];
+    [menu addItemWithTitle:@"VU Monitorを終了" action:@selector(terminate:) keyEquivalent:@"q"];
+    NSApp.mainMenu=main;
+}
+- (void)toggleFloating:(NSMenuItem *)item {
+    BOOL floating=self.window.level!=NSFloatingWindowLevel;
+    self.window.level=floating ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    item.state=floating ? NSControlStateValueOn : NSControlStateValueOff;
+    [NSUserDefaults.standardUserDefaults setBool:floating forKey:@"FloatOnTop"];
+}
+- (void)settingsChanged:(id)sender {
+    (void)sender;
+    double trim=self.panel.trimKnob.decibels;
+    BOOL truePeak=self.panel.peakMode.state==NSControlStateValueOn;
+    BOOL reference20=self.panel.referenceMode.state==NSControlStateValueOn;
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    [defaults setDouble:trim forKey:@"InputTrimDB"];
+    [defaults setBool:truePeak forKey:@"TruePeak"];
+    [defaults setBool:reference20 forKey:@"Reference20"];
+    if (self.tap) {
+        TapAnalysis *analysis=&self.tap->analysis;
+        atomic_store_explicit(&analysis->trimTenths,(int)lround(trim*10),memory_order_relaxed);
+        atomic_store_explicit(&analysis->truePeak,truePeak,memory_order_relaxed);
+        atomic_store_explicit(&analysis->reference,reference20 ? VUAlternateReferenceDBFS : VUReferenceDBFS,memory_order_relaxed);
+    }
+    [self.panel setNeedsDisplay:YES];
+}
+- (void)startCapture:(id)sender {
+    (void)sender;
+    if (self.terminating || (self.tap && !self.ready)) return;
+    SystemTap *previous=self.tap;
+    SystemTap *tap=[SystemTap new];
+    self.tap=tap;
+    self.ready=NO;
+    self.panel.status=@"Core Audioに接続中…";
+    self.panel.leftVU=self.panel.rightVU=-60;
+    self.panel.peakMask=self.panel.clipMask=self.panel.overMask=0;
+    [self settingsChanged:nil];
+    dispatch_async(self.captureQueue,^{
+        [previous stop];
+        OSStatus error=[tap start];
+        if (error) [tap stop];
+        dispatch_async(dispatch_get_main_queue(),^{
+            if (self.terminating) return;
+            if (error) {
+                self.tap=nil;
+                self.panel.status=[NSString stringWithFormat:@"接続できません (%d) · システムオーディオ収録の許可を確認してください。",error];
+            } else {
+                self.ready=YES;
+                self.lastCallbacks=0;
+                self.lastFormatCheck=self.lastCallbackTime=NSProcessInfo.processInfo.systemUptime;
+                [self refresh];
+            }
+            [self.panel setNeedsDisplay:YES];
+        });
+    });
+}
+- (void)refresh {
+    if (!self.ready || !self.tap) return;
+    TapAnalysis *analysis=&self.tap->analysis;
+    unsigned callbacks=atomic_load_explicit(&analysis->callbacks,memory_order_relaxed);
+    NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    if (now-self.lastFormatCheck>=1) {
+        self.lastFormatCheck=now;
+        unsigned liveRate=self.tap.currentRate;
+        if (liveRate && liveRate!=self.tap.rate) { [self startCapture:nil]; return; }
+    }
+    if (callbacks!=self.lastCallbacks) {
+        self.lastCallbacks=callbacks;
+        self.lastCallbackTime=now;
+    }
+    BOOL flowing=callbacks && now-self.lastCallbackTime<.4;
+    BOOL signal=flowing && atomic_load_explicit(&analysis->signal,memory_order_relaxed);
+    double left=flowing ? atomic_load_explicit(&analysis->vu[0],memory_order_relaxed)/10.0 : -60;
+    double right=flowing ? atomic_load_explicit(&analysis->vu[1],memory_order_relaxed)/10.0 : -60;
+    unsigned lamps=flowing ? atomic_load_explicit(&analysis->lamps,memory_order_relaxed) : 0;
+    unsigned peak=lamps&3,clip=(lamps>>2)&3,over=(lamps>>4)&3;
+    NSString *state=signal ? @"解析中" : @"信号待ち";
+    NSString *status=[NSString stringWithFormat:@"CORE AUDIO    %.1f kHz / STEREO    %@",self.tap.rate/1000.0,state];
+    if (left==self.panel.leftVU && right==self.panel.rightVU && peak==self.panel.peakMask &&
+        clip==self.panel.clipMask && over==self.panel.overMask && [status isEqualToString:self.panel.status]) return;
+    self.panel.leftVU=left;
+    self.panel.rightVU=right;
+    self.panel.peakMask=peak;
+    self.panel.clipMask=clip;
+    self.panel.overMask=over;
+    self.panel.status=status;
+    [self.panel setNeedsDisplay:YES];
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    (void)app; (void)visible;
+    [self.window makeKeyAndOrderFront:nil];
+    return YES;
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    if (!self.tap) return NSTerminateNow;
+    self.terminating=YES;
+    [self.timer invalidate];
+    [self.window orderOut:nil];
+    SystemTap *tap=self.tap;
+    dispatch_async(self.captureQueue,^{
+        [tap stop];
+        dispatch_async(dispatch_get_main_queue(),^{ [app replyToApplicationShouldTerminate:YES]; });
+    });
+    return NSTerminateLater;
+}
+@end
+
+int main(void) {
+    @autoreleasepool {
+        NSApplication *app=NSApplication.sharedApplication;
+        MonitorApp *delegate=[MonitorApp new];
+        app.delegate=delegate;
+        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [app run];
+    }
+    return 0;
+}

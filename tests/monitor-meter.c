@@ -1,0 +1,44 @@
+#include "../src/monitor-meter.h"
+#include <assert.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static MonitorMeter meter(void) {
+    return (MonitorMeter){.calibration=vuCalibration(48000),.rate=48000};
+}
+
+int main(void) {
+    const unsigned frames=24000;
+    float *samples=malloc(frames*2*sizeof(float));
+    float *copy=malloc(frames*2*sizeof(float));
+    assert(samples && copy);
+    for (unsigned i=0;i<frames;++i) {
+        samples[i*2]=(float)(pow(10,-18.0/20)*sin(2*M_PI*1000*i/48000));
+        samples[i*2+1]=(float)(pow(10,-30.0/20)*sin(2*M_PI*1000*i/48000));
+    }
+    memcpy(copy,samples,frames*2*sizeof(float));
+    MonitorMeter vu=meter();
+    MonitorReading read=monitorMeasure(&vu,samples,samples+1,frames,2,0,VUReferenceDBFS,false);
+    assert(read.signal && abs(read.vuTenths[0])<=1 && abs(read.vuTenths[1]+120)<=1);
+    assert(!read.peakMask && !read.clipMask && !read.overMask);
+    vu=meter();
+    read=monitorMeasure(&vu,samples,samples+1,frames,2,-6,VUAlternateReferenceDBFS,true);
+    assert(abs(read.vuTenths[0]+40)<=1 && abs(read.vuTenths[1]+160)<=1);
+    assert(!memcmp(copy,samples,frames*2*sizeof(float)));
+
+    for (unsigned i=0;i<frames;++i) {
+        samples[i*2]=(float)(1.05*sin((i%4)*M_PI/2+M_PI/4));
+        samples[i*2+1]=i ? 0 : 1;
+    }
+    vu=meter();
+    read=monitorMeasure(&vu,samples,samples+1,frames-1,2,-30,VUReferenceDBFS,false);
+    assert(read.peakMask==2 && read.clipMask==2 && read.overMask==0);
+    vu=meter();
+    read=monitorMeasure(&vu,samples,samples+1,frames-1,2,-30,VUReferenceDBFS,true);
+    assert((read.overMask&1)==1 && read.clipMask==2 && read.peakMask==3);
+    for (unsigned i=0;i<5;++i) read=monitorMeasure(&vu,NULL,NULL,frames,1,0,VUReferenceDBFS,true);
+    assert(!read.signal && !read.clipMask && !read.peakMask && !read.overMask);
+    free(samples);
+    free(copy);
+}

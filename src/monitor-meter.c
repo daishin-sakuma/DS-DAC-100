@@ -1,0 +1,38 @@
+#include "monitor-meter.h"
+#include <math.h>
+
+MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float *right,
+                              size_t frames,unsigned stride,double trimDB,int referenceDB,bool truePeak) {
+    if (meter->truePeak!=truePeak) {
+        for (unsigned c=0;c<2;++c) meter->clockHold[c][0]=meter->clockHold[c][2]=0;
+        meter->truePeak=truePeak;
+    }
+    double gain=pow(10,(trimDB+VUReferenceDBFS-referenceDB)/20);
+    MonitorReading reading={0};
+    const float *input[]={left,right};
+    for (unsigned c=0;c<2;++c) {
+        for (size_t i=0;i<frames;++i) {
+            double x=input[c] && isfinite(input[c][i*stride]) ? input[c][i*stride] : 0;
+            double samplePeak=fabs(x);
+            // The playback mix is already rendered. Full-scale hits are
+            // observable here; earlier clipping cannot be inferred.
+            bool fullScale=samplePeak>=8388607.0/8388608;
+            // The VU and peak meters see the same mix but use separate gain and thresholds.
+            double peak=samplePeak;
+            if (truePeak) peak=vuStepPeak(&meter->meters[c],&meter->calibration,x,gain);
+            else vuStep(&meter->meters[c],&meter->calibration,x,gain);
+            bool lit[]={peak>=.8912509381337456,fullScale,truePeak && peak>1.0+1e-9};
+            unsigned holds[]={meter->rate/2,meter->rate*2,meter->rate*2};
+            for (unsigned k=0;k<3;++k) {
+                if (lit[k]) meter->clockHold[c][k]=holds[k];
+                else if (meter->clockHold[c][k]) --meter->clockHold[c][k];
+            }
+            reading.signal|=samplePeak>=.000001;
+        }
+        reading.vuTenths[c]=(int)lround(10*fmax(-60,fmin(3,vuReading(&meter->meters[c]))));
+        if (meter->clockHold[c][0]) reading.peakMask|=1u<<c;
+        if (meter->clockHold[c][1]) reading.clipMask|=1u<<c;
+        if (meter->clockHold[c][2]) reading.overMask|=1u<<c;
+    }
+    return reading;
+}

@@ -348,3 +348,85 @@ static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active,BOOL
     [NSGraphicsContext restoreGraphicsState];
 }
 @end
+
+@implementation MonitorPanel
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        _leftVU=_rightVU=-60;
+        _status=@"待機中";
+        _trimKnob=[[VUTrimKnob alloc] initWithFrame:NSMakeRect(665,112,52,52)];
+        [self addSubview:_trimKnob];
+        _peakMode=[[PanelToggle alloc] initWithFrame:NSMakeRect(640,39,45,55)];
+        _referenceMode=[[PanelToggle alloc] initWithFrame:NSMakeRect(697,39,45,55)];
+        for (PanelToggle *toggle in @[_peakMode,_referenceMode]) {
+            [toggle setButtonType:NSButtonTypeSwitch];
+            toggle.bordered=NO;
+            [self addSubview:toggle];
+        }
+        _peakMode.title=@"TP";
+        _peakMode.onLabel=@"ON";
+        _peakMode.offLabel=@"OFF";
+        _peakMode.accessibilityLabel=@"True Peak推定";
+        _referenceMode.title=@"0 VU";
+        _referenceMode.onLabel=@"−20";
+        _referenceMode.offLabel=@"−18";
+        _referenceMode.accessibilityLabel=@"校正 −18／−20 dBFS";
+    }
+    return self;
+}
+- (NSString *)accessibilityLabel { return @"VU Monitor"; }
+- (NSString *)accessibilityHelp { return self.status; }
+- (BOOL)mouseDownCanMoveWindow { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    NSRect bounds=self.bounds;
+    NSImage *image=faceplate();
+    NSSize size=image.size;
+    // Reuse the same photographed material and glass from the Studio panel.
+    NSRect body=NSMakeRect(size.width*445/820,size.height*(43+16*564/213.0)/724,
+                           size.width*151/820,size.height*(191*564/213.0)/724);
+    NSBezierPath *caseEdge=[NSBezierPath bezierPathWithRoundedRect:bounds xRadius:7 yRadius:7];
+    [NSGraphicsContext saveGraphicsState];
+    [caseEdge addClip];
+    [rgb(0xa6a29a) setFill]; [caseEdge fill];
+    [image drawInRect:bounds fromRect:body operation:NSCompositingOperationSourceOver
+             fraction:1 respectFlipped:YES hints:nil];
+    line(NSMakePoint(4,NSMaxY(bounds)-2),NSMakePoint(NSMaxX(bounds)-4,NSMaxY(bounds)-2),0xddd9d0,1.2);
+    line(NSMakePoint(4,2),NSMakePoint(NSMaxX(bounds)-4,2),0x68655f,1.1);
+    for (unsigned c=0;c<2;++c) {
+        [NSGraphicsContext saveGraphicsState];
+        NSAffineTransform *transform=[NSAffineTransform transform];
+        [transform translateXBy:21+c*298 yBy:59];
+        [transform scaleBy:1.6];
+        [transform translateXBy:-(c ? 261 : 64) yBy:-90];
+        [transform concat];
+        NSRect glass=c ? NSMakeRect(261,90,177,86) : NSMakeRect(64,90,180,86);
+        NSRect source=NSMakeRect(glass.origin.x*size.width/820,(43+glass.origin.y*564/213.0)*size.height/724,
+                                NSWidth(glass)*size.width/820,(NSHeight(glass)*564/213.0)*size.height/724);
+        [image drawInRect:glass fromRect:source operation:NSCompositingOperationSourceOver
+                 fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
+        NSRect instrument=c ? NSMakeRect(267,97,165,73) : NSMakeRect(70,97,168,73);
+        meter(instrument,c ? @"R" : @"L",c ? self.rightVU : self.leftVU,YES);
+        unsigned bit=1u<<c;
+        BOOL tp=self.peakMode.state==NSControlStateValueOn;
+        BOOL over=tp && (self.overMask&bit);
+        lamp(@"CLIP",NSMakePoint(NSMinX(instrument)+5,157),0xf3584b,(self.clipMask&bit)!=0,NO);
+        lamp(tp ? @"TP" : @"PEAK",NSMakePoint(NSMaxX(instrument)-10,157),
+             over ? 0xf36b50 : 0xe7aa45,over || (self.peakMask&bit),YES);
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    text(@"VU MONITOR",NSMakeRect(624,181,134,20),14,0x383831,YES,NSTextAlignmentCenter);
+    text(@"INPUT TRIM",NSMakeRect(630,164,122,13),8,0x393a33,YES,NSTextAlignmentCenter);
+    text([NSString stringWithFormat:@"%+.1f dB",self.trimKnob.decibels],NSMakeRect(630,100,122,14),
+         10,0x393a33,YES,NSTextAlignmentCenter);
+    double reference=self.referenceMode.state==NSControlStateValueOn ? VUAlternateReferenceDBFS : VUReferenceDBFS;
+    text([NSString stringWithFormat:@"0 VU = %+.1f dBFS",reference-self.trimKnob.decibels],
+         NSMakeRect(621,23,140,13),9,0x393a33,YES,NSTextAlignmentCenter);
+    NSRect display=NSMakeRect(30,21,568,25);
+    NSBezierPath *inlay=[NSBezierPath bezierPathWithRoundedRect:display xRadius:3 yRadius:3];
+    [[[NSGradient alloc] initWithStartingColor:rgb(0x1a1d1b) endingColor:rgb(0x373834)]
+         drawInBezierPath:inlay angle:-90];
+    text(self.status,NSInsetRect(display,9,5),10,0xdadecf,YES,NSTextAlignmentLeft);
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end

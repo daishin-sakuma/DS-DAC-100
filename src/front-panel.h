@@ -28,3 +28,12 @@
 @property NSInteger referenceDBFS;
 @property unsigned peakMask,clipMask,overMask;
 @end
+
+// Read-only rack display. The host supplies analysis results, not audio output.
+@interface MonitorPanel : NSView
+@property(readonly) VUTrimKnob *trimKnob;
+@property(readonly) PanelToggle *peakMode,*referenceMode;
+@property(copy) NSString *status;
+@property double leftVU,rightVU;
+@property unsigned peakMask,clipMask,overMask;
+@end
