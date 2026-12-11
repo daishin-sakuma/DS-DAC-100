@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
+#include <os/log.h>
 #include <aspl/Driver.hpp>
 #include "playback.h"
 #include <array>
@@ -25,6 +26,7 @@ public:
         const unsigned rate=device->GetNominalSampleRate();
         head_=tail_=0;
         ready_=0;
+        overrunFrames_=underrunFrames_=0;
         active_=true;
         worker_=std::thread([this,rate] {
             while (playDAC(firmware_.c_str(),rate,render,running,started,this) && active_) {
@@ -52,13 +54,18 @@ public:
             active_=false;
         }
         readyChanged_.notify_all();
-        if (worker_.joinable()) worker_.join();
+        if (worker_.joinable()) {
+            worker_.join();
+            os_log(OS_LOG_DEFAULT,"DS-DAC ring: discarded=%llu silence=%llu frames",
+                   (unsigned long long)overrunFrames_.load(),(unsigned long long)underrunFrames_);
+        }
     }
     void OnWriteMixedOutput(const std::shared_ptr<aspl::Stream>&,Float64,Float64,
                             const void *data,UInt32 bytes) override {
         if (!active_) return;
         unsigned head=head_.load(std::memory_order_relaxed);
         unsigned count=std::min<unsigned>(bytes/8,capacity-(head-tail_.load(std::memory_order_acquire)));
+        if (count<bytes/8) overrunFrames_.fetch_add(bytes/8-count,std::memory_order_relaxed);
         const float *samples=static_cast<const float *>(data);
         for (unsigned i=0;i<count;++i)
             std::memcpy(&ring_[2*((head+i)%capacity)],samples+2*i,2*sizeof(float));
@@ -82,6 +89,7 @@ private:
         unsigned count=std::min(frames,self->head_.load(std::memory_order_acquire)-tail);
         for (unsigned i=0;i<count;++i)
             std::memcpy(samples+2*i,&self->ring_[2*((tail+i)%capacity)],2*sizeof(float));
+        self->underrunFrames_+=frames-count;
         std::fill(samples+2*count,samples+2*frames,0.0f);
         self->tail_.store(tail+count,std::memory_order_release);
     }
@@ -94,6 +102,8 @@ private:
     int ready_=0;
     std::atomic<bool> active_{false};
     std::array<float,capacity*2> ring_{};
+    std::atomic<uint64_t> overrunFrames_{0};
+    uint64_t underrunFrames_=0;
     std::atomic<unsigned> head_{0},tail_{0};
 };
 

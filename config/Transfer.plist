@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Profile</key>
+    <string>Standard</string>
+    <key>BatchMs</key>
+    <integer>8</integer>
+    <key>QueueDepth</key>
+    <integer>6</integer>
+    <key>ScheduleLeadMs</key>
+    <integer>8</integer>
+    <key>PCMWarmupMs</key>
+    <integer>120</integer>
+</dict>
+</plist>

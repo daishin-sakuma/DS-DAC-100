@@ -52,3 +52,28 @@ KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対�
 `build/probe` は USB 記述子と起動段階を表示する。`make build/test-system` の後、`build/test-system` は既定の出力を変えずにインストール済みドライバを無音で試験する。`build/test-system --tone` は約 6 秒間、低い音と高い音を交互に送る。
 
 [公式ダウンロード](https://www.korg.com/jp/support/download/product/0/276/) · [libASPL](https://github.com/gavv/libASPL) · [Sony DSF 仕様](https://dsd-guide.com/sonys-dsf-file-format-spec)
+
+## 0.2.0 の USB 転送設定
+
+通常の `make package` は現行値を維持する。設定を変更する場合は `config/Transfer.plist` をコピーし、`Profile` を選ぶ。変更した設定を含めてビルドすると、ドライバと同じ署名済みバンドルに設定が入る。
+
+| Profile | バッチ長 | キュー深さ | 先行予約 | PCM 開始待ち |
+| --- | ---: | ---: | ---: | ---: |
+| Standard | 8 ms | 6 | 8 ms | 120 ms |
+| LowLatency | 4 ms | 5 | 4 ms | 120 ms |
+| Stable | 8 ms | 10 | 12 ms | 120 ms |
+| Custom | 4–8 ms | 4–12 | 4–24 ms | 0–1000 ms |
+
+`Custom` では `BatchMs`、`QueueDepth`、`ScheduleLeadMs`、`PCMWarmupMs` を整数で指定する。範囲外や欠落した値は、その項目の標準値を使う。通知音の頭が欠ける場合は PCM 開始待ちを標準の 120 ms に戻す。バッチ長とキュー深さの積は転送予約量の目安で、出力遅延の実測値とは異なる。
+
+```sh
+cp config/Transfer.plist ./Transfer.local.plist
+# Transfer.local.plist の Profile または Custom の値を編集
+DSDAC_TRANSFER_SETTINGS="$PWD/Transfer.local.plist" make package
+```
+
+生成された `dist/DS-DAC-100.pkg` をインストールして Mac を再起動すると反映される。同じ版の別設定へ切り替える場合もパッケージを入れ直す。診断ログには USB 期限超過、予約やり直し、使用設定と、リングバッファから破棄・無音補完したフレーム数が出る。無音補完にはストリーム開始時にアプリから音声がまだ届いていない区間も含まれる。
+
+```sh
+log show --last 10m --style compact --predicate 'sender == "DSDAC" AND eventMessage BEGINSWITH "DS-DAC"'
+```

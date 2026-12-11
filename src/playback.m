@@ -78,12 +78,38 @@ static const Rate rates[]={
     {2822400,5,100,0x11,0x4c},{5644800,6,196,0x10,0x4d}
 };
 
-enum { microframes=64, slots=6, scheduleLead=8, pcmWarmupMs=120 };
+enum { maxMicroframes=64 };
+typedef struct { unsigned batchMs, slots, leadMs, warmupMs; } TransferSettings;
+
+static unsigned boundedSetting(NSDictionary *settings, NSString *key,
+                               unsigned minimum, unsigned maximum, unsigned fallback) {
+    id value=settings[key];
+    if (![value isKindOfClass:[NSNumber class]] ||
+        CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID()) return fallback;
+    double number=[value doubleValue];
+    return number>=minimum && number<=maximum && floor(number)==number ? (unsigned)number : fallback;
+}
+
+static TransferSettings transferSettings(NSDictionary *settings) {
+    TransferSettings standard={8,6,8,120};
+    NSString *profile=settings[@"Profile"];
+    if ([@"LowLatency" isEqual:profile]) return (TransferSettings){4,5,4,120};
+    if ([@"Stable" isEqual:profile]) return (TransferSettings){8,10,12,120};
+    if (![@"Custom" isEqual:profile]) return standard;
+    return (TransferSettings){
+        boundedSetting(settings,@"BatchMs",4,8,standard.batchMs),
+        boundedSetting(settings,@"QueueDepth",4,12,standard.slots),
+        boundedSetting(settings,@"ScheduleLeadMs",4,24,standard.leadMs),
+        boundedSetting(settings,@"PCMWarmupMs",0,1000,standard.warmupMs)
+    };
+}
+
 @interface Batch : NSObject {
 @public
-    IOUSBHostIsochronousFrame rx[microframes], tx[microframes];
+    IOUSBHostIsochronousFrame rx[maxMicroframes], tx[maxMicroframes];
     NSMutableData *incoming,*outgoing;
     dispatch_group_t group;
+    unsigned microframes;
     BOOL submitted, inputQueued, outputQueued;
     IOReturn inStatus,outStatus;
 }
@@ -104,7 +130,7 @@ static BOOL queueBatch(Batch *batch, IOUSBHostPipe *input, IOUSBHostPipe *output
     BOOL dsd=rate->alternate>=5;
     unsigned blockSize=dsd ? 16 : 8;
     NSUInteger offset=0;
-    for (unsigned i=0;i<microframes;++i) {
+    for (unsigned i=0;i<batch->microframes;++i) {
         *phase+=dsd ? rate->rate/64 : rate->rate;
         unsigned frames=*phase/8000;
         *phase%=8000;
@@ -130,7 +156,7 @@ static BOOL queueBatch(Batch *batch, IOUSBHostPipe *input, IOUSBHostPipe *output
     batch->inputQueued=NO;
     batch->outputQueued=NO;
     dispatch_group_enter(batch->group);
-    BOOL ok=[input enqueueIORequestWithData:batch->incoming frameList:batch->rx frameListCount:microframes
+    BOOL ok=[input enqueueIORequestWithData:batch->incoming frameList:batch->rx frameListCount:batch->microframes
                      firstFrameNumber:frame error:&error completionHandler:^(IOReturn status,IOUSBHostIsochronousFrame *list){
         (void)list;
         batch->inStatus=status;
@@ -140,7 +166,7 @@ static BOOL queueBatch(Batch *batch, IOUSBHostPipe *input, IOUSBHostPipe *output
     if (!ok) dispatch_group_leave(batch->group);
     if (ok) {
         dispatch_group_enter(batch->group);
-        ok=[output enqueueIORequestWithData:batch->outgoing frameList:batch->tx frameListCount:microframes
+        ok=[output enqueueIORequestWithData:batch->outgoing frameList:batch->tx frameListCount:batch->microframes
                        firstFrameNumber:frame error:&error completionHandler:^(IOReturn status,IOUSBHostIsochronousFrame *list){
             (void)list;
             batch->outStatus=status;
@@ -161,7 +187,7 @@ static BOOL validate(Batch *batch,dispatch_time_t deadline,BOOL *timedOut) {
         *timedOut=YES;
         return NO;
     }
-    for (unsigned i=0;i<microframes;++i) {
+    for (unsigned i=0;i<batch->microframes;++i) {
         // The controller can miss an individual microframe while other frames
         // in this batch complete. Audio already in the past cannot be replayed.
         BOOL txError=batch->outputQueued && batch->tx[i].status!=kIOReturnIsoTooOld &&
@@ -181,7 +207,7 @@ static BOOL validate(Batch *batch,dispatch_time_t deadline,BOOL *timedOut) {
 }
 
 static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender render,DACRenderDSD dsdRender,DACRunning running,
-                        DACStarted started,void *ctx,BOOL *announced) {
+                        DACStarted started,void *ctx,BOOL *announced,TransferSettings settings) {
     NSError *error=nil;
     if (![device configureWithValue:1 matchInterfaces:YES error:&error]) return NO;
     IOUSBHostInterface *control=openInterface(device,0), *audio=openInterface(device,1);
@@ -198,24 +224,26 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
     IOUSBHostPipe *tx=ok ? [audio copyPipeWithAddress:6 error:&error] : nil;
     ok=rx && tx;
     NSMutableArray<Batch *> *pool=[NSMutableArray array];
-    for (int i=0;i<slots;++i) {
+    for (unsigned i=0;i<settings.slots;++i) {
         Batch *b=[Batch new];
         b->group=dispatch_group_create();
-        b->incoming=[NSMutableData dataWithLength:microframes*rate->maxPacket];
-        b->outgoing=[NSMutableData dataWithLength:microframes*rate->maxPacket];
+        b->microframes=settings.batchMs*8;
+        b->incoming=[NSMutableData dataWithLength:b->microframes*rate->maxPacket];
+        b->outgoing=[NSMutableData dataWithLength:b->microframes*rate->maxPacket];
         [pool addObject:b];
     }
-    uint64_t frame=[device frameNumberWithTime:NULL]+12;
+    uint64_t frame=[device frameNumberWithTime:NULL]+MAX(12,settings.leadMs);
     unsigned phase=0, emptyBatches=0;
+    uint64_t reschedules=0;
     uint64_t feedbackFrames=0, sentFrames=0, missedMicroframes=0;
     BOOL timedOut=NO;
     uint64_t readyFrame=0;
     for (unsigned j=0;ok && running(ctx);++j) @autoreleasepool {
-        Batch *b=pool[j%slots];
+        Batch *b=pool[j%settings.slots];
         ok=validate(b,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),&timedOut);
         if (ok && b->submitted && *announced) {
             unsigned blockFrames=0;
-            for (unsigned i=0;i<microframes;++i) {
+            for (unsigned i=0;i<b->microframes;++i) {
                 unsigned bytes=b->rx[i].completeCount;
                 unsigned stride=dsd ? 16 : 8;
                 if (bytes>4 && (bytes-4)%stride==0) blockFrames+=(bytes-4)/stride;
@@ -225,22 +253,22 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
             }
             feedbackFrames+=blockFrames;
             emptyBatches=blockFrames ? 0 : emptyBatches+1;
-            if (emptyBatches>64) { fputs("Device sample clock stopped\n",stderr); ok=NO; }
+            if (emptyBatches*settings.batchMs>512) { fputs("Device sample clock stopped\n",stderr); ok=NO; }
         }
-        if (ok && j==slots) {
+        if (ok && j==settings.slots) {
             ok=spi(c,0x3f) && regWrite(c,0,3);
             // Keep feeding silence while the analog output settles after unmute.
             // HAL must not start delivering a short sound during that interval.
-            if (ok) readyFrame=[device frameNumberWithTime:NULL]+(dsd ? 0 : pcmWarmupMs);
+            if (ok) readyFrame=[device frameNumberWithTime:NULL]+(dsd ? 0 : settings.warmupMs);
         }
         if (ok && !*announced && readyFrame && [device frameNumberWithTime:NULL]>=readyFrame) {
             started(ctx,1);
             *announced=YES;
         }
-        uint64_t earliest=[device frameNumberWithTime:NULL]+scheduleLead;
-        if (frame<earliest) frame=earliest;
+        uint64_t earliest=[device frameNumberWithTime:NULL]+settings.leadMs;
+        if (frame<earliest) { frame=earliest; ++reschedules; }
         if (ok) ok=queueBatch(b,rx,tx,frame,rate,*announced ? render : NULL,*announced ? dsdRender : NULL,ctx,&phase,b->submitted);
-        frame+=microframes/8;
+        frame+=settings.batchMs;
     }
     dispatch_time_t deadline=dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC);
     for (Batch *b in pool) {
@@ -253,9 +281,10 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
         [tx abortWithOption:IOUSBHostAbortOptionAsynchronous error:NULL];
     }
     fprintf(stderr,"Device feedback: %llu stereo frames\n",(unsigned long long)feedbackFrames);
-    os_log(OS_LOG_DEFAULT,"DS-DAC stream %u Hz: completed=%llu feedback=%llu missed microframes=%llu",
+    os_log(OS_LOG_DEFAULT,"DS-DAC stream %u Hz: completed=%llu feedback=%llu missed microframes=%llu reschedules=%llu batch=%u ms queue=%u lead=%u ms warmup=%u ms",
            rate->rate,(unsigned long long)sentFrames,(unsigned long long)feedbackFrames,
-           (unsigned long long)missedMicroframes);
+           (unsigned long long)missedMicroframes,(unsigned long long)reschedules,
+           settings.batchMs,settings.slots,settings.leadMs,dsd ? 0 : settings.warmupMs);
     BOOL muted=spi(c,0);
     BOOL disabled=regWrite(c,0,2);
     [audio selectAlternateSetting:0 error:NULL];
@@ -274,7 +303,13 @@ static int play(const char *file,unsigned sampleRate,DACRender render,DACRenderD
         BOOL announced=NO, ok=NO;
         if (rate && ((rate->alternate>=5) == (dsdRender!=NULL)) && !bootDAC(file)) {
             IOUSBHostDevice *device=openDevice();
-            if (device) ok=streamAudio(device,rate,render,dsdRender,running,started,ctx,&announced);
+            if (device) {
+                NSString *directory=[[NSString stringWithUTF8String:file] stringByDeletingLastPathComponent];
+                NSDictionary *preferences=[NSDictionary dictionaryWithContentsOfFile:
+                    [directory stringByAppendingPathComponent:@"Transfer.plist"]];
+                ok=streamAudio(device,rate,render,dsdRender,running,started,ctx,&announced,
+                               transferSettings(preferences));
+            }
             [device destroy];
         }
         if (!announced) started(ctx,0);

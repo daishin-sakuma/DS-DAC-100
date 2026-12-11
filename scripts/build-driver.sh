@@ -25,6 +25,12 @@ xcrun clang++ -O2 -std=c++17 -fobjc-arc "${arch[@]}" -I"$lib/include" -c src/dri
 xcrun clang++ -bundle "${arch[@]}" build/obj/*.o -framework Foundation -framework IOKit -framework IOUSBHost -framework CoreAudio -framework Accelerate -o "$d/MacOS/DSDAC"
 cp src/Info.plist "$d/"
 cp build/resources/KORGUA "$d/Resources/"
+if [[ -n ${DSDAC_TRANSFER_SETTINGS:-} ]]; then
+    plutil -lint "$DSDAC_TRANSFER_SETTINGS"
+    cp "$DSDAC_TRANSFER_SETTINGS" "$d/Resources/Transfer.plist"
+elif [[ -f "$d/Resources/Transfer.plist" ]]; then
+    unlink "$d/Resources/Transfer.plist"
+fi
 cp "$lib"/LICENSE* "$d/Resources/"
 codesign --force --sign - build/DSDAC.driver
 codesign --verify --strict --all-architectures build/DSDAC.driver
