@@ -563,7 +563,11 @@ static void monitorLevelBar(NSRect rect,NSString *channel,double level) {
         lamp(tp ? @"TP" : @"PEAK",NSMakePoint(NSMaxX(instrument)-10,157),
              over ? 0xf36b50 : 0xe7aa45,over || (self.peakMask&bit),YES);
         [NSGraphicsContext restoreGraphicsState];
-        monitorLevelBar(NSMakeRect(windowX,21,NSWidth(glass)*1.6,25),c ? @"R" : @"L",c ? self.rightLevel : self.leftLevel);
+        // The photo crops include different amounts of aluminum around the two bezels.
+        const CGFloat bezelInsetLeft[]={2.1,1.2}, bezelInsetRight[]={3.1,1.65};
+        CGFloat barX=windowX+bezelInsetLeft[c];
+        CGFloat barWidth=NSWidth(glass)*1.6-bezelInsetLeft[c]-bezelInsetRight[c];
+        monitorLevelBar(NSMakeRect(barX,21,barWidth,25),c ? @"R" : @"L",c ? self.rightLevel : self.leftLevel);
     }
     text(@"AUDIO METER",NSMakeRect(624,181,134,20),14,0x383831,YES,NSTextAlignmentCenter);
     text(@"INPUT TRIM",NSMakeRect(630,164,122,13),8,0x393a33,YES,NSTextAlignmentCenter);
