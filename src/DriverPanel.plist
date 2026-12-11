@@ -1,13 +1,24 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>local.dsdac100.settings</string>
-  <key>CFBundleExecutable</key><string>dsdac-settings</string>
-  <key>CFBundleName</key><string>DS-DAC-100設定パネル</string>
-  <key>CFBundleIconFile</key><string>SettingsIcon.icns</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.3.0</string>
-  <key>CFBundleVersion</key><string>2</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict></plist>
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>dsdac-settings</string>
+	<key>CFBundleIconFile</key>
+	<string>SettingsIcon.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.dsdac100.settings</string>
+	<key>CFBundleName</key>
+	<string>DS-DAC-100設定パネル</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.3.0</string>
+	<key>CFBundleVersion</key>
+	<string>3</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>
