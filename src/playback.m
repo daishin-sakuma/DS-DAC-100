@@ -79,7 +79,7 @@ static const Rate rates[]={
 };
 
 enum { maxMicroframes=64 };
-typedef struct { unsigned batchMs, slots, leadMs, warmupMs; } TransferSettings;
+typedef struct { unsigned batchMs, slots, leadMs, warmupMs, timeoutMs, clockLossMs; } TransferSettings;
 
 static unsigned boundedSetting(NSDictionary *settings, NSString *key,
                                unsigned minimum, unsigned maximum, unsigned fallback) {
@@ -91,17 +91,19 @@ static unsigned boundedSetting(NSDictionary *settings, NSString *key,
 }
 
 static TransferSettings transferSettings(NSDictionary *settings) {
-    TransferSettings standard={8,6,8,120};
+    TransferSettings standard={8,6,8,120,1000,512};
     NSString *profile=settings[@"Profile"];
-    if ([@"LowLatency" isEqual:profile]) return (TransferSettings){4,5,4,120};
-    if ([@"Stable" isEqual:profile]) return (TransferSettings){8,10,12,120};
-    if (![@"Custom" isEqual:profile]) return standard;
-    return (TransferSettings){
-        boundedSetting(settings,@"BatchMs",4,8,standard.batchMs),
-        boundedSetting(settings,@"QueueDepth",4,12,standard.slots),
-        boundedSetting(settings,@"ScheduleLeadMs",4,24,standard.leadMs),
-        boundedSetting(settings,@"PCMWarmupMs",0,1000,standard.warmupMs)
-    };
+    if ([@"LowLatency" isEqual:profile]) standard=(TransferSettings){4,5,4,120,1000,512};
+    if ([@"Stable" isEqual:profile]) standard=(TransferSettings){8,10,12,120,1000,512};
+    if ([@"Custom" isEqual:profile]) {
+        standard.batchMs=boundedSetting(settings,@"BatchMs",4,8,standard.batchMs);
+        standard.slots=boundedSetting(settings,@"QueueDepth",4,12,standard.slots);
+        standard.leadMs=boundedSetting(settings,@"ScheduleLeadMs",4,24,standard.leadMs);
+        standard.warmupMs=boundedSetting(settings,@"PCMWarmupMs",0,1000,standard.warmupMs);
+    }
+    standard.timeoutMs=boundedSetting(settings,@"TimeoutMs",250,2000,standard.timeoutMs);
+    standard.clockLossMs=boundedSetting(settings,@"ClockLossMs",128,2000,standard.clockLossMs);
+    return standard;
 }
 
 @interface Batch : NSObject {
@@ -240,7 +242,7 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
     uint64_t readyFrame=0;
     for (unsigned j=0;ok && running(ctx);++j) @autoreleasepool {
         Batch *b=pool[j%settings.slots];
-        ok=validate(b,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),&timedOut);
+        ok=validate(b,dispatch_time(DISPATCH_TIME_NOW,settings.timeoutMs*NSEC_PER_MSEC),&timedOut);
         if (ok && b->submitted && *announced) {
             unsigned blockFrames=0;
             for (unsigned i=0;i<b->microframes;++i) {
@@ -253,7 +255,7 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
             }
             feedbackFrames+=blockFrames;
             emptyBatches=blockFrames ? 0 : emptyBatches+1;
-            if (emptyBatches*settings.batchMs>512) { fputs("Device sample clock stopped\n",stderr); ok=NO; }
+            if (emptyBatches*settings.batchMs>settings.clockLossMs) { fputs("Device sample clock stopped\n",stderr); ok=NO; }
         }
         if (ok && j==settings.slots) {
             ok=spi(c,0x3f) && regWrite(c,0,3);
@@ -270,7 +272,7 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
         if (ok) ok=queueBatch(b,rx,tx,frame,rate,*announced ? render : NULL,*announced ? dsdRender : NULL,ctx,&phase,b->submitted);
         frame+=settings.batchMs;
     }
-    dispatch_time_t deadline=dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC);
+    dispatch_time_t deadline=dispatch_time(DISPATCH_TIME_NOW,settings.timeoutMs*NSEC_PER_MSEC);
     for (Batch *b in pool) {
         if (timedOut) break;
         if (!validate(b,deadline,&timedOut)) ok=NO;
@@ -294,7 +296,7 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
 }
 
 static int play(const char *file,unsigned sampleRate,DACRender render,DACRenderDSD dsdRender,DACRunning running,
-            DACStarted started,void *ctx,const char *profile) {
+            DACStarted started,void *ctx,const char *profile,CFDictionaryRef settings) {
     @autoreleasepool {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
         const Rate *rate=NULL;
@@ -307,6 +309,7 @@ static int play(const char *file,unsigned sampleRate,DACRender render,DACRenderD
                 NSString *directory=[[NSString stringWithUTF8String:file] stringByDeletingLastPathComponent];
                 NSDictionary *preferences=[NSDictionary dictionaryWithContentsOfFile:
                     [directory stringByAppendingPathComponent:@"Transfer.plist"]];
+                if (settings) preferences=(__bridge NSDictionary *)settings;
                 if (profile) preferences=@{@"Profile":@(profile)};
                 ok=streamAudio(device,rate,render,dsdRender,running,started,ctx,&announced,
                                transferSettings(preferences));
@@ -320,12 +323,16 @@ static int play(const char *file,unsigned sampleRate,DACRender render,DACRenderD
 
 
 int playDAC(const char *file,unsigned rate,DACRender render,DACRunning running,DACStarted started,void *ctx) {
-    return play(file,rate,render,NULL,running,started,ctx,NULL);
+    return play(file,rate,render,NULL,running,started,ctx,NULL,NULL);
 }
 int playDACWithTransferProfile(const char *file,unsigned rate,DACRender render,DACRunning running,
                               DACStarted started,void *ctx,const char *profile) {
-    return play(file,rate,render,NULL,running,started,ctx,profile);
+    return play(file,rate,render,NULL,running,started,ctx,profile,NULL);
+}
+int playDACWithSettings(const char *file,unsigned rate,DACRender render,DACRunning running,
+                        DACStarted started,void *ctx,CFDictionaryRef settings) {
+    return play(file,rate,render,NULL,running,started,ctx,NULL,settings);
 }
 int playDSD(const char *file,unsigned rate,DACRenderDSD render,DACRunning running,DACStarted started,void *ctx) {
-    return play(file,rate,NULL,render,running,started,ctx,NULL);
+    return play(file,rate,NULL,render,running,started,ctx,NULL,NULL);
 }

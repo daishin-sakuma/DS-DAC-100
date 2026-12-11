@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+enum { PCMResamplerPhases=128 };
+
 typedef struct {
     double bandwidth, attenuation, gain, eqHz, eqQ, eqGain, crossfeed, balance;
     unsigned taps, phase; // 0 linear, 1 intermediate, 2 minimum
@@ -15,6 +17,9 @@ typedef struct {
     double peak;
     size_t clipped;
 } PCMResult;
+
+// (PCMResamplerPhases + 1) rows of profile.taps coefficients. Caller frees.
+float *pcmResamplingKernels(PCMProfile profile,double ratio,int *anchor);
 
 PCMResult pcmProcess(const float *input,size_t frames,double inputRate,unsigned outputRate,PCMProfile profile);
 

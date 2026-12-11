@@ -1,0 +1,40 @@
+#import "driver-settings.h"
+#include <math.h>
+
+NSArray<NSDictionary *> *DSDACSettingsSchema(NSBundle *bundle) {
+    NSURL *url=[bundle URLForResource:@"DriverSettings" withExtension:@"plist"];
+    return url ? [NSArray arrayWithContentsOfURL:url] : @[];
+}
+
+NSDictionary *DSDACSanitizeSettings(id proposed, NSArray<NSDictionary *> *schema) {
+    NSDictionary *input=[proposed isKindOfClass:[NSDictionary class]] ? proposed : @{};
+    NSMutableDictionary *result=[NSMutableDictionary dictionary];
+    for (NSDictionary *item in schema) {
+        NSString *key=item[@"key"];
+        id fallback=item[@"default"];
+        if (!key || !fallback) continue;
+        id value=input[key], choices=item[@"values"];
+        if ([item[@"kind"] isEqual:@"fir"]) {
+            if (![value isKindOfClass:[NSString class]] || [value length]>4096) value=fallback;
+            NSScanner *scanner=[NSScanner scannerWithString:value];
+            scanner.charactersToBeSkipped=[NSCharacterSet characterSetWithCharactersInString:@" ,;\n\r\t"];
+            unsigned count=0;
+            double coefficient;
+            BOOL valid=YES;
+            while ([scanner scanDouble:&coefficient]) {
+                if (!isfinite(coefficient) || fabs(coefficient)>8 || ++count>128) {valid=NO; break;}
+            }
+            result[key]=valid && scanner.isAtEnd ? value : fallback;
+        } else if (choices) {
+            result[key]=[choices containsObject:value ?: NSNull.null] ? value : fallback;
+        } else if ([value isKindOfClass:[NSNumber class]]) {
+            double n=[value doubleValue];
+            if (!isfinite(n) || n<[item[@"min"] doubleValue] || n>[item[@"max"] doubleValue] ||
+                ([item[@"integer"] boolValue] && floor(n)!=n)) value=fallback;
+            result[key]=value;
+        } else {
+            result[key]=fallback;
+        }
+    }
+    return [result copy];
+}

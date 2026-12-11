@@ -32,7 +32,7 @@ build/test-hal: src/test-hal.m
 	$(OBJC) -Wno-unused-parameter -framework Foundation -framework CoreAudio $< -o $@
 
 .PHONY: package
-package: all studio
+package: all studio driver-panel
 	scripts/package.sh
 	install -m 755 build/play-file dist/DSF/play-file
 
@@ -42,6 +42,8 @@ check: package
 	xcrun clang++ -std=c++17 -fobjc-arc $(ARCHS) -Ibuild/libASPL/include tests/reconnect.mm $(filter-out build/obj/dac_entry.o build/obj/playback.o build/obj/usb.o,$(wildcard build/obj/*.o)) $(USB) -framework CoreAudio -framework Accelerate -o build/test-reconnect
 	build/test-playback
 	build/test-reconnect
+	xcrun clang $(ARCHS) -O3 -Wall -Wextra -Werror tests/driver-dsp.c src/driver-dsp.c -o build/test-driver-dsp
+	build/test-driver-dsp
 
 STUDIO = dist/DSDAC Studio.app
 .PHONY: studio
@@ -86,6 +88,21 @@ check-monitor: monitor
 
 
 .PHONY: app-zips
-app-zips: studio monitor
+app-zips: studio monitor driver-panel
 	ditto -c -k --sequesterRsrc --keepParent "$(STUDIO)" dist/DSDAC-Studio.zip
 	ditto -c -k --sequesterRsrc --keepParent "$(MONITOR)" dist/VU-Monitor.zip
+
+PANEL = dist/DS-DAC-100 Settings.app
+.PHONY: driver-panel
+driver-panel: build/dsdac-settings
+	mkdir -p "$(PANEL)/Contents/MacOS" "$(PANEL)/Contents/Resources"
+	cp src/DriverPanel.plist "$(PANEL)/Contents/Info.plist"
+	cp config/DriverSettings.plist "$(PANEL)/Contents/Resources/"
+	cp build/dsdac-settings "$(PANEL)/Contents/MacOS/"
+	codesign --force --sign - "$(PANEL)"
+	codesign --verify --strict --all-architectures "$(PANEL)"
+	ditto -c -k --sequesterRsrc --keepParent "$(PANEL)" dist/DS-DAC-100-Settings.zip
+
+build/dsdac-settings: src/driver-panel.m src/driver-settings.m src/driver-settings.h
+	@mkdir -p build
+	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio $(filter %.m,$^) -o $@

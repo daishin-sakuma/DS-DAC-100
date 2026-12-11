@@ -3,6 +3,11 @@
 #include <os/log.h>
 #include <aspl/Driver.hpp>
 #include "playback.h"
+#include "driver-settings.h"
+#include "driver-dsp.h"
+extern "C" {
+#include "pcm-dsp.h"
+}
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -14,29 +19,135 @@ constexpr unsigned capacity=65536;
 
 bool present();
 
+static double number(NSDictionary *settings,NSString *key) { return [settings[key] doubleValue]; }
+
+static DriverDSPSettings signalSettings(NSDictionary *settings) {
+    DriverDSPSettings p{};
+    p.bypass=!settings || [settings[@"Bypass"] isEqual:@1];
+    p.inputGain=number(settings,@"InputGain");
+    p.outputGain=number(settings,@"OutputGain");
+    p.leftGain=number(settings,@"LeftGain");
+    p.rightGain=number(settings,@"RightGain");
+    p.matrix[0]=number(settings,@"MatrixLL"); p.matrix[1]=number(settings,@"MatrixLR");
+    p.matrix[2]=number(settings,@"MatrixRL"); p.matrix[3]=number(settings,@"MatrixRR");
+    p.leftDelayMs=number(settings,@"LeftDelay");
+    p.rightDelayMs=number(settings,@"RightDelay");
+    p.crossfeed=number(settings,@"Crossfeed")/100;
+    p.crossfeedHz=number(settings,@"CrossfeedHz");
+    p.deemphasis=number(settings,@"Deemphasis")!=0;
+    p.dcHz=number(settings,@"DCFilter");
+    p.limiterDB=number(settings,@"LimiterCeiling");
+    p.limiter=number(settings,@"Limiter")!=0;
+    p.bits=(unsigned)number(settings,@"Bits");
+    p.quantization=(unsigned)number(settings,@"Quantization");
+    p.silence=number(settings,@"Silence")!=0;
+    p.swap=number(settings,@"Swap")!=0;
+    p.mono=number(settings,@"Mono")!=0;
+    p.invertLeft=number(settings,@"InvertL")!=0;
+    p.invertRight=number(settings,@"InvertR")!=0;
+    for (unsigned i=0;i<DSDACFilterCount;++i) {
+        p.filterType[i]=(unsigned)number(settings,[NSString stringWithFormat:@"EQ%uType",i+1]);
+        p.filterChannel[i]=(unsigned)number(settings,[NSString stringWithFormat:@"EQ%uChannel",i+1]);
+        p.filterHz[i]=number(settings,[NSString stringWithFormat:@"EQ%uHz",i+1]);
+        p.filterGain[i]=number(settings,[NSString stringWithFormat:@"EQ%uGain",i+1]);
+        p.filterQ[i]=number(settings,[NSString stringWithFormat:@"EQ%uQ",i+1]);
+    }
+    if (settings) for (unsigned c=0;c<2;++c) {
+        NSScanner *scanner=[NSScanner scannerWithString:settings[c ? @"FIRRight" : @"FIRLeft"] ?: @""];
+        scanner.charactersToBeSkipped=[NSCharacterSet characterSetWithCharactersInString:@" ,;\n\r\t"];
+        double value;
+        while (p.firCount[c]<DSDACFIRCapacity && [scanner scanDouble:&value])
+            p.fir[c][p.firCount[c]++]=value;
+    }
+    return p;
+}
+
 class Output final : public aspl::ControlRequestHandler, public aspl::IORequestHandler {
 public:
     Output(std::shared_ptr<aspl::Device> device,std::string firmware,bool (*isPresent)()=present)
         : device_(device), firmware_(std::move(firmware)),isPresent_(isPresent) {}
-    ~Output() override { OnStopIO(); }
+    ~Output() override { OnStopIO(); free(srcKernel_); }
+    void configure(std::shared_ptr<aspl::Storage> storage, NSBundle *bundle) {
+        storage_=std::move(storage);
+        schema_=DSDACSettingsSchema(bundle);
+        NSURL *base=[bundle URLForResource:@"Transfer" withExtension:@"plist"];
+        initial_=base ? [NSDictionary dictionaryWithContentsOfURL:base] : @{};
+    }
+    CFPropertyListRef copySettings() const {
+        if (storage_) {
+            auto [saved,ok]=storage_->ReadCustom("PlaybackSettingsV1");
+            if (ok && saved) {
+                NSDictionary *settings=DSDACSanitizeSettings(CFBridgingRelease(saved),schema_);
+                return CFBridgingRetain(settings);
+            }
+        }
+        return CFBridgingRetain(DSDACSanitizeSettings(initial_,schema_));
+    }
+    void setSettings(CFPropertyListRef plist) {
+        if (!storage_ || !plist || CFGetTypeID(plist)!=CFDictionaryGetTypeID()) return;
+        NSDictionary *settings=DSDACSanitizeSettings((__bridge NSDictionary *)plist,schema_);
+        storage_->WriteCustom("PlaybackSettingsV1",(__bridge CFPropertyListRef)settings);
+    }
+    CFPropertyListRef copyDiagnostics() const {
+        return CFBridgingRetain(@{@"Running":@(active_.load()),@"InputRate":@(inputRate_.load()),
+          @"OutputRate":@(outputRate_.load()),@"DiscardedFrames":@(overrunFrames_.load()),
+          @"SilenceFrames":@(underrunFrames_.load()),@"ClipCandidates":@(clips_.load()),@"Peak":@(peak_.load())});
+    }
     OSStatus OnStartIO() override {
         OnStopIO();
         auto device=device_.lock();
         if (!device) return kAudioHardwareBadDeviceError;
-        const unsigned rate=device->GetNominalSampleRate();
+        const unsigned inRate=device->GetNominalSampleRate();
+        NSDictionary *settings=storage_ ? CFBridgingRelease(copySettings()) : nil;
+        unsigned rate=inRate;
+        int policy=(int)number(settings,@"RatePolicy");
+        if (policy==1) rate=(unsigned)number(settings,@"OutputRate");
+        if (policy==2) for (unsigned candidate:sampleRates)
+            if (candidate>=inRate && candidate%inRate==0) rate=candidate;
+        if (policy==3) rate=192000;
+        inputRate_=inRate; outputRate_=rate;
+        limit_=settings ? (unsigned)number(settings,@"RingFrames") : capacity;
+        prefill_=(unsigned)(inRate*number(settings,@"PrefillMs")/1000);
+        prefill_=std::min(prefill_,limit_/2);
+        prefilling_=prefill_!=0;
+        reconnect_=!settings || number(settings,@"Reconnect")!=0;
+        unsigned retry=settings ? (unsigned)number(settings,@"RetryMs") : 250;
+        free(srcKernel_);
+        srcKernel_=nullptr;
+        srcIndex_=srcOrigin_=0;
+        fraction_=0;
+        step_=double(inRate)/rate;
+        if (rate!=inRate) {
+            PCMProfile p{};
+            p.bandwidth=number(settings,@"SRCBandwidth");
+            p.attenuation=number(settings,@"SRCAttenuation");
+            p.taps=(unsigned)number(settings,@"SRCTaps");
+            p.phase=(unsigned)number(settings,@"SRCPhase");
+            srcTaps_=p.taps;
+            srcKernel_=pcmResamplingKernels(p,1/step_,&srcAnchor_);
+            if (!srcKernel_) return kAudioHardwareUnspecifiedError;
+        }
+        driverDSPInit(&dsp_,signalSettings(settings),rate);
+        clips_=0;
+        peak_=0;
         head_=tail_=0;
         ready_=0;
         overrunFrames_=underrunFrames_=0;
         active_=true;
-        worker_=std::thread([this,rate] {
-            while (playDAC(firmware_.c_str(),rate,render,running,started,this) && active_) {
+        worker_=std::thread([this,rate,retry,settings] {
+            auto play=[&] {
+                return settings ? playDACWithSettings(firmware_.c_str(),rate,render,running,started,this,
+                                                    (__bridge CFDictionaryRef)settings) :
+                                  playDAC(firmware_.c_str(),rate,render,running,started,this);
+            };
+            while (play() && active_ && reconnect_) {
                 {
                     std::lock_guard guard(mutex_);
                     if (ready_<=0) break;
                 }
                 do {
                     std::unique_lock lock(mutex_);
-                    readyChanged_.wait_for(lock,std::chrono::milliseconds(250),[this]{return !active_;});
+                    readyChanged_.wait_for(lock,std::chrono::milliseconds(retry),[this]{return !active_;});
                     if (!active_) break;
                     @autoreleasepool { if (isPresent_()) break; }
                 } while (active_);
@@ -57,14 +168,14 @@ public:
         if (worker_.joinable()) {
             worker_.join();
             os_log(OS_LOG_DEFAULT,"DS-DAC ring: discarded=%llu silence=%llu frames",
-                   (unsigned long long)overrunFrames_.load(),(unsigned long long)underrunFrames_);
+                   (unsigned long long)overrunFrames_.load(),(unsigned long long)underrunFrames_.load());
         }
     }
     void OnWriteMixedOutput(const std::shared_ptr<aspl::Stream>&,Float64,Float64,
                             const void *data,UInt32 bytes) override {
         if (!active_) return;
         unsigned head=head_.load(std::memory_order_relaxed);
-        unsigned count=std::min<unsigned>(bytes/8,capacity-(head-tail_.load(std::memory_order_acquire)));
+        unsigned count=std::min<unsigned>(bytes/8,limit_-(head-tail_.load(std::memory_order_acquire)));
         if (count<bytes/8) overrunFrames_.fetch_add(bytes/8-count,std::memory_order_relaxed);
         const float *samples=static_cast<const float *>(data);
         for (unsigned i=0;i<count;++i)
@@ -77,7 +188,13 @@ private:
         auto *self=static_cast<Output *>(ctx);
         std::lock_guard guard(self->mutex_);
         if (self->ready_!=0) {
-            if (ok) self->tail_.store(self->head_.load(std::memory_order_acquire),std::memory_order_release);
+            if (ok) {
+                unsigned head=self->head_.load(std::memory_order_acquire);
+                self->tail_.store(head,std::memory_order_release);
+                self->srcIndex_=self->srcOrigin_=head;
+                self->fraction_=0;
+                self->prefilling_=self->prefill_!=0;
+            }
             return;
         }
         self->ready_=ok ? 1 : -1;
@@ -85,14 +202,61 @@ private:
     }
     static void render(void *ctx,float *samples,unsigned frames) {
         auto *self=static_cast<Output *>(ctx);
-        unsigned tail=self->tail_.load(std::memory_order_relaxed);
-        unsigned count=std::min(frames,self->head_.load(std::memory_order_acquire)-tail);
-        for (unsigned i=0;i<count;++i)
-            std::memcpy(samples+2*i,&self->ring_[2*((tail+i)%capacity)],2*sizeof(float));
-        self->underrunFrames_+=frames-count;
-        std::fill(samples+2*count,samples+2*frames,0.0f);
-        self->tail_.store(tail+count,std::memory_order_release);
+        self->read(samples,frames);
+        driverDSPRender(&self->dsp_,samples,frames);
+        self->clips_.store(self->dsp_.clips,std::memory_order_relaxed);
+        self->peak_.store(self->dsp_.peak,std::memory_order_relaxed);
     }
+    void read(float *samples,unsigned frames) {
+        unsigned tail=tail_.load(std::memory_order_relaxed);
+        unsigned head=head_.load(std::memory_order_acquire);
+        if (prefilling_ && head-tail>=prefill_) prefilling_=false;
+        unsigned count=0;
+        if (!prefilling_ && !srcKernel_) {
+            count=std::min(frames,head-tail);
+            for (unsigned i=0;i<count;++i)
+                std::memcpy(samples+2*i,&ring_[2*((tail+i)%capacity)],2*sizeof(float));
+            tail+=count;
+        } else if (!prefilling_) {
+            for (;count<frames && head-srcIndex_>(unsigned)srcAnchor_ &&
+                   head-srcIndex_>=(unsigned)(fraction_+step_);++count) {
+                double phase=fraction_*PCMResamplerPhases;
+                unsigned row=std::min<unsigned>((unsigned)phase,PCMResamplerPhases-1);
+                double sub=phase-row;
+                float stereo[2]={};
+                for (unsigned k=0;k<srcTaps_;++k) {
+                    int offset=srcAnchor_-(int)k;
+                    if (offset<0 && srcIndex_-srcOrigin_<(unsigned)-offset) continue;
+                    unsigned index=srcIndex_+offset;
+                    float *coeff=srcKernel_+row*srcTaps_+k;
+                    float weight=coeff[0]+sub*(coeff[srcTaps_]-coeff[0]);
+                    stereo[0]+=ring_[2*(index%capacity)]*weight;
+                    stereo[1]+=ring_[2*(index%capacity)+1]*weight;
+                }
+                std::memcpy(samples+2*count,stereo,sizeof stereo);
+                fraction_+=step_;
+                unsigned advance=(unsigned)fraction_;
+                srcIndex_+=advance;
+                fraction_-=advance;
+            }
+            if (srcIndex_-tail>srcTaps_) tail=srcIndex_-srcTaps_;
+        }
+        underrunFrames_.fetch_add(frames-count,std::memory_order_relaxed);
+        std::fill(samples+2*count,samples+2*frames,0.0f);
+        tail_.store(tail,std::memory_order_release);
+    }
+    std::shared_ptr<aspl::Storage> storage_;
+    NSArray<NSDictionary *> *schema_;
+    NSDictionary *initial_;
+    DriverDSP dsp_{};
+    float *srcKernel_=nullptr;
+    unsigned srcIndex_=0,srcOrigin_=0,srcTaps_=0,limit_=capacity,prefill_=0;
+    int srcAnchor_=0;
+    double fraction_=0,step_=1;
+    bool reconnect_=true,prefilling_=false;
+    std::atomic<unsigned> inputRate_{0},outputRate_{0};
+    std::atomic<uint64_t> clips_{0};
+    std::atomic<double> peak_{0};
     std::weak_ptr<aspl::Device> device_;
     std::string firmware_;
     bool (*isPresent_)();
@@ -103,7 +267,7 @@ private:
     std::atomic<bool> active_{false};
     std::array<float,capacity*2> ring_{};
     std::atomic<uint64_t> overrunFrames_{0};
-    uint64_t underrunFrames_=0;
+    std::atomic<uint64_t> underrunFrames_{0};
     std::atomic<unsigned> head_{0},tail_{0};
 };
 
@@ -211,6 +375,13 @@ std::shared_ptr<aspl::Driver> createDriver() {
     device->SetIOHandler(handler);
     auto plugin=std::make_shared<aspl::Plugin>(context);
     auto driver=std::make_shared<aspl::Driver>(context,plugin);
+    handler->configure(driver->GetStorage(),bundle);
+    auto settingsGetter=[handler]() -> CFPropertyListRef { return handler->copySettings(); };
+    auto settingsSetter=[handler](CFPropertyListRef settings) { handler->setSettings(settings); };
+    auto diagnostics=[handler]() -> CFPropertyListRef { return handler->copyDiagnostics(); };
+    plugin->RegisterCustomProperty(DSDACSettingsProperty,std::function<CFPropertyListRef()>(settingsGetter),
+        std::function<void(CFPropertyListRef)>(settingsSetter));
+    plugin->RegisterCustomProperty(DSDACDiagnosticsProperty,diagnostics);
     driver->SetDriverHandler(std::make_shared<Monitor>(plugin,device));
     return driver;
 }

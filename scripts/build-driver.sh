@@ -18,12 +18,16 @@ for f in "$lib"/src/*.cpp; do
         xcrun clang++ -O2 -std=c++17 "${arch[@]}" -I"$lib/include" -c "$f" -o "$o"
     fi
 done
-for f in usb playback; do
+for f in usb playback driver-settings; do
     xcrun clang -O2 -fobjc-arc "${arch[@]}" -c "src/$f.m" -o "build/obj/$f.o"
+done
+for f in driver-dsp pcm-dsp; do
+    xcrun clang -O3 "${arch[@]}" -c "src/$f.c" -o "build/obj/$f.o"
 done
 xcrun clang++ -O2 -std=c++17 -fobjc-arc "${arch[@]}" -I"$lib/include" -c src/driver.mm -o build/obj/dac_entry.o
 xcrun clang++ -bundle "${arch[@]}" build/obj/*.o -framework Foundation -framework IOKit -framework IOUSBHost -framework CoreAudio -framework Accelerate -o "$d/MacOS/DSDAC"
 cp src/Info.plist "$d/"
+cp config/DriverSettings.plist "$d/Resources/"
 cp build/resources/KORGUA "$d/Resources/"
 if [[ -n ${DSDAC_TRANSFER_SETTINGS:-} ]]; then
     plutil -lint "$DSDAC_TRANSFER_SETTINGS"

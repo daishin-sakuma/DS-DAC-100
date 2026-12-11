@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { phases=128, fftSize=65536 };
+enum { phases=PCMResamplerPhases, fftSize=65536 };
 static void fft(double complex *data,size_t n,bool inverse) {
     for (size_t i=1,j=0;i<n;++i) {
         size_t bit=n/2;
@@ -37,7 +37,7 @@ static double bessel(double x) {
     return sum;
 }
 
-static float *kernels(PCMProfile profile,double ratio,int *anchor) {
+float *pcmResamplingKernels(PCMProfile profile,double ratio,int *anchor) {
     unsigned taps=profile.taps;
     size_t length=(size_t)taps*phases;
     double complex *impulse=calloc(fftSize,sizeof *impulse);
@@ -99,7 +99,7 @@ PCMResult pcmProcess(const float *input,size_t frames,double inputRate,unsigned 
     double outputFrames=ceil(frames*ratio);
     if (outputFrames<1 || outputFrames>32000000) return result;
     int anchor=0;
-    float *table=inputRate!=rate ? kernels(p,ratio,&anchor) : NULL;
+    float *table=inputRate!=rate ? pcmResamplingKernels(p,ratio,&anchor) : NULL;
     if (inputRate!=rate && !table) return result;
     result.frames=(size_t)outputFrames;
     result.samples=malloc(result.frames*2*sizeof(float));

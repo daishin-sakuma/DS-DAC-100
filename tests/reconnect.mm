@@ -16,6 +16,10 @@ extern "C" int playDAC(const char *, unsigned, DACRender render, DACRunning,
     }
     return 1;
 }
+extern "C" int playDACWithSettings(const char *firmware,unsigned rate,DACRender render,DACRunning running,
+                                   DACStarted started,void *context,CFDictionaryRef) {
+    return playDAC(firmware,rate,render,running,started,context);
+}
 template<class Predicate> static void await(Predicate predicate) {
     auto end=std::chrono::steady_clock::now()+3s;
     while (!predicate() && std::chrono::steady_clock::now()<end) std::this_thread::sleep_for(5ms);

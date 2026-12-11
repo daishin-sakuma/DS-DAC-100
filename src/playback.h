@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <CoreFoundation/CoreFoundation.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -12,6 +13,8 @@ int playDAC(const char *firmware, unsigned rate, DACRender render, DACRunning ru
             DACStarted started, void *context);
 int playDACWithTransferProfile(const char *firmware,unsigned rate,DACRender render,DACRunning running,
                               DACStarted started,void *context,const char *profile);
+int playDACWithSettings(const char *firmware,unsigned rate,DACRender render,DACRunning running,
+                        DACStarted started,void *context,CFDictionaryRef settings);
 int playDSD(const char *firmware, unsigned rate, DACRenderDSD render, DACRunning running,
             DACStarted started, void *context);
 #ifdef __cplusplus

@@ -1,0 +1,44 @@
+#include "../src/driver-dsp.h"
+#include <assert.h>
+#include <math.h>
+
+int main(void) {
+    DriverDSP dsp;
+    DriverDSPSettings settings = {
+        .bypass = 1, .matrix = {1, 0, 0, 1}, .bits = 24,
+        .crossfeedHz = 700
+    };
+    float dry[] = {0.25f, -0.5f, NAN, INFINITY};
+    driverDSPInit(&dsp, settings, 48000);
+    driverDSPRender(&dsp, dry, 2);
+    assert(dry[0] == 0.25f && dry[1] == -0.5f);
+    assert(dry[2] == 0 && dry[3] == 0);
+
+    settings.bypass = 0;
+    settings.inputGain = 20 * log10(0.5);
+    settings.firCount[0] = 2;
+    settings.fir[0][0] = 1;
+    settings.fir[0][1] = 0.5;
+    float impulse[] = {1, -0.5f, 0, 0};
+    driverDSPInit(&dsp, settings, 48000);
+    driverDSPRender(&dsp, impulse, 1);
+    driverDSPRender(&dsp, impulse + 2, 1);
+    assert(impulse[0] == 0.5f && impulse[1] == -0.25f);
+    assert(impulse[2] == 0.25f && impulse[3] == 0);
+
+    settings.inputGain = 0;
+    settings.firCount[0] = 0;
+    settings.limiter = 1;
+    settings.limiterDB = 20 * log10(0.5);
+    settings.bits = 16;
+    settings.quantization = 2;
+    settings.silence = 1;
+    float loud[] = {2, 1, 0, 0};
+    driverDSPInit(&dsp, settings, 48000);
+    driverDSPRender(&dsp, loud, 2);
+    assert(fabs(loud[0] - 0.5) <= 1.0 / 32768);
+    assert(fabs(loud[1] - 0.25) <= 1.0 / 32768);
+    assert(loud[0] * 32768 == round(loud[0] * 32768));
+    assert(loud[2] == 0 && loud[3] == 0);
+    assert(dsp.clips == 0 && fabs(dsp.peak - 0.5) < 1e-9);
+}
