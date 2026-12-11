@@ -250,7 +250,7 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     // Source crops use the same physical scale; extra pixels retain the soft outer shadow.
     NSRect source=NSMakeRect(original.width*(on ? 59 : 827)/1536,0,
                              original.width*650/1536,original.height);
-    NSRect hardware=NSMakeRect(width/2-12,19,24,33);
+    NSRect hardware=NSMakeRect(width/2-13,19,26,33);
     [photo drawInRect:hardware fromRect:source operation:NSCompositingOperationSourceOver
               fraction:self.enabled ? 1 : .5 respectFlipped:YES
                  hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
