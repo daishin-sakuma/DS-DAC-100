@@ -243,7 +243,9 @@ private:
         monitor_.meters[1]={};
         memset(monitor_.clockHold,0,sizeof monitor_.clockHold);
         monitor_.signalHoldFrames=0;
-        monitor_.sampleEnvelope[0]=monitor_.sampleEnvelope[1]=0;
+        monitor_.blockPeak[0]=monitor_.blockPeak[1]=0;
+        monitor_.completedPeak[0]=monitor_.completedPeak[1]=0;
+        monitor_.peakFrames=0;
         monitorReading_=0;
         monitoring_=false;
     }

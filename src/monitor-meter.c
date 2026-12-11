@@ -11,15 +11,21 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
     MonitorReading reading={0};
     const float *input[]={left,right};
     double maximumEnergy=0;
-    // Capture the full magnitude of each sample. Use the digital PPM return rate of 20 dB in 1.7 s.
-    double release=pow(10,-1.0/(1.7*meter->rate));
+    unsigned peakPeriod=meter->rate*MonitorPeakWindowMS/1000;
+    if (!peakPeriod) peakPeriod=1;
     unsigned lampHold=meter->rate*VUIndicatorHoldMS/1000;
     for (unsigned c=0;c<2;++c) {
-        double energy=0, envelope=meter->sampleEnvelope[c];
+        double energy=0, blockPeak=meter->blockPeak[c];
+        unsigned filled=meter->peakFrames;
         for (size_t i=0;i<frames;++i) {
             double x=input[c] && isfinite(input[c][i*stride]) ? input[c][i*stride] : 0;
             double samplePeak=fabs(x);
-            envelope=fmax(samplePeak,envelope*release);
+            blockPeak=fmax(samplePeak,blockPeak);
+            if (++filled==peakPeriod) {
+                meter->completedPeak[c]=blockPeak;
+                blockPeak=0;
+                filled=0;
+            }
             // The playback mix is already rendered. Full-scale hits are
             // observable here; earlier clipping cannot be inferred.
             bool fullScale=samplePeak>=8388607.0/8388608;
@@ -34,8 +40,8 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
             }
             energy+=x*x;
         }
-        meter->sampleEnvelope[c]=envelope;
-        reading.sampleLevelTenths[c]=(int)lround(200*log10(fmax(1e-5,fmin(1,envelope))));
+        meter->blockPeak[c]=blockPeak;
+        reading.sampleLevelTenths[c]=(int)lround(200*log10(fmax(1e-5,fmin(1,meter->completedPeak[c]))));
         maximumEnergy=fmax(maximumEnergy,energy);
         reading.vuTenths[c]=(int)lround(10*fmax(-60,fmin(3,vuReading(&meter->meters[c]))));
         if (meter->clockHold[c][0]) reading.peakMask|=1u<<c;
@@ -43,6 +49,7 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
         if (meter->clockHold[c][2]) reading.overMask|=1u<<c;
         if (meter->clockHold[c][3]) reading.samplePeakMask|=1u<<c;
     }
+    meter->peakFrames=(meter->peakFrames+frames%peakPeriod)%peakPeriod;
     // Detect programme above a quiet noise floor, independently of meter trim.
     // Hysteresis and a short hold keep the status stable between notes.
     double threshold= meter->signalHoldFrames ? 1e-9 : 4e-9; // −90 / approximately −84 dBFS RMS

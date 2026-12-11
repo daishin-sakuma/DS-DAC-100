@@ -4,11 +4,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+enum { MonitorPeakWindowMS=20 };
+
 typedef struct {
     VUCalibration calibration;
     VUMeter meters[2];
     unsigned clockHold[2][4];
-    double sampleEnvelope[2];
+    double blockPeak[2], completedPeak[2];
+    unsigned peakFrames;
     unsigned rate;
     size_t signalHoldFrames;
     bool truePeak;

@@ -297,7 +297,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     __weak MonitorApp *weakSelf=self;
-    self.timer=[NSTimer scheduledTimerWithTimeInterval:1.0/30 repeats:YES block:^(NSTimer *timer) {
+    self.timer=[NSTimer scheduledTimerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *timer) {
         MonitorApp *app=weakSelf;
         if (app) [app refresh]; else [timer invalidate];
     }];
