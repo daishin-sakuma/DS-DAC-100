@@ -275,13 +275,14 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
     [NSGraphicsContext restoreGraphicsState];
 }
 
-static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active) {
+static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active,BOOL rightCorner) {
     NSRect lens=NSMakeRect(position.x,position.y+3,5,5);
     [rgb(0x5c5850) setFill];
     [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(lens,-.7,-.7)] fill];
     [rgb(active ? color : 0x665d51) setFill];
     [[NSBezierPath bezierPathWithOvalInRect:lens] fill];
-    text(name,NSMakeRect(position.x+9,position.y,31,11),7.5,0x3b3831,YES,NSTextAlignmentLeft);
+    NSRect label=NSMakeRect(position.x+(rightCorner ? -35 : 9),position.y,31,11);
+    text(name,label,7.5,0x3b3831,YES,rightCorner ? NSTextAlignmentRight : NSTextAlignmentLeft);
 }
 
 @implementation FrontPanel
@@ -321,9 +322,9 @@ static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active) {
         unsigned bit=1u<<c;
         CGFloat top=NSMaxY(window)-13;
         BOOL over=self.truePeak && (self.overMask&bit);
-        lamp(@"CLIP",NSMakePoint(NSMinX(window)+5,top),0xf3584b,(self.clipMask&bit)!=0);
-        lamp(self.truePeak ? @"TP" : @"PEAK",NSMakePoint(NSMaxX(window)-38,top),over ? 0xf36b50 : 0xe7aa45,
-             over || (self.peakMask&bit));
+        lamp(@"CLIP",NSMakePoint(NSMinX(window)+5,top),0xf3584b,(self.clipMask&bit)!=0,NO);
+        lamp(self.truePeak ? @"TP" : @"PEAK",NSMakePoint(NSMaxX(window)-10,top),over ? 0xf36b50 : 0xe7aa45,
+             over || (self.peakMask&bit),YES);
     }
     text(self.track,NSMakeRect(76,55,351,13),11,0xd0d4c7,NO,NSTextAlignmentLeft);
     text(self.format,NSMakeRect(76,44,155,10),8,0xb1beaf,YES,NSTextAlignmentLeft);
