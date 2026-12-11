@@ -40,6 +40,8 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
+DriverBiquad driverEQFilter(unsigned type,unsigned channel,double hz,double db,double q,double rate);
+double driverEQMagnitudeDB(DriverBiquad filter,double hz,double rate);
 void driverDSPInit(DriverDSP *dsp,DriverDSPSettings settings,unsigned rate);
 void driverDSPRender(DriverDSP *dsp,float *stereo,unsigned frames);
 #ifdef __cplusplus

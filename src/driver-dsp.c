@@ -4,10 +4,9 @@
 
 static double gain(double db) { return pow(10,db/20); }
 
-static void addFilter(DriverDSP *d,unsigned type,unsigned channel,double hz,double db,double q) {
-    if (!type) return;
-    double cosine=cos(2*M_PI*fmin(hz,d->rate*.475)/d->rate);
-    double sine=sin(2*M_PI*fmin(hz,d->rate*.475)/d->rate);
+DriverBiquad driverEQFilter(unsigned type,unsigned channel,double hz,double db,double q,double rate) {
+    double angle=2*M_PI*fmin(hz,rate*.475)/rate;
+    double cosine=cos(angle), sine=sin(angle);
     double alpha=sine/(2*q), A=pow(10,db/40);
     double b0=1,b1=0,b2=0,a0=1,a1=0,a2=0;
     switch (type) {
@@ -36,10 +35,24 @@ static void addFilter(DriverDSP *d,unsigned type,unsigned channel,double hz,doub
             b0=b2=1; b1=-2*cosine;
             a0=1+alpha; a1=b1; a2=1-alpha;
             break;
-        default: return;
+        default: break;
     }
-    d->filters[d->filterCount++]=(DriverBiquad){.b0=b0/a0,.b1=b1/a0,.b2=b2/a0,
+    return (DriverBiquad){.b0=b0/a0,.b1=b1/a0,.b2=b2/a0,
         .a1=a1/a0,.a2=a2/a0,.channel=channel};
+}
+
+static void addFilter(DriverDSP *d,unsigned type,unsigned channel,double hz,double db,double q) {
+    if (type >= DSDACFilterPeak && type <= DSDACFilterNotch)
+        d->filters[d->filterCount++]=driverEQFilter(type,channel,hz,db,q,d->rate);
+}
+
+double driverEQMagnitudeDB(DriverBiquad filter,double hz,double rate) {
+    double angle=2*M_PI*hz/rate;
+    double real=cos(angle), imag=-sin(angle);
+    double doubleReal=cos(2*angle), doubleImag=-sin(2*angle);
+    double numerator=hypot(filter.b0+filter.b1*real+filter.b2*doubleReal,filter.b1*imag+filter.b2*doubleImag);
+    double denominator=hypot(1+filter.a1*real+filter.a2*doubleReal,filter.a1*imag+filter.a2*doubleImag);
+    return 20*log10(fmax(numerator/denominator,1e-12));
 }
 
 void driverDSPInit(DriverDSP *d,DriverDSPSettings p,unsigned rate) {

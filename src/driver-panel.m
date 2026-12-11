@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreText/CoreText.h>
 #import "driver-settings.h"
+#import "driver-dsp.h"
 #include <math.h>
 
 static AudioObjectID driverObject(void) {
@@ -143,6 +144,141 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
 - (BOOL)isFlipped { return YES; }
 @end
 
+static NSString *const equalizerGroup = @"イコライザー";
+static NSString *bandKey(NSInteger band, NSString *parameter) {
+    return [NSString stringWithFormat:@"EQ%ld%@", (long)band + 1, parameter];
+}
+
+static BOOL gainFilter(NSInteger type) {
+    return type >= DSDACFilterPeak && type <= DSDACFilterHighShelf;
+}
+
+@interface EQResponseView : NSView
+@property NSDictionary *settings;
+@property double rate;
+@property NSInteger band;
+@property (copy) BOOL (^begin)(void);
+@property (copy) void (^move)(NSInteger band, double frequency, double gain);
+@property (copy) void (^finish)(NSInteger band);
+@end
+
+@implementation EQResponseView {
+    NSInteger _draggedBand;
+}
+- (NSRect)plot {
+    return NSMakeRect(42, 28, MAX(1, NSWidth(self.bounds)-55), MAX(1, NSHeight(self.bounds)-43));
+}
+- (double)xAt:(double)frequency {
+    NSRect plot = self.plot;
+    return NSMinX(plot) + NSWidth(plot)*log(frequency/20)/log(2000);
+}
+- (double)yAt:(double)gain {
+    return NSMinY(self.plot) + NSHeight(self.plot)*(gain+36)/54;
+}
+- (NSPoint)position:(NSInteger)band {
+    double frequency = [self.settings[bandKey(band, @"Hz")] doubleValue];
+    NSInteger type = [self.settings[bandKey(band, @"Type")] integerValue];
+    double gain = gainFilter(type) ? [self.settings[bandKey(band, @"Gain")] doubleValue] : 0;
+    // Stagger inactive handles when their factory frequencies coincide.
+    if (!type) gain = -5 - 5*band;
+    return NSMakePoint([self xAt:MAX(20, frequency)], [self yAt:gain]);
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    [panelColor(background) setFill];
+    NSRectFill(self.bounds);
+    NSRect plot = self.plot;
+    NSDictionary *axis = @{NSFontAttributeName:panelFont(9, NSFontWeightMedium),
+                           NSForegroundColorAttributeName:panelColor(secondary)};
+    double frequencies[] = {20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 40000};
+    for (unsigned i = 0; i < sizeof frequencies/sizeof *frequencies; ++i) {
+        double hz = frequencies[i], x = [self xAt:hz];
+        [panelColor(muted) setStroke];
+        [NSBezierPath strokeLineFromPoint:NSMakePoint(x, NSMinY(plot)) toPoint:NSMakePoint(x, NSMaxY(plot))];
+        NSString *label = hz >= 1000 ? [NSString stringWithFormat:@"%.0fk", hz/1000] : [NSString stringWithFormat:@"%.0f", hz];
+        [label drawAtPoint:NSMakePoint(x-[label sizeWithAttributes:axis].width/2, 9) withAttributes:axis];
+    }
+    for (NSInteger db = -36; db <= 18; db += 9) {
+        double y = [self yAt:db];
+        [panelColor(db == 0 ? border : muted) setStroke];
+        [NSBezierPath strokeLineFromPoint:NSMakePoint(NSMinX(plot), y) toPoint:NSMakePoint(NSMaxX(plot), y)];
+        NSString *label = db ? [NSString stringWithFormat:@"%+ld", (long)db] : @"0 dB";
+        [label drawAtPoint:NSMakePoint(34-[label sizeWithAttributes:axis].width, y-6) withAttributes:axis];
+    }
+    [NSGraphicsContext saveGraphicsState];
+    NSRectClip(plot);
+    DriverBiquad filters[DSDACFilterCount];
+    BOOL split = NO;
+    for (NSInteger i = 0; i < DSDACFilterCount; ++i) {
+        unsigned type = [self.settings[bandKey(i, @"Type")] unsignedIntValue];
+        unsigned channel = [self.settings[bandKey(i, @"Channel")] unsignedIntValue];
+        filters[i] = driverEQFilter(type, channel, [self.settings[bandKey(i, @"Hz")] doubleValue],
+            [self.settings[bandKey(i, @"Gain")] doubleValue], [self.settings[bandKey(i, @"Q")] doubleValue], self.rate);
+        split |= type && channel;
+    }
+    for (unsigned channel = 1; channel <= (split ? 2U : 1U); ++channel) {
+        NSBezierPath *response = [NSBezierPath bezierPath];
+        for (int i = 0; i <= 480; ++i) {
+            double hz = 20*pow(fmin(40000, self.rate/2)/20, i/480.0), db = 0;
+            for (unsigned f = 0; f < DSDACFilterCount; ++f)
+                if (!filters[f].channel || filters[f].channel == channel)
+                    db += driverEQMagnitudeDB(filters[f], hz, self.rate);
+            NSPoint point = NSMakePoint([self xAt:hz], [self yAt:db]);
+            if (i) [response lineToPoint:point]; else [response moveToPoint:point];
+        }
+        [panelColor(channel == 1 ? 0x7dd3fc : 0xfbbf83) setStroke];
+        response.lineWidth = 1.6;
+        [response stroke];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    for (NSInteger offset = 1; offset <= DSDACFilterCount; ++offset) {
+        NSInteger i = (self.band + offset) % DSDACFilterCount;
+        NSPoint point = [self position:i];
+        BOOL active = [self.settings[bandKey(i, @"Type")] integerValue] != 0;
+        NSBezierPath *node = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(point.x-9, point.y-9, 18, 18)];
+        [panelColor(i == self.band || active ? foreground : muted) setFill];
+        [node fill];
+        [panelColor(i == self.band ? 0x7dd3fc : border) setStroke];
+        node.lineWidth = i == self.band ? 2 : 1;
+        [node stroke];
+        NSDictionary *number = @{NSFontAttributeName:panelFont(9, NSFontWeightSemibold),
+            NSForegroundColorAttributeName:panelColor(i == self.band || active ? background : secondary)};
+        NSString *label = [NSString stringWithFormat:@"%ld", (long)i+1];
+        [label drawAtPoint:NSMakePoint(point.x-[label sizeWithAttributes:number].width/2, point.y-6) withAttributes:number];
+    }
+}
+- (void)mouseDown:(NSEvent *)event {
+    _draggedBand = -1;
+    NSPoint click = [self convertPoint:event.locationInWindow fromView:nil];
+    double distance = 13;
+    for (NSInteger i = 0; i < DSDACFilterCount; ++i) {
+        NSPoint node = [self position:i];
+        double d = hypot(node.x-click.x, node.y-click.y);
+        if (d < distance || (d == distance && i == self.band)) {
+            distance = d;
+            _draggedBand = i;
+        }
+    }
+    if (_draggedBand < 0 || !self.begin()) { _draggedBand = -1; return; }
+    self.band = _draggedBand;
+    self.needsDisplay = YES;
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (_draggedBand < 0) return;
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    NSRect plot = self.plot;
+    double x = fmin(1, fmax(0, (point.x-NSMinX(plot))/NSWidth(plot)));
+    double gain = fmin(18, fmax(-18, 54*(point.y-NSMinY(plot))/NSHeight(plot)-36));
+    self.move(_draggedBand, round(20*pow(2000,x)), round(gain*10)/10);
+}
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    NSInteger band = _draggedBand;
+    _draggedBand = -1;
+    if (band >= 0) self.finish(band);
+}
+@end
+
 @interface Panel : NSObject <NSApplicationDelegate, NSSearchFieldDelegate, NSTextFieldDelegate, NSTextViewDelegate>
 @property NSWindow *window;
 @property NSStackView *rows;
@@ -154,6 +290,9 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
 @property NSArray<NSString *> *groups;
 @property NSMutableArray<NSButton *> *navigation;
 @property NSString *group;
+@property NSInteger equalizerBand;
+@property EQResponseView *equalizerGraph;
+@property double halRate;
 @property NSString *query;
 @property NSTextField *status;
 @property NSTextField *diagnostics;
@@ -171,7 +310,12 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     self.draft = [DSDACSanitizeSettings(nil, self.schema) mutableCopy];
     self.controls = [NSMutableDictionary dictionary];
     self.sliders = [NSMapTable strongToStrongObjectsMapTable];
-    self.groups = [[NSOrderedSet orderedSetWithArray:[self.schema valueForKey:@"group"]] array];
+    NSMutableOrderedSet<NSString *> *groups = [NSMutableOrderedSet orderedSet];
+    for (NSDictionary *item in self.schema) {
+        NSString *group = item[@"group"];
+        [groups addObject:[group hasPrefix:@"EQ バンド"] ? equalizerGroup : group];
+    }
+    self.groups = groups.array;
     self.group = self.groups.firstObject;
     self.query = @"";
     self.navigation = [NSMutableArray array];
@@ -217,7 +361,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         [button.widthAnchor constraintEqualToAnchor:self.search.widthAnchor].active = YES;
         [button.heightAnchor constraintEqualToConstant:28].active = YES;
         [self.navigation addObject:button];
-        if ([group isEqual:@"補正FIR"] || [group isEqual:@"EQ バンド 5"] || [group isEqual:@"USB転送・復帰"])
+        if ([group isEqual:@"補正FIR"] || [group isEqual:equalizerGroup] || [group isEqual:@"USB転送・復帰"])
             [sidebar setCustomSpacing:10 afterView:button];
     }
     NSScrollView *navigationScroll = [NSScrollView new];
@@ -354,8 +498,13 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
 }
 
 - (BOOL)matches:(NSDictionary *)item {
-    if (!self.query.length) return [item[@"group"] isEqual:self.group];
-    NSString *haystack = [NSString stringWithFormat:@"%@ %@ %@ %@ %@", item[@"group"], item[@"title"],
+    if (!self.query.length) {
+        if ([self.group isEqual:equalizerGroup])
+            return [item[@"key"] hasPrefix:bandKey(self.equalizerBand, @"")];
+        return [item[@"group"] isEqual:self.group];
+    }
+    NSString *category = [item[@"group"] hasPrefix:@"EQ バンド"] ? equalizerGroup : @"";
+    NSString *haystack = [NSString stringWithFormat:@"%@ %@ %@ %@ %@ %@", category, item[@"group"], item[@"title"],
         item[@"help"], item[@"key"] ?: @"", [item[@"labels"] componentsJoinedByString:@" "] ?: @""];
     for (NSString *term in [self.query componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet]) {
         if (term.length && [haystack rangeOfString:term options:NSCaseInsensitiveSearch |
@@ -364,9 +513,111 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     return YES;
 }
 
+- (void)updateEqualizerGraph {
+    if (!self.equalizerGraph) return;
+    NSMutableDictionary *values = [self.draft mutableCopy];
+    for (NSString *key in self.controls) {
+        if (![key hasPrefix:@"EQ"]) continue;
+        NSView *view = self.controls[key];
+        if ([view isKindOfClass:NSPopUpButton.class]) {
+            values[key] = @([(NSPopUpButton *)view indexOfSelectedItem]);
+        } else if ([view isKindOfClass:NSSegmentedControl.class]) {
+            values[key] = @([(NSSegmentedControl *)view selectedSegment]);
+        } else {
+            NSTextField *field = (NSTextField *)view;
+            NSScanner *scanner = [NSScanner scannerWithString:field.currentEditor ? field.currentEditor.string : field.stringValue];
+            double value;
+            if ([scanner scanDouble:&value] && scanner.isAtEnd && isfinite(value)) values[key] = @(value);
+        }
+    }
+    self.equalizerGraph.settings = DSDACSanitizeSettings(values, self.schema);
+    double rate = self.halRate > 0 ? self.halRate : 48000;
+    NSInteger policy = [values[@"RatePolicy"] integerValue];
+    if (policy == 1) rate = [values[@"OutputRate"] doubleValue];
+    if (policy == 2) {
+        const double candidates[] = {44100,48000,88200,96000,176400,192000};
+        double input = rate;
+        for (unsigned i=0; i<sizeof candidates/sizeof *candidates; ++i)
+            if (candidates[i] >= input && fmod(candidates[i], input) == 0) rate = candidates[i];
+    }
+    if (policy == 3) rate = 192000;
+    self.equalizerGraph.rate = rate;
+    self.equalizerGraph.needsDisplay = YES;
+    self.summary.stringValue = [NSString stringWithFormat:@"5 バンド  ·  %.1f kHz  ·  %@", rate/1000,
+        [values[@"Bypass"] boolValue] ? @"PCM補正バイパス中（カーブは設定時のプレビュー）" : @"EQ応答プレビュー"];
+}
+
+- (void)moveEqualizerBand:(NSInteger)band frequency:(double)frequency gain:(double)gain {
+    NSString *typeKey = bandKey(band, @"Type");
+    NSInteger type = [self.draft[typeKey] integerValue];
+    if (!type) {
+        type = DSDACFilterPeak;
+        self.draft[typeKey] = @(type);
+        [(NSPopUpButton *)self.controls[typeKey] selectItemAtIndex:type];
+    }
+    NSArray *parameters = gainFilter(type) ? @[@"Hz", @"Gain"] : @[@"Hz"];
+    for (NSString *parameter in parameters) {
+        NSString *key = bandKey(band, parameter);
+        NSNumber *value = @([parameter isEqual:@"Hz"] ? frequency : gain);
+        self.draft[key] = value;
+        NSTextField *field = (NSTextField *)self.controls[key];
+        field.stringValue = value.stringValue;
+        [[self.sliders objectForKey:field] syncFromField];
+    }
+    [self markEdited:self.equalizerGraph];
+}
+
+- (void)chooseEqualizerBand:(NSSegmentedControl *)selector {
+    if (![self collect]) {
+        selector.selectedSegment = self.equalizerBand;
+        return;
+    }
+    self.equalizerBand = selector.selectedSegment;
+    [self render];
+}
+
+- (void)addEqualizerGraph {
+    EQResponseView *graph = [EQResponseView new];
+    self.equalizerGraph = graph;
+    graph.band = self.equalizerBand;
+    graph.rate = 48000;
+    graph.settings = self.draft;
+    graph.toolTip = @"左右にドラッグで周波数、上下にドラッグでゲイン";
+    graph.accessibilityLabel = @"イコライザーの周波数応答。下のバンド選択と数値欄でも調整できます。";
+    surfaceStyle(graph, background, 8, muted);
+    graph.layer.masksToBounds = YES;
+    __weak Panel *panel = self;
+    graph.begin = ^BOOL{ return [panel collect] && [panel.window makeFirstResponder:nil]; };
+    graph.move = ^(NSInteger band, double frequency, double gain) {
+        [panel moveEqualizerBand:band frequency:frequency gain:gain];
+    };
+    graph.finish = ^(NSInteger band) {
+        if (panel.equalizerBand == band) return;
+        panel.equalizerBand = band;
+        [panel render];
+    };
+    [self.rows addArrangedSubview:graph];
+    [graph.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-36].active = YES;
+    [graph.heightAnchor constraintEqualToConstant:184].active = YES;
+    NSTextField *hint = textLabel(@"青：左／左右共通   橙：右  ·  ノードをドラッグして調整", 11, NSFontWeightMedium);
+    hint.textColor = panelColor(secondary);
+    [self.rows addArrangedSubview:hint];
+    NSSegmentedControl *tabs = [NSSegmentedControl segmentedControlWithLabels:
+        @[@"バンド 1", @"バンド 2", @"バンド 3", @"バンド 4", @"バンド 5"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(chooseEqualizerBand:)];
+    tabs.font = panelFont(12, NSFontWeightMedium);
+    tabs.segmentStyle = NSSegmentStyleSeparated;
+    tabs.selectedSegment = self.equalizerBand;
+    tabs.accessibilityLabel = @"編集するEQバンド";
+    [self.rows setCustomSpacing:7 afterView:graph];
+    [self.rows setCustomSpacing:9 afterView:hint];
+    [self.rows addArrangedSubview:tabs];
+}
+
 - (void)render {
     [self.controls removeAllObjects];
     [self.sliders removeAllObjects];
+    self.equalizerGraph = nil;
     for (NSButton *button in self.navigation) {
         BOOL selected = !self.query.length && [button.title isEqual:self.group];
         button.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
@@ -382,10 +633,12 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         [self.rows.leadingAnchor constraintEqualToAnchor:clip.leadingAnchor],
         [self.rows.widthAnchor constraintEqualToAnchor:clip.widthAnchor]
     ]];
+    if (!self.query.length && [self.group isEqual:equalizerGroup]) [self addEqualizerGraph];
+    BOOL compactEQ = self.equalizerGraph != nil;
     NSUInteger shown = 0;
     for (NSDictionary *item in self.schema) {
         if (![self matches:item]) continue;
-        if (shown++) {
+        if (shown++ && !compactEQ) {
             NSBox *divider = [NSBox new];
             divider.boxType = NSBoxSeparator;
             [self.rows addArrangedSubview:divider];
@@ -486,13 +739,15 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         }
         if (!input) input = editor;
         NSStackView *card = [self stackWithSpacing:5];
-        card.edgeInsets = NSEdgeInsetsMake(9, 0, 9, 0);
+        CGFloat inset = compactEQ ? 2 : 9;
+        card.edgeInsets = NSEdgeInsetsMake(inset, 0, inset, 0);
         if (self.query.length) {
             NSTextField *category = textLabel(item[@"group"], 11, NSFontWeightMedium);
             category.textColor = panelColor(secondary);
             [card addArrangedSubview:category];
         }
         NSTextField *title = textLabel(item[@"title"], 13, NSFontWeightSemibold);
+        title.toolTip = item[@"help"];
         NSView *space = [NSView new];
         NSStackView *line = [NSStackView stackViewWithViews:input && !fir ? @[title, space, input] : @[title]];
         line.alignment = NSLayoutAttributeCenterY;
@@ -513,6 +768,9 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
                 [input.widthAnchor constraintEqualToAnchor:card.widthAnchor].active = YES;
             }
         }
+        [self.rows addArrangedSubview:card];
+        [card.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-36].active = YES;
+        if (compactEQ) continue;
         NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
         paragraph.lineSpacing = 2;
         paragraph.lineBreakMode = NSLineBreakByWordWrapping;
@@ -530,10 +788,9 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
             metadata.textColor = panelColor(secondary);
             [card addArrangedSubview:metadata];
         }
-        [self.rows addArrangedSubview:card];
-        [card.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-36].active = YES;
     }
     self.summary.stringValue = shown ? [NSString stringWithFormat:@"%lu 項目", (unsigned long)shown] : @"一致する設定がありません";
+    [self updateEqualizerGraph];
     [clip scrollToPoint:NSZeroPoint];
     [self.scroll reflectScrolledClipView:clip];
 }
@@ -542,6 +799,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     (void)sender;
     self.status.textColor = panelColor(secondary);
     self.status.stringValue = @"編集済み · 次回再生に適用できます";
+    [self updateEqualizerGraph];
 }
 
 - (void)sliderChanged:(SettingSlider *)slider {
@@ -685,6 +943,11 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     if (!stats) {
         self.diagnostics.stringValue = @"ドライバ診断　接続待ち";
         return;
+    }
+    double rate = [stats[@"InputRate"] doubleValue];
+    if (rate && rate != self.halRate) {
+        self.halRate = rate;
+        [self updateEqualizerGraph];
     }
     double peak = [stats[@"Peak"] doubleValue];
     self.diagnostics.stringValue = [NSString stringWithFormat:@"%@  ·  %@ → %@ Hz  ·  ピーク %@ dBFS\n飽和候補 %@  ·  無音補填 %@  ·  破棄 %@",

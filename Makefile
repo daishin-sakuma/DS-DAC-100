@@ -105,6 +105,6 @@ driver-panel: build/dsdac-settings
 	codesign --verify --strict --all-architectures "$(PANEL)"
 	ditto -c -k --sequesterRsrc --keepParent "$(PANEL)" dist/DS-DAC-100-Settings.zip
 
-build/dsdac-settings: src/driver-panel.m src/driver-settings.m src/driver-settings.h
+build/dsdac-settings: src/driver-panel.m src/driver-settings.m src/driver-settings.h src/driver-dsp.c src/driver-dsp.h
 	@mkdir -p build
-	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio -framework CoreText $(filter %.m,$^) -o $@
+	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio -framework CoreText $(filter %.m %.c,$^) -o $@

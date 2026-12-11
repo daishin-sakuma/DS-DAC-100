@@ -3,6 +3,12 @@
 #include <math.h>
 
 int main(void) {
+    DriverBiquad peak = driverEQFilter(DSDACFilterPeak, 1, 1000, 6, 1, 48000);
+    assert(fabs(driverEQMagnitudeDB(peak, 1000, 48000) - 6) < 1e-8);
+    assert(fabs(driverEQMagnitudeDB(peak, 20, 48000)) < 0.01);
+    DriverBiquad notch = driverEQFilter(DSDACFilterNotch, 0, 2000, 0, 2, 48000);
+    assert(driverEQMagnitudeDB(notch, 2000, 48000) < -90);
+
     DriverDSP dsp;
     DriverDSPSettings settings = {
         .bypass = 1, .matrix = {1, 0, 0, 1}, .bits = 24,
