@@ -45,7 +45,7 @@ int main(void) {
     read=monitorMeasure(&flash,NULL,NULL,3840-1,1,0,VUReferenceDBFS,false);
     assert(read.peakMask==1 && read.clipMask==1);
     read=monitorMeasure(&flash,NULL,NULL,1,1,0,VUReferenceDBFS,false);
-    assert(!read.peakMask && !read.clipMask && abs(read.sampleLevelTenths[0]+19)<=1);
+    assert(!read.peakMask && !read.clipMask && abs(read.sampleLevelTenths[0]+9)<=1);
     for (unsigned i=0;i<5;++i) read=monitorMeasure(&vu,NULL,NULL,frames,1,0,VUReferenceDBFS,true);
     assert(!read.signal && !read.clipMask && !read.peakMask && !read.overMask);
     vu=meter();
@@ -59,6 +59,21 @@ int main(void) {
     assert(read.signal);
     read=monitorMeasure(&vu,NULL,NULL,8000,1,0,VUReferenceDBFS,false);
     assert(!read.signal);
+    const unsigned rates[]={44100,48000,96000,192000};
+    for (unsigned index=0;index<sizeof rates/sizeof *rates;++index) {
+        unsigned rate=rates[index];
+        MonitorMeter untrimmed={.calibration=vuCalibration(rate),.rate=rate};
+        MonitorMeter trimmed=untrimmed;
+        float left=.5f,right=.25f;
+        MonitorReading normal=monitorMeasure(&untrimmed,&left,&right,1,1,0,VUReferenceDBFS,false);
+        MonitorReading adjusted=monitorMeasure(&trimmed,&left,&right,1,1,12,VUAlternateReferenceDBFS,true);
+        assert(normal.sampleLevelTenths[0]==-60 && normal.sampleLevelTenths[1]==-120);
+        assert(!memcmp(normal.sampleLevelTenths,adjusted.sampleLevelTenths,sizeof normal.sampleLevelTenths));
+        normal=monitorMeasure(&untrimmed,NULL,NULL,rate*17/10,1,0,VUReferenceDBFS,false);
+        adjusted=monitorMeasure(&trimmed,NULL,NULL,rate*17/10,1,-30,VUAlternateReferenceDBFS,true);
+        assert(normal.sampleLevelTenths[0]==-260 && normal.sampleLevelTenths[1]==-320);
+        assert(!memcmp(normal.sampleLevelTenths,adjusted.sampleLevelTenths,sizeof normal.sampleLevelTenths));
+    }
     free(samples);
     free(copy);
 }

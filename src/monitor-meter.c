@@ -11,7 +11,8 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
     MonitorReading reading={0};
     const float *input[]={left,right};
     double maximumEnergy=0;
-    double release=pow(10,-24.0/(20*meter->rate));
+    // Capture the full magnitude of each sample. Use the digital PPM return rate of 20 dB in 1.7 s.
+    double release=pow(10,-1.0/(1.7*meter->rate));
     unsigned lampHold=meter->rate*VUIndicatorHoldMS/1000;
     for (unsigned c=0;c<2;++c) {
         double energy=0, envelope=meter->sampleEnvelope[c];

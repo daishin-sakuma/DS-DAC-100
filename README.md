@@ -155,4 +155,4 @@ Intel 版の最小 OS と新 API の弱リンクをビルド成果物で確認�
 0.3.1でMid／Side EQ、短い4経路FIR、送信PCMのTrue Peak推定を追加しました。実機結果と追加測定の条件は [拡張機能の検証記録](docs/driver-verification.md) を参照してください。
 
 
-Audio Meterのメニューで「音源：DS-DAC-100出力」を選ぶと、ドライバ0.3.4がUSBに送信するPCMのVU・瞬時サンプルピーク・PEAK・CLIPを表示します。下段のバーはdBFSで、VUトリムや校正の影響を受けません。設定パネルのDSPと24ビットパック処理を経た、アナログ変換前の値です。Core AudioタップやBlackHoleの入力は開きません。DSFの直接再生や他の出力機器を監視するときは、用途に合う別の音源を選択してください。
+Audio Meterのメニューで「音源：DS-DAC-100出力」を選ぶと、ドライバ0.3.5がUSBに送信するPCMのVU・瞬時サンプルピーク・PEAK・CLIPを表示します。下段のバーは各チャンネルのサンプルピークをdBFSで表示します。1サンプルで立ち上がり、無信号時は1.7秒で20 dB降下します。VUトリム、0 VU校正、TP切替は下段の値に作用しません。降下時間の参照は [EBUのメーター技術資料](https://tech.ebu.ch/docs/techreview/trev_297-spikofski_klar.pdf) です。設定パネルのDSPと24ビットパック処理を経た、アナログ変換前の値です。Core AudioタップやBlackHoleの入力は開きません。DSFの直接再生や他の出力機器を監視するときは、用途に合う別の音源を選択してください。
