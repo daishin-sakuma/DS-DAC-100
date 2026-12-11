@@ -114,7 +114,7 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 }
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
-    NSRect cap=NSInsetRect(self.bounds,5,5);
+    NSRect cap=NSInsetRect(self.bounds,8,8);
     NSPoint center=NSMakePoint(NSMidX(cap),NSMidY(cap));
     NSBezierPath *rim=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(cap,-1,-1)];
     [rgb(0x5c5a54) setFill]; [rim fill];
@@ -127,9 +127,18 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     [image drawInRect:cap fromRect:source operation:NSCompositingOperationSourceOver
              fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
     [NSGraphicsContext restoreGraphicsState];
-    double angle=225-270*(self.decibels-self.minimumDB)/(self.maximumDB-self.minimumDB);
+    double angle=-270*(self.decibels-self.defaultDB)/(self.maximumDB-self.minimumDB);
     double radius=NSWidth(cap)/2;
-    line(polar(center,radius*.65,angle),polar(center,radius*.89,angle),0x36342e,1.15);
+    for (unsigned i=0;i<2;++i) {
+        NSPoint hole=polar(center,radius*.43,angle+i*180);
+        NSRect recess=NSMakeRect(hole.x-3.1,hole.y-3.1,6.2,6.2);
+        NSBezierPath *lip=[NSBezierPath bezierPathWithOvalInRect:recess];
+        [[[NSGradient alloc] initWithStartingColor:rgb(0x383631) endingColor:rgb(0xd0ccc0)]
+            drawInBezierPath:lip angle:-90];
+        NSBezierPath *bore=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(recess,.75,.75)];
+        [[[NSGradient alloc] initWithStartingColor:rgb(0x151412) endingColor:rgb(0x47443c)]
+            drawInBezierPath:bore angle:-90];
+    }
 }
 @end
 
