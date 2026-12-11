@@ -213,21 +213,22 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     [rgb(0x48453f) setFill]; [pivot fill];
 
     double direction=on ? -1 : 1;
-    // One continuous drop: a narrow stem blends into the widest part of the rounded head.
+    // The base fits inside the cutout while the rounded head overhangs its lip.
+    double rootHalfWidth=NSWidth(inset)/2-.2, headHalfWidth=NSWidth(opening)*.72;
     NSBezierPath *metal=[NSBezierPath bezierPath];
-    [metal moveToPoint:NSMakePoint(x-1.85,pivotY)];
-    [metal curveToPoint:NSMakePoint(x-4.55,pivotY+direction*6.4)
-          controlPoint1:NSMakePoint(x-1.95,pivotY+direction*2.9)
-          controlPoint2:NSMakePoint(x-4.55,pivotY+direction*3.9)];
+    [metal moveToPoint:NSMakePoint(x-rootHalfWidth,pivotY)];
+    [metal curveToPoint:NSMakePoint(x-headHalfWidth,pivotY+direction*5.9)
+          controlPoint1:NSMakePoint(x-rootHalfWidth-.5,pivotY+direction*2.4)
+          controlPoint2:NSMakePoint(x-headHalfWidth,pivotY+direction*3.55)];
     [metal curveToPoint:NSMakePoint(x,pivotY+direction*9.8)
-          controlPoint1:NSMakePoint(x-4.55,pivotY+direction*8.25)
-          controlPoint2:NSMakePoint(x-2.55,pivotY+direction*9.8)];
-    [metal curveToPoint:NSMakePoint(x+4.55,pivotY+direction*6.4)
-          controlPoint1:NSMakePoint(x+2.55,pivotY+direction*9.8)
-          controlPoint2:NSMakePoint(x+4.55,pivotY+direction*8.25)];
-    [metal curveToPoint:NSMakePoint(x+1.85,pivotY)
-          controlPoint1:NSMakePoint(x+4.55,pivotY+direction*3.9)
-          controlPoint2:NSMakePoint(x+1.95,pivotY+direction*2.9)];
+          controlPoint1:NSMakePoint(x-headHalfWidth,pivotY+direction*8.45)
+          controlPoint2:NSMakePoint(x-headHalfWidth*.48,pivotY+direction*9.8)];
+    [metal curveToPoint:NSMakePoint(x+headHalfWidth,pivotY+direction*5.9)
+          controlPoint1:NSMakePoint(x+headHalfWidth*.48,pivotY+direction*9.8)
+          controlPoint2:NSMakePoint(x+headHalfWidth,pivotY+direction*8.45)];
+    [metal curveToPoint:NSMakePoint(x+rootHalfWidth,pivotY)
+          controlPoint1:NSMakePoint(x+headHalfWidth,pivotY+direction*3.55)
+          controlPoint2:NSMakePoint(x+rootHalfWidth+.5,pivotY+direction*2.4)];
     [metal closePath];
 
     [NSGraphicsContext saveGraphicsState];
