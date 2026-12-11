@@ -156,3 +156,12 @@ Intel 版の最小 OS と新 API の弱リンクをビルド成果物で確認�
 
 
 Audio Meterのメニューで「音源：DS-DAC-100出力」を選ぶと、ドライバ0.3.6がUSBに送信するPCMのVU・瞬時サンプルピーク・PEAK・CLIPを表示します。下段のバーは各チャンネルのサンプルピークをdBFSで表示します。20 msの各区間でPCMサンプル絶対値の最大を求め、次の区間では新しい値に切り替えます。ピーク保持や戻りの平滑化は行わず、表示は毎秒60回更新を試みます。VUトリム、0 VU校正、TP切替は下段の値に作用しません。方式の参照は [Ardourのデジタルピークメーター資料](https://manual.ardour.org/meters/) と [Microsoftのチャンネル別ピークメーター仕様](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-iaudiometerinformation-getchannelspeakvalues) です。設定パネルのDSPと24ビットパック処理を経た、アナログ変換前の値です。Core AudioタップやBlackHoleの入力は開きません。DSFの直接再生や他の出力機器を監視するときは、用途に合う別の音源を選択してください。
+
+
+Audio Meter 0.3.7 の **METER SELECT** または「表示」メニューで下段を切り替えられます。DS-DAC-100出力のRMS・EBU R128・PPMにはドライバ0.3.7以降が必要です。
+
+- **VU** は上段の針と同じ校正済みの値を表示します。
+- **PEAK** は20 msごとのサンプルピークです。
+- **RMS** は300 msの短時間RMSです。0 dBFSの基準はAES17と同じフルスケール正弦波です。
+- **EBU R128** はステレオ合算の M（400 ms）、S（3秒）、I（積算）をLUFSで表示します。積算はK重み付け、−70 LUFSの絶対ゲートと−10 LUの相対ゲートを使い、ゲート境界を0.1 LU刻みで扱います。「表示」→「積算ラウドネスをリセット」で測定をやり直せます。ステレオ用の表示で、放送用適合認証やLRA測定は含みません。[EBU Tech 3341](https://tech.ebu.ch/publications/tech3341)
+- **PPM** はType IIの立ち上がりと減衰を参考にした準ピークです。約10 msで80%へ達し、無音時は2.8秒で24 dB戻ります。目盛り単位はdBFSです。[EBUのメーター比較資料](https://tech.ebu.ch/docs/techreview/trev_297-spikofski_klar.pdf)

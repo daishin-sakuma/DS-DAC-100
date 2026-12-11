@@ -102,14 +102,21 @@ public:
     CFPropertyListRef copyMeter() {
         monitorRequestedUntil_=monitorClock()+500;
         uint64_t reading=monitorReading_.load();
+        uint64_t dynamics=monitorDynamics_.load(), programme=monitorProgramme_.load();
+        auto measurement=[](uint64_t value,unsigned shift) { return (int)((value>>shift)&2047)-1000; };
         return CFBridgingRetain(@{
             @"Running":@(active_.load() && reading!=0),@"Rate":@(outputRate_.load()),
             @"Left":@((int)(reading & 0xffff)-32768),@"Right":@((int)((reading>>16) & 0xffff)-32768),
             @"SamplePeak":@((reading>>32)&3),@"TruePeak":@((reading>>34)&3),
             @"Clip":@((reading>>36)&3),@"Over":@((reading>>38)&3),@"Signal":@((reading>>40)&1),
-            @"LevelLeft":@((int)((reading>>41)&1023)-1000),@"LevelRight":@((int)((reading>>51)&1023)-1000)
+            @"LevelLeft":@((int)((reading>>41)&1023)-1000),@"LevelRight":@((int)((reading>>51)&1023)-1000),
+            @"RMSLeft":@(measurement(dynamics,0)),@"RMSRight":@(measurement(dynamics,11)),
+            @"PPMLeft":@(measurement(dynamics,22)),@"PPMRight":@(measurement(dynamics,33)),
+            @"Momentary":@(measurement(programme,0)),@"ShortTerm":@(measurement(programme,11)),
+            @"Integrated":@(measurement(programme,22))
         });
     }
+    void requestLoudnessReset() { resetLoudnessRequested_=true; monitorProgramme_=0; }
     OSStatus OnStartIO() override {
         OnStopIO();
         auto device=device_.lock();
@@ -148,7 +155,7 @@ public:
         monitor_={};
         monitor_.rate=rate;
         monitor_.calibration=vuCalibration(rate);
-        monitorReading_=0;
+        monitorReading_=monitorDynamics_=monitorProgramme_=0;
         monitoring_=false;
         clips_=0;
         peak_=0;
@@ -239,14 +246,12 @@ private:
             std::chrono::steady_clock::now().time_since_epoch()).count();
     }
     void resetMonitor() {
-        monitor_.meters[0]={};
-        monitor_.meters[1]={};
-        memset(monitor_.clockHold,0,sizeof monitor_.clockHold);
-        monitor_.signalHoldFrames=0;
-        monitor_.blockPeak[0]=monitor_.blockPeak[1]=0;
-        monitor_.completedPeak[0]=monitor_.completedPeak[1]=0;
-        monitor_.peakFrames=0;
-        monitorReading_=0;
+        unsigned rate=monitor_.rate;
+        VUCalibration calibration=monitor_.calibration;
+        monitor_={};
+        monitor_.rate=rate;
+        monitor_.calibration=calibration;
+        monitorReading_=monitorDynamics_=monitorProgramme_=0;
         monitoring_=false;
     }
     void measure(const float *samples,unsigned frames) {
@@ -255,6 +260,7 @@ private:
             return;
         }
         monitoring_=true;
+        if (resetLoudnessRequested_.exchange(false)) monitorResetLoudness(&monitor_);
         // The transport renders a microframe at a time. Chunk defensively for other callers.
         MonitorReading reading{};
         while (frames) {
@@ -268,6 +274,11 @@ private:
         auto level=[this](unsigned channel) {
             return uint64_t(32768+std::clamp(int(lround(10*vuReading(&monitor_.meters[channel]))),-32767,32767));
         };
+        auto measure=[](int value) { return uint64_t(value+1000); };
+        monitorDynamics_=measure(reading.rmsTenths[0])|(measure(reading.rmsTenths[1])<<11)|
+            (measure(reading.ppmTenths[0])<<22)|(measure(reading.ppmTenths[1])<<33);
+        monitorProgramme_=measure(reading.momentaryTenths)|(measure(reading.shortTermTenths)<<11)|
+            (measure(reading.integratedTenths)<<22);
         monitorReading_=level(0)|(level(1)<<16)|(uint64_t(reading.samplePeakMask)<<32)|
             (uint64_t(reading.peakMask)<<34)|(uint64_t(reading.clipMask)<<36)|
             (uint64_t(reading.overMask)<<38)|(uint64_t(reading.signal)<<40)|
@@ -317,7 +328,8 @@ private:
     DriverDSP dsp_{};
     MonitorMeter monitor_{};
     std::atomic<int64_t> monitorRequestedUntil_{0};
-    std::atomic<uint64_t> monitorReading_{0};
+    std::atomic<uint64_t> monitorReading_{0},monitorDynamics_{0},monitorProgramme_{0};
+    std::atomic<bool> resetLoudnessRequested_{false};
     bool monitoring_=false;
     float *srcKernel_=nullptr;
     unsigned srcIndex_=0,srcOrigin_=0,srcTaps_=0,limit_=capacity,prefill_=0;
@@ -453,7 +465,11 @@ std::shared_ptr<aspl::Driver> createDriver() {
     plugin->RegisterCustomProperty(DSDACSettingsProperty,std::function<CFPropertyListRef()>(settingsGetter),
         std::function<void(CFPropertyListRef)>(settingsSetter));
     plugin->RegisterCustomProperty(DSDACDiagnosticsProperty,diagnostics);
-    plugin->RegisterCustomProperty(DSDACMonitorProperty,[handler]() -> CFPropertyListRef { return handler->copyMeter(); });
+    plugin->RegisterCustomProperty(DSDACMonitorProperty,
+        std::function<CFPropertyListRef()>([handler] { return handler->copyMeter(); }),
+        std::function<void(CFPropertyListRef)>([handler](CFPropertyListRef value) {
+            if (value && CFEqual(value,kCFBooleanTrue)) handler->requestLoudnessReset();
+        }));
     driver->SetDriverHandler(std::make_shared<Monitor>(plugin,device));
     return driver;
 }

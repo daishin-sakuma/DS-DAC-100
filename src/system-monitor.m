@@ -12,8 +12,8 @@
 
 typedef struct {
     MonitorMeter meter;
-    atomic_int trimTenths,reference,vu[2],level[2];
-    atomic_bool truePeak,signal,cancelled;
+    atomic_int trimTenths,reference,vu[2],level[2],rms[2],ppm[2],loudness[3];
+    atomic_bool truePeak,signal,cancelled,resetLoudness;
     atomic_uint lamps,callbacks;
     AudioUnit inputUnit;
     Float32 *inputBuffer;
@@ -39,6 +39,8 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
     }
     if (!frames) return noErr;
     TapAnalysis *analysis=context;
+    if (atomic_exchange_explicit(&analysis->resetLoudness,false,memory_order_relaxed))
+        monitorResetLoudness(&analysis->meter);
     MonitorReading reading=monitorMeasure(&analysis->meter,left,right,frames,channels,
         atomic_load_explicit(&analysis->trimTenths,memory_order_relaxed)/10.0,
         atomic_load_explicit(&analysis->reference,memory_order_relaxed),
@@ -46,7 +48,12 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
     for (unsigned c=0;c<2;++c) {
         atomic_store_explicit(&analysis->vu[c],reading.vuTenths[c],memory_order_relaxed);
         atomic_store_explicit(&analysis->level[c],reading.sampleLevelTenths[c],memory_order_relaxed);
+        atomic_store_explicit(&analysis->rms[c],reading.rmsTenths[c],memory_order_relaxed);
+        atomic_store_explicit(&analysis->ppm[c],reading.ppmTenths[c],memory_order_relaxed);
     }
+    atomic_store_explicit(&analysis->loudness[0],reading.momentaryTenths,memory_order_relaxed);
+    atomic_store_explicit(&analysis->loudness[1],reading.shortTermTenths,memory_order_relaxed);
+    atomic_store_explicit(&analysis->loudness[2],reading.integratedTenths,memory_order_relaxed);
     atomic_store_explicit(&analysis->lamps,reading.peakMask|(reading.clipMask<<2)|(reading.overMask<<4),memory_order_relaxed);
     atomic_store_explicit(&analysis->signal,reading.signal,memory_order_relaxed);
     atomic_fetch_add_explicit(&analysis->callbacks,1,memory_order_relaxed);
@@ -116,6 +123,12 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
         atomic_init(&analysis.vu[1],-600);
         atomic_init(&analysis.level[0],-600);
         atomic_init(&analysis.level[1],-600);
+        for (unsigned c=0;c<2;++c) {
+            atomic_init(&analysis.rms[c],MonitorLevelFloor);
+            atomic_init(&analysis.ppm[c],MonitorLevelFloor);
+        }
+        for (unsigned i=0;i<3;++i) atomic_init(&analysis.loudness[i],MonitorLevelFloor);
+        atomic_init(&analysis.resetLoudness,false);
         atomic_init(&analysis.lamps,0);
         atomic_init(&analysis.callbacks,0);
         atomic_init(&analysis.trimTenths,0);
@@ -268,6 +281,10 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     self.captureQueue=dispatch_queue_create("local.dsdac100.meter.capture",DISPATCH_QUEUE_SERIAL);
     self.panel=[[MonitorPanel alloc] initWithFrame:NSMakeRect(0,0,MonitorPanelWidth,MonitorPanelHeight)];
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    NSInteger savedMode=[defaults objectForKey:@"MeterDisplayMode"] ? [defaults integerForKey:@"MeterDisplayMode"] : MonitorDisplayPeak;
+    self.panel.displayMode=MIN(MonitorDisplayPPM,MAX(MonitorDisplayVU,savedMode));
+    self.panel.meterSelector.target=self;
+    self.panel.meterSelector.action=@selector(selectMeterMode:);
     self.panel.trimKnob.decibels=[defaults doubleForKey:@"InputTrimDB"];
     self.panel.peakMode.state=[defaults boolForKey:@"TruePeak"] ? NSControlStateValueOn : NSControlStateValueOff;
     self.panel.referenceMode.state=[defaults boolForKey:@"Reference20"] ? NSControlStateValueOn : NSControlStateValueOff;
@@ -340,6 +357,15 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
         item.target=self;
         item.tag=index;
     }
+    [view addItem:NSMenuItem.separatorItem];
+    for (NSInteger mode=MonitorDisplayVU;mode<=MonitorDisplayPPM;++mode) {
+        NSMenuItem *item=[view addItemWithTitle:monitorDisplayModeName(mode) action:@selector(selectMeterMode:) keyEquivalent:@""];
+        item.target=self;
+        item.tag=mode;
+    }
+    [view addItem:NSMenuItem.separatorItem];
+    NSMenuItem *reset=[view addItemWithTitle:@"積算ラウドネスをリセット" action:@selector(resetLoudness:) keyEquivalent:@""];
+    reset.target=self;
     NSApp.mainMenu=main;
 }
 - (void)resizeMonitor:(NSMenuItem *)item {
@@ -347,7 +373,27 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     [self.panel resizeToWidth:item.tag==0 ? width*1.2 : item.tag==1 ? width/1.2 : MonitorPanelWidth];
     [NSUserDefaults.standardUserDefaults setDouble:NSWidth(self.window.frame) forKey:@"MonitorWidth"];
 }
+- (void)selectMeterMode:(id)sender {
+    NSInteger mode=sender==self.panel.meterSelector ? self.panel.meterSelector.integerValue : [sender tag];
+    self.panel.displayMode=mode;
+    self.panel.leftLevel=self.panel.rightLevel=-100;
+    [NSUserDefaults.standardUserDefaults setInteger:mode forKey:@"MeterDisplayMode"];
+    [self refresh];
+}
+- (void)resetLoudness:(id)sender {
+    (void)sender;
+    if (self.driverMode && self.meterObject) {
+        AudioObjectPropertyAddress address={DSDACMonitorProperty,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+        CFPropertyListRef reset=kCFBooleanTrue;
+        AudioObjectSetPropertyData(self.meterObject,&address,0,NULL,sizeof reset,&reset);
+    } else if (self.tap) {
+        atomic_store_explicit(&self.tap->analysis.resetLoudness,true,memory_order_relaxed);
+        atomic_store_explicit(&self.tap->analysis.loudness[2],MonitorLevelFloor,memory_order_relaxed);
+    }
+}
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action==@selector(selectMeterMode:)) item.state=item.tag==self.panel.displayMode;
+    if (item.action==@selector(resetLoudness:)) return self.driverMode ? self.meterObject!=0 : self.ready;
     if (item.action==@selector(selectSource:) || item.action==@selector(startCapture:))
         return !self.terminating && (!self.tap || self.ready);
     return YES;
@@ -475,9 +521,19 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     NSString *state=signal ? @"信号あり" : flowing ? @"無音" : @"入力待ち";
     NSString *status=[NSString stringWithFormat:@"%@    %.1f kHz / STEREO    %@",
         self.loopback ? @"BLACKHOLE 2CH" : @"CORE AUDIO",self.tap.rate/1000.0,state];
-    double leftLevel=flowing ? atomic_load_explicit(&analysis->level[0],memory_order_relaxed)/10.0 : -60;
-    double rightLevel=flowing ? atomic_load_explicit(&analysis->level[1],memory_order_relaxed)/10.0 : -60;
-    [self displayStatus:status left:left right:right leftLevel:leftLevel rightLevel:rightLevel peak:peak clip:clip over:over];
+    double levels[3]={-100,-100,-100};
+    MonitorDisplayMode mode=self.panel.displayMode;
+    if (mode==MonitorDisplayR128) levels[2]=atomic_load_explicit(&analysis->loudness[2],memory_order_relaxed)/10.0;
+    if (flowing) {
+        if (mode==MonitorDisplayVU) {levels[0]=left;levels[1]=right;}
+        else {
+            atomic_int *values=mode==MonitorDisplayR128 ? analysis->loudness :
+                mode==MonitorDisplayRMS ? analysis->rms : mode==MonitorDisplayPPM ? analysis->ppm : analysis->level;
+            for (unsigned i=0;i<(mode==MonitorDisplayR128 ? 3u : 2u);++i)
+                levels[i]=atomic_load_explicit(values+i,memory_order_relaxed)/10.0;
+        }
+    }
+    [self displayStatus:status left:left right:right levels:levels peak:peak clip:clip over:over];
 }
 - (void)refreshDriver {
     NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
@@ -500,19 +556,34 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     else if (!running) status=@"DS-DAC-100    PCM出力待ち";
     else status=[NSString stringWithFormat:@"DS-DAC-100    %.1f kHz / PCM    %@",
         [meter[@"Rate"] doubleValue]/1000,[meter[@"Signal"] boolValue] ? @"信号あり" : @"無音"];
-    double leftLevel=running && meter[@"LevelLeft"] ? [meter[@"LevelLeft"] doubleValue]/10 : -60;
-    double rightLevel=running && meter[@"LevelRight"] ? [meter[@"LevelRight"] doubleValue]/10 : -60;
-    [self displayStatus:status left:left right:right leftLevel:leftLevel rightLevel:rightLevel peak:peak clip:clip over:over];
+    double levels[3]={-100,-100,-100};
+    if (self.panel.displayMode==MonitorDisplayR128 && meter[@"Integrated"])
+        levels[2]=[meter[@"Integrated"] doubleValue]/10;
+    if (running) {
+        NSArray<NSString *> *keys=nil;
+        switch (self.panel.displayMode) {
+            case MonitorDisplayVU: levels[0]=left; levels[1]=right; break;
+            case MonitorDisplayPeak: keys=@[@"LevelLeft",@"LevelRight"]; break;
+            case MonitorDisplayRMS: keys=@[@"RMSLeft",@"RMSRight"]; break;
+            case MonitorDisplayPPM: keys=@[@"PPMLeft",@"PPMRight"]; break;
+            case MonitorDisplayR128: keys=@[@"Momentary",@"ShortTerm",@"Integrated"]; break;
+        }
+        for (NSUInteger i=0;i<keys.count;++i)
+            if (meter[keys[i]]) levels[i]=[meter[keys[i]] doubleValue]/10;
+    }
+    [self displayStatus:status left:left right:right levels:levels peak:peak clip:clip over:over];
 }
 - (void)displayStatus:(NSString *)status left:(double)left right:(double)right
-            leftLevel:(double)leftLevel rightLevel:(double)rightLevel peak:(unsigned)peak clip:(unsigned)clip over:(unsigned)over {
+               levels:(const double *)levels peak:(unsigned)peak clip:(unsigned)clip over:(unsigned)over {
+    double leftLevel=levels[0],rightLevel=levels[1],integrated=levels[2];
     if (left==self.panel.leftVU && right==self.panel.rightVU && leftLevel==self.panel.leftLevel &&
-        rightLevel==self.panel.rightLevel && peak==self.panel.peakMask &&
+        rightLevel==self.panel.rightLevel && integrated==self.panel.integratedLevel && peak==self.panel.peakMask &&
         clip==self.panel.clipMask && over==self.panel.overMask && [status isEqualToString:self.panel.status]) return;
     self.panel.leftVU=left;
     self.panel.rightVU=right;
     self.panel.leftLevel=leftLevel;
     self.panel.rightLevel=rightLevel;
+    self.panel.integratedLevel=integrated;
     self.panel.peakMask=peak;
     self.panel.clipMask=clip;
     self.panel.overMask=over;

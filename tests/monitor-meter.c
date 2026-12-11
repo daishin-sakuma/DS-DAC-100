@@ -81,6 +81,26 @@ int main(void) {
         normal=monitorMeasure(&untrimmed,NULL,NULL,period,1,0,VUReferenceDBFS,false);
         assert(normal.sampleLevelTenths[0]==-1000 && normal.sampleLevelTenths[1]==-1000);
     }
+    MonitorMeter loudness=meter();
+    for (unsigned i=0;i<frames;++i) {
+        float value=(float)(pow(10,-23.0/20)*sin(2*M_PI*1000*i/48000));
+        samples[2*i]=samples[2*i+1]=value;
+    }
+    for (unsigned block=0;block<8;++block) read=monitorMeasure(&loudness,samples,samples+1,frames,2,0,-18,false);
+    assert(abs(read.rmsTenths[0]+230)<=1);
+    assert(abs(read.momentaryTenths+230)<=2 && abs(read.shortTermTenths+230)<=2 && abs(read.integratedTenths+230)<=2);
+    monitorResetLoudness(&loudness);
+    read=monitorMeasure(&loudness,NULL,NULL,4800,1,0,-18,false);
+    assert(read.integratedTenths==MonitorLevelFloor);
+
+    MonitorMeter ppm=meter();
+    for (unsigned i=0;i<frames;++i) samples[2*i]=1;
+    read=monitorMeasure(&ppm,samples,NULL,480,2,0,-18,false);
+    assert(abs(read.ppmTenths[0]+19)<=1);
+    read=monitorMeasure(&ppm,samples,NULL,frames,2,0,-18,false);
+    assert(read.ppmTenths[0]==0);
+    read=monitorMeasure(&ppm,NULL,NULL,134400,1,0,-18,false);
+    assert(abs(read.ppmTenths[0]+240)<=1);
     free(samples);
     free(copy);
 }

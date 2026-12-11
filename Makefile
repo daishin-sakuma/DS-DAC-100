@@ -72,7 +72,7 @@ MONITOR_ARCHS = -arch arm64 -arch x86_64 -mmacosx-version-min=11.0
 monitor: build/vu-monitor
 	mkdir -p "$(MONITOR)/Contents/MacOS" "$(MONITOR)/Contents/Resources"
 	cp src/Monitor.plist "$(MONITOR)/Contents/Info.plist"
-	cp assets/FrontFace.png assets/SwitchLevers.png assets/MonitorIcon.icns "$(MONITOR)/Contents/Resources/"
+	cp assets/FrontFace.png assets/SwitchLevers.png assets/MonitorIcon.icns assets/MeterSelector.png "$(MONITOR)/Contents/Resources/"
 	cp build/vu-monitor "$(MONITOR)/Contents/MacOS/"
 	codesign --force --sign - "$(MONITOR)"
 	codesign --verify --strict --all-architectures "$(MONITOR)"

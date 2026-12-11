@@ -436,7 +436,90 @@ static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active,BOOL
 }
 @end
 
-static void monitorLevelBar(NSRect rect,NSString *channel,double level) {
+NSString *monitorDisplayModeName(MonitorDisplayMode mode) {
+    switch (mode) {
+        case MonitorDisplayVU: return @"VU";
+        case MonitorDisplayRMS: return @"RMS";
+        case MonitorDisplayR128: return @"EBU R128";
+        case MonitorDisplayPPM: return @"PPM";
+        default: return @"PEAK";
+    }
+}
+
+@interface MeterSelector : NSControl
+@end
+
+@implementation MeterSelector {
+    NSInteger _position;
+}
+- (NSInteger)integerValue { return _position; }
+- (void)setIntegerValue:(NSInteger)value {
+    _position=MAX(MonitorDisplayVU,MIN(MonitorDisplayPPM,value));
+    self.needsDisplay=YES;
+}
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (void)select:(NSInteger)position {
+    self.integerValue=position;
+    [self sendAction:self.action to:self.target];
+}
+- (void)mouseDown:(NSEvent *)event {
+    [self.window makeFirstResponder:self];
+    NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
+    double x=p.x-NSMidX(self.bounds), y=p.y-40;
+    if (hypot(x,y)<23) { [self select:(_position+1)%5]; return; }
+    double angle=atan2(y,x)*180/M_PI;
+    if (angle>=0 && hypot(x,y)<67) [self select:lround((160-angle)/35)];
+}
+- (void)keyDown:(NSEvent *)event {
+    switch (event.keyCode) {
+        case 123: case 125: [self select:_position-1]; return;
+        case 124: case 126: [self select:_position+1]; return;
+        case 49: [self select:(_position+1)%5]; return;
+        default: [super keyDown:event]; return;
+    }
+}
+- (void)scrollWheel:(NSEvent *)event {
+    if (fabs(event.scrollingDeltaY)>=1) [self select:_position+(event.scrollingDeltaY>0 ? 1 : -1)];
+}
+- (NSString *)accessibilityValueDescription { return monitorDisplayModeName(_position); }
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    const NSPoint center=NSMakePoint(NSMidX(self.bounds),40);
+    NSArray<NSString *> *names=@[@"VU",@"PEAK",@"RMS",@"EBU",@"PPM"];
+    for (NSInteger i=0;i<5;++i) {
+        double angle=(160-i*35)*M_PI/180;
+        NSPoint mark=NSMakePoint(center.x+32*cos(angle),center.y+34*sin(angle));
+        NSPoint label=NSMakePoint(center.x+47*cos(angle),center.y+52*sin(angle));
+        [rgb(i==_position ? 0x403a2c : 0x76746b) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(mark.x-1,mark.y-1,2,2)] fill];
+        text(names[i],NSMakeRect(label.x-22,label.y-5,44,12),i==_position ? 8 : 7,
+             i==_position ? 0x24231d : 0x59564e,YES,NSTextAlignmentCenter);
+    }
+    static NSImage *knob;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        NSURL *url=[NSBundle.mainBundle URLForResource:@"MeterSelector" withExtension:@"png"];
+        if (url) knob=[[NSImage alloc] initWithContentsOfURL:url];
+    });
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *turn=[NSAffineTransform transform];
+    [turn translateXBy:center.x yBy:center.y];
+    [turn rotateByDegrees:70-_position*35];
+    [turn concat];
+    NSRect disk=NSMakeRect(-28,-28,56,56);
+    if (knob) [knob drawInRect:disk];
+    else {
+        [rgb(0x85847b) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:disk] fill];
+        line(NSMakePoint(0,15),NSMakePoint(0,25),0x36332e,2);
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+@end
+
+static void monitorLevelBar(NSRect rect,NSString *channel,double level,MonitorDisplayMode mode) {
     NSBezierPath *well=[NSBezierPath bezierPathWithRoundedRect:rect xRadius:3 yRadius:3];
     [[[NSGradient alloc] initWithStartingColor:rgb(0x1b1d19) endingColor:rgb(0x30332d)]
         drawInBezierPath:well angle:-90];
@@ -445,13 +528,16 @@ static void monitorLevelBar(NSRect rect,NSString *channel,double level) {
     [well stroke];
 
     text(channel,NSMakeRect(NSMinX(rect)+6,NSMinY(rect)+9,11,11),8,0xcbcdc0,YES,NSTextAlignmentCenter);
-    text(@"dBFS",NSMakeRect(NSMinX(rect)+3,NSMinY(rect)+1,17,10),5.5,0xa0a297,YES,NSTextAlignmentCenter);
+    NSString *unit=mode==MonitorDisplayR128 ? @"LUFS" : mode==MonitorDisplayVU ? @"VU" : @"dBFS";
+    text(unit,NSMakeRect(NSMinX(rect)+3,NSMinY(rect)+1,17,10),5.5,0xa0a297,YES,NSTextAlignmentCenter);
+    double minimum=mode==MonitorDisplayVU || mode==MonitorDisplayPPM ? -40 : -60;
+    double maximum=mode==MonitorDisplayVU || mode==MonitorDisplayRMS ? 3 : 0;
     NSRect track=NSMakeRect(NSMinX(rect)+29,NSMinY(rect)+12,NSWidth(rect)-40,7);
     static const unsigned segments=36;
-    double fraction=fmin(1,fmax(0,(level+60)/60));
+    double fraction=fmin(1,fmax(0,(level-minimum)/(maximum-minimum)));
     CGFloat pitch=NSWidth(track)/segments;
     for (unsigned index=0;index<segments;++index) {
-        double threshold=-60+60.0*(index+1)/segments;
+        double threshold=minimum+(maximum-minimum)*(index+1)/segments;
         BOOL lit=(index+1)<=fraction*segments;
         unsigned color=threshold>=-1 ? (lit ? 0xe47654 : 0x4a3028) :
             threshold>=-6 ? (lit ? 0xe5b961 : 0x49402c) : (lit ? 0xa8be80 : 0x363d2e);
@@ -459,11 +545,11 @@ static void monitorLevelBar(NSRect rect,NSString *channel,double level) {
         [rgb(color) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:segment xRadius:.6 yRadius:.6] fill];
     }
-    const int marks[]={-60,-40,-20,-10,-6,0};
+    const int marks[]={ (int)minimum,-30,mode==MonitorDisplayR128 ? -23 : -20,-10,-6,(int)maximum };
     for (unsigned index=0;index<sizeof marks/sizeof *marks;++index) {
         int mark=marks[index];
-        CGFloat x=NSMinX(track)+NSWidth(track)*(mark+60)/60;
-        NSString *label=[NSString stringWithFormat:@"%d",mark];
+        CGFloat x=NSMinX(track)+NSWidth(track)*(mark-minimum)/(maximum-minimum);
+        NSString *label=mark>0 ? [NSString stringWithFormat:@"+%d",mark] : [NSString stringWithFormat:@"%d",mark];
         text(label,NSMakeRect(x-8,NSMinY(rect)+1,16,10),6,0xa0a297,YES,NSTextAlignmentCenter);
     }
 }
@@ -477,6 +563,13 @@ static void monitorLevelBar(NSRect rect,NSString *channel,double level) {
         [self addSubview:resize];
         _leftVU=_rightVU=_leftLevel=_rightLevel=-60;
         _status=@"待機中";
+        _displayMode=MonitorDisplayPeak;
+        _integratedLevel=-100;
+        _meterSelector=[[MeterSelector alloc] initWithFrame:NSMakeRect(760,52,126,114)];
+        _meterSelector.integerValue=_displayMode;
+        _meterSelector.accessibilityLabel=@"下段メーターの方式";
+        _meterSelector.toolTip=@"VU、PEAK、RMS、EBU R128、PPMを切り替える";
+        [self addSubview:_meterSelector];
         _trimKnob=[[VUTrimKnob alloc] initWithFrame:NSMakeRect(665,112,52,52)];
         [self addSubview:_trimKnob];
         _peakMode=[[PanelToggle alloc] initWithFrame:NSMakeRect(635,31,55,63)];
@@ -517,6 +610,11 @@ static void monitorLevelBar(NSRect rect,NSString *channel,double level) {
     frame.origin.x=MIN(NSMaxX(visible)-NSWidth(frame),MAX(NSMinX(visible),NSMinX(frame)));
     frame.origin.y=MIN(NSMaxY(visible)-NSHeight(frame),MAX(NSMinY(visible),NSMinY(frame)));
     [window setFrame:frame display:YES];
+}
+- (void)setDisplayMode:(MonitorDisplayMode)mode {
+    _displayMode=mode;
+    self.meterSelector.integerValue=mode;
+    self.needsDisplay=YES;
 }
 - (NSString *)accessibilityLabel { return @"Audio Meter"; }
 - (NSString *)accessibilityHelp { return self.status; }
@@ -563,9 +661,16 @@ static void monitorLevelBar(NSRect rect,NSString *channel,double level) {
         const CGFloat bezelInsetLeft[]={2.1,1.2}, bezelInsetRight[]={3.1,1.65};
         CGFloat barX=windowX+bezelInsetLeft[c];
         CGFloat barWidth=NSWidth(glass)*1.6-bezelInsetLeft[c]-bezelInsetRight[c];
-        monitorLevelBar(NSMakeRect(barX,21,barWidth,25),c ? @"R" : @"L",c ? self.rightLevel : self.leftLevel);
+        monitorLevelBar(NSMakeRect(barX,21,barWidth,25),self.displayMode==MonitorDisplayR128 ? (c ? @"S" : @"M") : (c ? @"R" : @"L"),
+            c ? self.rightLevel : self.leftLevel,self.displayMode);
     }
     text(@"AUDIO METER",NSMakeRect(624,181,134,20),14,0x383831,YES,NSTextAlignmentCenter);
+    text(@"METER SELECT",NSMakeRect(760,181,126,20),11,0x383831,YES,NSTextAlignmentCenter);
+    NSString *modeLabel=monitorDisplayModeName(self.displayMode);
+    if (self.displayMode==MonitorDisplayR128)
+        modeLabel=self.integratedLevel<=-100 ? @"I  — LUFS" :
+            [NSString stringWithFormat:@"I  %.1f LUFS",self.integratedLevel];
+    text(modeLabel,NSMakeRect(760,36,126,16),9,0x383831,YES,NSTextAlignmentCenter);
     text(@"INPUT TRIM",NSMakeRect(630,164,122,13),8,0x393a33,YES,NSTextAlignmentCenter);
     text([NSString stringWithFormat:@"%+.1f dB",self.trimKnob.decibels],NSMakeRect(630,100,122,14),
          10,0x393a33,YES,NSTextAlignmentCenter);
