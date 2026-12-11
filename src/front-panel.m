@@ -458,10 +458,6 @@ static void monitorLevelBar(NSRect rect,NSString *channel,double level) {
         NSRect segment=NSMakeRect(NSMinX(track)+index*pitch,NSMinY(track),pitch-1.05,NSHeight(track));
         [rgb(color) setFill];
         [[NSBezierPath bezierPathWithRoundedRect:segment xRadius:.6 yRadius:.6] fill];
-        if (lit) {
-            [[rgb(color) colorWithAlphaComponent:.25] setFill];
-            NSRectFill(NSMakeRect(NSMinX(segment),NSMaxY(segment),NSWidth(segment),1));
-        }
     }
     const int marks[]={-60,-40,-20,-10,-6,0};
     for (unsigned index=0;index<sizeof marks/sizeof *marks;++index) {
