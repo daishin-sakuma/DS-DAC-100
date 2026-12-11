@@ -51,24 +51,58 @@ static void surfaceStyle(NSView *view, unsigned fill, CGFloat radius, unsigned o
     view.layer.borderColor = outline ? panelColor(outline).CGColor : NULL;
 }
 
+static NSImage *heroIcon(NSString *name, CGFloat size) {
+    NSURL *url = [NSBundle.mainBundle URLForResource:name withExtension:@"pdf" subdirectory:@"Heroicons"];
+    NSImage *icon = url ? [[NSImage alloc] initWithContentsOfURL:url] : nil;
+    icon.size = NSMakeSize(size, size);
+    icon.template = YES;
+    return icon;
+}
+
 @interface PanelButton : NSButton
 @property NSDictionary *setting;
 @property NSInteger step;
 @property(nonatomic) BOOL selected;
+@property BOOL ghost;
+@property BOOL hovered;
+@property NSTrackingArea *hoverArea;
 @end
 
 @implementation PanelButton
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect shape = NSInsetRect(self.bounds, .5, .5);
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:shape xRadius:5 yRadius:5];
-    unsigned fill = self.selected ? background : (self.highlighted ? border : muted);
-    [panelColor(fill) setFill];
-    [path fill];
+    if (!self.ghost || self.hovered || self.highlighted) {
+        unsigned fill = self.selected ? background : (self.highlighted ? border : muted);
+        [panelColor(fill) setFill];
+        [path fill];
+    }
     if (self.selected) {
         [panelColor(border) setStroke];
         [path stroke];
     }
     [super drawRect:dirtyRect];
+}
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
+    if (!self.ghost) return;
+    self.hoverArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+        owner:self userInfo:nil];
+    [self addTrackingArea:self.hoverArea];
+}
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    self.hovered = YES;
+    self.contentTintColor = panelColor(foreground);
+    self.needsDisplay = YES;
+}
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    self.hovered = NO;
+    self.contentTintColor = panelColor(secondary);
+    self.needsDisplay = YES;
 }
 - (void)setSelected:(BOOL)selected {
     _selected = selected;
@@ -90,6 +124,17 @@ static PanelButton *panelButton(NSString *title, id target, SEL action) {
     button.font = panelFont(12, NSFontWeightMedium);
     button.alignment = NSTextAlignmentCenter;
     [button.heightAnchor constraintEqualToConstant:26].active = YES;
+    return button;
+}
+
+static PanelButton *panelIconButton(NSString *icon, NSString *fallback, id target, SEL action) {
+    NSImage *image = heroIcon(icon, 15);
+    PanelButton *button = panelButton(image ? @"" : fallback, target, action);
+    if (image) {
+        button.image = image;
+        button.imagePosition = NSImageOnly;
+    }
+    button.contentTintColor = panelColor(foreground);
     return button;
 }
 
@@ -397,6 +442,7 @@ static BOOL gainFilter(NSInteger type) {
 @property NSTextField *heading;
 @property NSTextField *summary;
 @property NSButton *applyButton;
+@property NSMenu *presetMenu;
 @property NSArray<NSString *> *groups;
 @property NSMutableArray<NSButton *> *navigation;
 @property NSString *group;
@@ -445,6 +491,11 @@ static BOOL gainFilter(NSInteger type) {
     sidebar.edgeInsets = NSEdgeInsetsMake(16, 14, 16, 14);
     self.search = [[NSSearchField alloc] initWithFrame:NSZeroRect];
     self.search.font = panelFont(13, NSFontWeightMedium);
+    NSSearchFieldCell *searchCell = (NSSearchFieldCell *)self.search.cell;
+    NSImage *searchIcon = heroIcon(@"magnifying-glass", 15);
+    NSImage *clearIcon = heroIcon(@"x-mark", 13);
+    if (searchIcon) searchCell.searchButtonCell.image = searchIcon;
+    if (clearIcon) searchCell.cancelButtonCell.image = clearIcon;
     self.search.placeholderString = @"設定を検索";
     self.search.delegate = self;
     self.search.sendsSearchStringImmediately = YES;
@@ -523,17 +574,18 @@ static BOOL gainFilter(NSInteger type) {
         [footer addArrangedSubview:line];
         [line.widthAnchor constraintEqualToAnchor:self.scroll.widthAnchor].active = YES;
     }
-    NSPopUpButton *presets = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
-    presets.font = panelFont(13, NSFontWeightMedium);
-    [presets addItemWithTitle:@"設定ファイルと復元"];
+    PanelButton *presets = panelButton(@"設定ファイルと復元", self, @selector(openPresetMenu:));
+    presets.image = heroIcon(@"chevron-down", 13);
+    presets.imagePosition = NSImageTrailing;
+    presets.accessibilityLabel = @"設定ファイルと復元";
+    [presets.widthAnchor constraintEqualToConstant:148].active = YES;
+    self.presetMenu = [NSMenu new];
     NSArray *commands = @[@"開く…", @"保存…", @"ドライバから再読み込み", @"初期値に戻す"];
     SEL selectors[] = {@selector(importSettings:), @selector(exportSettings:),
                        @selector(loadDriver:), @selector(reset:)};
     for (NSUInteger i = 0; i < commands.count; ++i) {
-        [presets addItemWithTitle:commands[i]];
-        NSMenuItem *item = presets.lastItem;
+        NSMenuItem *item = [self.presetMenu addItemWithTitle:commands[i] action:selectors[i] keyEquivalent:@""];
         item.target = self;
-        item.action = selectors[i];
     }
     self.applyButton = [NSButton buttonWithTitle:@"次回再生に適用" target:self action:@selector(apply:)];
     self.applyButton.bordered = NO;
@@ -832,8 +884,8 @@ static BOOL gainFilter(NSInteger type) {
             BOOL integer = [item[@"integer"] boolValue];
             double minimum = [item[@"min"] doubleValue], maximum = [item[@"max"] doubleValue];
             if (integer && maximum-minimum <= 32) {
-                PanelButton *minus = panelButton(@"−", self, @selector(stepChanged:));
-                PanelButton *plus = panelButton(@"+", self, @selector(stepChanged:));
+                PanelButton *minus = panelIconButton(@"minus", @"−", self, @selector(stepChanged:));
+                PanelButton *plus = panelIconButton(@"plus", @"+", self, @selector(stepChanged:));
                 for (PanelButton *button in @[minus, plus]) {
                     button.setting = item;
                     [button.widthAnchor constraintEqualToConstant:27].active = YES;
@@ -881,7 +933,9 @@ static BOOL gainFilter(NSInteger type) {
         NSMutableArray<NSView *> *lineViews = [NSMutableArray arrayWithArray:@[title, space]];
         if (input && !fir) [lineViews addObject:input];
         if (editor) {
-            PanelButton *restore = panelButton(@"↺", self, @selector(restoreItem:));
+            PanelButton *restore = panelIconButton(@"arrow-uturn-left", @"↺", self, @selector(restoreItem:));
+            restore.ghost = YES;
+            restore.contentTintColor = panelColor(secondary);
             restore.setting = item;
             NSString *label = [NSString stringWithFormat:@"%@を初期値に戻す", item[@"title"]];
             restore.accessibilityLabel = label;
@@ -934,6 +988,12 @@ static BOOL gainFilter(NSInteger type) {
     [self updateEqualizerGraph];
     [clip scrollToPoint:NSZeroPoint];
     [self.scroll reflectScrolledClipView:clip];
+}
+
+- (void)openPresetMenu:(NSButton *)sender {
+    NSRect bounds = sender.bounds;
+    CGFloat below = sender.isFlipped ? NSMaxY(bounds) + 4 : NSMinY(bounds) - 4;
+    [self.presetMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(bounds), below) inView:sender];
 }
 
 - (void)markEdited:(id)sender {

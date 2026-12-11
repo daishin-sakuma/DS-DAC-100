@@ -100,6 +100,7 @@ driver-panel: build/dsdac-settings
 	cp config/DriverSettings.plist assets/SettingsIcon.icns "$(PANEL)/Contents/Resources/"
 	@rm -rf "$(PANEL)/Contents/Resources/ZenKakuGothicNew"
 	ditto assets/NotoSansJP "$(PANEL)/Contents/Resources/NotoSansJP"
+	ditto assets/Heroicons "$(PANEL)/Contents/Resources/Heroicons"
 	cp build/dsdac-settings "$(PANEL)/Contents/MacOS/"
 	codesign --force --sign - "$(PANEL)"
 	codesign --verify --strict --all-architectures "$(PANEL)"
