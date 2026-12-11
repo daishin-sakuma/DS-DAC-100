@@ -47,4 +47,32 @@ int main(void) {
     assert(loud[0] * 32768 == round(loud[0] * 32768));
     assert(loud[2] == 0 && loud[3] == 0);
     assert(dsp.clips == 0 && fabs(dsp.peak - 0.5) < 1e-9);
+
+    settings = (DriverDSPSettings){.matrix={1,0,0,1},.bits=24,
+        .firCount={0,0,1,1},.fir={[2]={0.25},[3]={0.5}}};
+    float routed[]={0.25f, 0.5f};
+    driverDSPInit(&dsp, settings, 48000);
+    driverDSPRender(&dsp, routed, 1);
+    assert(routed[0]==.375f && routed[1]==.625f);
+
+    settings = (DriverDSPSettings){.matrix={1,0,0,1},.bits=24,
+        .filterType={DSDACFilterPeak},.filterChannel={3},.filterHz={1000},.filterGain={6},.filterQ={1}};
+    driverDSPInit(&dsp, settings, 48000);
+    for (unsigned i=0;i<960;++i) {
+        float input=.2f*sin(2*M_PI*i/48);
+        float stereo[]={input,-input};
+        driverDSPRender(&dsp, stereo, 1);
+        assert(stereo[0]==input && stereo[1]==-input);
+    }
+
+    settings = (DriverDSPSettings){.bypass=1,.truePeak=1};
+    driverDSPInit(&dsp, settings, 48000);
+    for (unsigned i=0;i<256;++i) {
+        float sample=(float)(.9*sin(M_PI*i/2+M_PI/4));
+        float stereo[]={sample,sample};
+        driverDSPRender(&dsp, stereo, 1);
+        assert(stereo[0]==sample && stereo[1]==sample);
+    }
+    assert(dsp.truePeak > dsp.peak + .15);
+
 }

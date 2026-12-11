@@ -21,7 +21,7 @@ done
 for f in usb playback driver-settings; do
     xcrun clang -O2 -fobjc-arc "${arch[@]}" -c "src/$f.m" -o "build/obj/$f.o"
 done
-for f in driver-dsp pcm-dsp; do
+for f in driver-dsp pcm-dsp vu-meter; do
     xcrun clang -O3 "${arch[@]}" -c "src/$f.c" -o "build/obj/$f.o"
 done
 xcrun clang++ -O2 -std=c++17 -fobjc-arc "${arch[@]}" -I"$lib/include" -c src/driver.mm -o build/obj/dac_entry.o

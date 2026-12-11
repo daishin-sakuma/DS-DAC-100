@@ -438,6 +438,34 @@
 	</dict>
 	<dict>
 		<key>group</key>
+		<string>補正FIR</string>
+		<key>key</key>
+		<string>FIRRightToLeft</string>
+		<key>title</key>
+		<string>右入力 → 左出力 FIR係数</string>
+		<key>default</key>
+		<string></string>
+		<key>help</key>
+		<string>右側の信号を畳み込んで左出力へ加算します。周波数依存のクロスフィードや短い位相補正に使えます。空欄は加算なし。各経路は128タップまで。</string>
+		<key>kind</key>
+		<string>fir</string>
+	</dict>
+	<dict>
+		<key>group</key>
+		<string>補正FIR</string>
+		<key>key</key>
+		<string>FIRLeftToRight</string>
+		<key>title</key>
+		<string>左入力 → 右出力 FIR係数</string>
+		<key>default</key>
+		<string></string>
+		<key>help</key>
+		<string>左側の信号を畳み込んで右出力へ加算します。直達成分に足すため、ブーストや加算によるピークに注意してください。空欄は加算なし。各経路は128タップまで。</string>
+		<key>kind</key>
+		<string>fir</string>
+	</dict>
+	<dict>
+		<key>group</key>
 		<string>EQ バンド 1</string>
 		<key>key</key>
 		<string>EQ1Type</string>
@@ -478,18 +506,22 @@
 		<key>default</key>
 		<integer>0</integer>
 		<key>help</key>
-		<string>ヘッドホン全体の傾向を補正するなら左右、左右差を測定した場合は片側を選べます。</string>
+		<string>ヘッドホン全体の傾向を補正するなら左右、左右差を測定した場合は片側を選べます。 Midは左右の和、Sideは左右の差にEQを適用します。Sideの補正はステレオの広がりやモノラルとの互換性に影響します。</string>
 		<key>values</key>
 		<array>
 			<integer>0</integer>
 			<integer>1</integer>
 			<integer>2</integer>
+			<integer>3</integer>
+			<integer>4</integer>
 		</array>
 		<key>labels</key>
 		<array>
 			<string>左右</string>
 			<string>左のみ</string>
 			<string>右のみ</string>
+			<string>Mid</string>
+			<string>Side</string>
 		</array>
 	</dict>
 	<dict>
@@ -588,18 +620,22 @@
 		<key>default</key>
 		<integer>0</integer>
 		<key>help</key>
-		<string>ヘッドホン全体の傾向を補正するなら左右、左右差を測定した場合は片側を選べます。</string>
+		<string>ヘッドホン全体の傾向を補正するなら左右、左右差を測定した場合は片側を選べます。 Midは左右の和、Sideは左右の差にEQを適用します。Sideの補正はステレオの広がりやモノラルとの互換性に影響します。</string>
 		<key>values</key>
 		<array>
 			<integer>0</integer>
 			<integer>1</integer>
 			<integer>2</integer>
+			<integer>3</integer>
+			<integer>4</integer>
 		</array>
 		<key>labels</key>
 		<array>
 			<string>左右</string>
 			<string>左のみ</string>
 			<string>右のみ</string>
+			<string>Mid</string>
+			<string>Side</string>
 		</array>
 	</dict>
 	<dict>
@@ -698,18 +734,22 @@
 		<key>default</key>
 		<integer>0</integer>
 		<key>help</key>
-		<string>ヘッドホン全体の傾向を補正するなら左右、左右差を測定した場合は片側を選べます。</string>
+		<string>ヘッドホン全体の傾向を補正するなら左右、左右差を測定した場合は片側を選べます。 Midは左右の和、Sideは左右の差にEQを適用します。Sideの補正はステレオの広がりやモノラルとの互換性に影響します。</string>
 		<key>values</key>
 		<array>
 			<integer>0</integer>
 			<integer>1</integer>
 			<integer>2</integer>
+			<integer>3</integer>
+			<integer>4</integer>
 		</array>
 		<key>labels</key>
 		<array>
 			<string>左右</string>
 			<string>左のみ</string>
 			<string>右のみ</string>
+			<string>Mid</string>
+			<string>Side</string>
 		</array>
 	</dict>
 	<dict>
@@ -808,18 +848,22 @@
 		<key>default</key>
 		<integer>0</integer>
 		<key>help</key>
-		<string>ヘッドホン全体の傾向を補正するなら左右、左右差を測定した場合は片側を選べます。</string>
+		<string>ヘッドホン全体の傾向を補正するなら左右、左右差を測定した場合は片側を選べます。 Midは左右の和、Sideは左右の差にEQを適用します。Sideの補正はステレオの広がりやモノラルとの互換性に影響します。</string>
 		<key>values</key>
 		<array>
 			<integer>0</integer>
 			<integer>1</integer>
 			<integer>2</integer>
+			<integer>3</integer>
+			<integer>4</integer>
 		</array>
 		<key>labels</key>
 		<array>
 			<string>左右</string>
 			<string>左のみ</string>
 			<string>右のみ</string>
+			<string>Mid</string>
+			<string>Side</string>
 		</array>
 	</dict>
 	<dict>
@@ -918,18 +962,22 @@
 		<key>default</key>
 		<integer>0</integer>
 		<key>help</key>
-		<string>ヘッドホン全体の傾向を補正するなら左右、左右差を測定した場合は片側を選べます。</string>
+		<string>ヘッドホン全体の傾向を補正するなら左右、左右差を測定した場合は片側を選べます。 Midは左右の和、Sideは左右の差にEQを適用します。Sideの補正はステレオの広がりやモノラルとの互換性に影響します。</string>
 		<key>values</key>
 		<array>
 			<integer>0</integer>
 			<integer>1</integer>
 			<integer>2</integer>
+			<integer>3</integer>
+			<integer>4</integer>
 		</array>
 		<key>labels</key>
 		<array>
 			<string>左右</string>
 			<string>左のみ</string>
 			<string>右のみ</string>
+			<string>Mid</string>
+			<string>Side</string>
 		</array>
 	</dict>
 	<dict>
@@ -1402,11 +1450,33 @@
 	</dict>
 	<dict>
 		<key>group</key>
+		<string>測定</string>
+		<key>key</key>
+		<string>MeasureTruePeak</string>
+		<key>title</key>
+		<string>True Peak推定</string>
+		<key>default</key>
+		<integer>0</integer>
+		<key>values</key>
+		<array>
+			<integer>0</integer>
+			<integer>1</integer>
+		</array>
+		<key>labels</key>
+		<array>
+			<string>オフ</string>
+			<string>オン</string>
+		</array>
+		<key>help</key>
+		<string>USB送信前の24ビットPCMからサンプル間ピークを4倍補間で推定し、ストリームの最大値を下部に表示します。リミッターの設定とは独立したデジタル測定です。</string>
+	</dict>
+	<dict>
+		<key>group</key>
 		<string>実機検証・今後の項目</string>
 		<key>title</key>
 		<string>CS4398 Fast／Slow・内蔵ディエンファシス</string>
 		<key>help</key>
-		<string>チップの機能です。USBからこの実機のレジスタへ到達できることと、アナログ応答が変わることを確認するまで編集できません。SRC位相の設定と区別します。</string>
+		<string>チップ資料で機能を確認済みです。本機のUSBコマンドからDACレジスタまでの経路を特定し、同一レベルの試験信号をライン出力から収録して、Fast／Slowの応答差と50/15 µsの減衰を測ります。</string>
 	</dict>
 	<dict>
 		<key>group</key>
@@ -1414,7 +1484,7 @@
 		<key>title</key>
 		<string>内蔵減衰・ソフトランプ・無音検出・左右ルーティング</string>
 		<key>help</key>
-		<string>DAC内部の候補です。実機のミュート状態とクリックノイズを測定してから公開します。PCMのソフトウェア側には別のゲインと左右ルーティングがあります。</string>
+		<string>本機のDACレジスタ経路を特定した後、ライン出力を収録して段階減衰、遷移、無音検出時間、左右の分離を測ります。</string>
 	</dict>
 	<dict>
 		<key>group</key>
@@ -1422,7 +1492,7 @@
 		<key>title</key>
 		<string>DSD直接経路と内蔵フィルター</string>
 		<key>help</key>
-		<string>ネイティブDSDは既存の専用再生経路です。本機の制御経路と超音波帯域の検証が必要です。</string>
+		<string>専用のDSD USB転送経路があります。チップ内のDirect DSDには別のレジスタ操作と、広帯域ADCでの帯域・レベル測定が必要です。</string>
 	</dict>
 	<dict>
 		<key>group</key>
@@ -1430,7 +1500,7 @@
 		<key>title</key>
 		<string>排他モード連動・アプリごとのDSP・原レート追従</string>
 		<key>help</key>
-		<string>システムミックスを受け取るHALからはアプリごとの原レートを復元できません。ホストとの連携や個別の再生経路が必要です。</string>
+		<string>このHALが受け取るのはシステムミックス後のPCMです。アプリ別のDSPと原レート追従は、音源レートを取得できるホスト連携や、個別の音声を取得する別経路を作り、異なる2アプリで同時再生して検証します。</string>
 	</dict>
 	<dict>
 		<key>group</key>
@@ -1438,7 +1508,7 @@
 		<key>title</key>
 		<string>高度な畳み込み・M/S処理</string>
 		<key>help</key>
-		<string>短い左右独立FIRとミックス行列を利用できます。長いIR、遅延補正を伴う4経路畳み込み、M/S別のフィルターは別途実装・実時間負荷の検証が必要です。</string>
+		<string>4経路の短いFIRと、EQのMid／Side別処理を利用できます。長いIRと自動遅延補正の実装には、分割畳み込みの負荷とループバックでの遅延測定が必要です。</string>
 	</dict>
 	<dict>
 		<key>group</key>
@@ -1446,7 +1516,7 @@
 		<key>title</key>
 		<string>無音維持・転送の自動調整・欠落補間・A/V実測</string>
 		<key>help</key>
-		<string>開始待ち、予約量、再接続を設定できます。停止後の維持、実測遅延に基づくHAL報告、欠落補間、自動チューニングは追加試験が必要です。</string>
+		<string>停止後の維持、動的な予約量、欠落補間は未実装です。負荷・抜き差し・スリープを含む試験とアナログ録音で安全性を確認します。A/V遅延の実測には画面とライン出力を共通の時間軸で捕捉する機材が必要です。</string>
 	</dict>
 	<dict>
 		<key>group</key>
@@ -1454,7 +1524,7 @@
 		<key>title</key>
 		<string>高精度な測定とA/B試聴</string>
 		<key>help</key>
-		<string>本パネルは音を出しません。現状は送信前ピーク、クリップ候補、無音補完などを表示できます。アナログ測定とTrue Peak保証、同音量での自動A/Bは未実装です。</string>
+		<string>送信前PCMのサンプル間ピークを推定できます。アナログ測定はADCが必要です。同音量の自動A/Bには、同じ音声を同じ位置から両設定に通す比較経路が必要です。</string>
 	</dict>
 </array>
 </plist>

@@ -1,5 +1,6 @@
 #include "driver-dsp.h"
 #include <math.h>
+#include <complex.h>
 #include <string.h>
 
 static double gain(double db) { return pow(10,db/20); }
@@ -46,13 +47,35 @@ static void addFilter(DriverDSP *d,unsigned type,unsigned channel,double hz,doub
         d->filters[d->filterCount++]=driverEQFilter(type,channel,hz,db,q,d->rate);
 }
 
-double driverEQMagnitudeDB(DriverBiquad filter,double hz,double rate) {
+static double complex filterResponse(DriverBiquad filter,double hz,double rate) {
     double angle=2*M_PI*hz/rate;
-    double real=cos(angle), imag=-sin(angle);
-    double doubleReal=cos(2*angle), doubleImag=-sin(2*angle);
-    double numerator=hypot(filter.b0+filter.b1*real+filter.b2*doubleReal,filter.b1*imag+filter.b2*doubleImag);
-    double denominator=hypot(1+filter.a1*real+filter.a2*doubleReal,filter.a1*imag+filter.a2*doubleImag);
-    return 20*log10(fmax(numerator/denominator,1e-12));
+    double complex z=cos(angle)-I*sin(angle), zz=z*z;
+    return (filter.b0+filter.b1*z+filter.b2*zz)/(1+filter.a1*z+filter.a2*zz);
+}
+
+static double magnitudeDB(double complex value) { return 20*log10(fmax(cabs(value),1e-12)); }
+
+double driverEQMagnitudeDB(DriverBiquad filter,double hz,double rate) {
+    return magnitudeDB(filterResponse(filter,hz,rate));
+}
+
+void driverEQResponse(const DriverBiquad *filters,unsigned count,double hz,double rate,double result[2]) {
+    double complex ll=1,lr=0,rl=0,rr=1;
+    for (unsigned i=0;i<count;++i) {
+        DriverBiquad filter=filters[i];
+        double complex h=filterResponse(filter,hz,rate);
+        if (filter.channel>=3) {
+            double complex a=(h+1)*.5, b=(h-1)*(filter.channel==3 ? .5 : -.5);
+            double complex l=ll,r=lr;
+            ll=a*l+b*rl; lr=a*r+b*rr;
+            rl=b*l+a*rl; rr=b*r+a*rr;
+        } else {
+            if (filter.channel!=2) {ll*=h; lr*=h;}
+            if (filter.channel!=1) {rl*=h; rr*=h;}
+        }
+    }
+    result[0]=magnitudeDB(ll);
+    result[1]=magnitudeDB(rr);
 }
 
 void driverDSPInit(DriverDSP *d,DriverDSPSettings p,unsigned rate) {
@@ -71,6 +94,7 @@ void driverDSPInit(DriverDSP *d,DriverDSPSettings p,unsigned rate) {
     d->delays[1]=(unsigned)fmin(DSDACDelayCapacity-1,round(rate*p.rightDelayMs/1000));
     d->scale=p.bits==16 ? 32768 : 8388608;
     d->rng=0xe275a31d;
+    if (p.truePeak) d->peakCalibration=vuCalibration(rate);
     if (p.dcHz) addFilter(d,DSDACFilterHighPass,0,p.dcHz,0,.707);
     if (p.deemphasis) {
         // Bilinear transform of (1+s*15 us)/(1+s*50 us).
@@ -85,6 +109,13 @@ static double randomUnit(DriverDSP *d) {
     d->rng^=d->rng<<13; d->rng^=d->rng>>17; d->rng^=d->rng<<5;
     return (d->rng>>8)/16777216.0;
 }
+static double filterSample(DriverBiquad *f,unsigned c,double x) {
+    double y=f->b0*x+f->z1[c];
+    f->z1[c]=f->b1*x-f->a1*y+f->z2[c];
+    f->z2[c]=f->b2*x-f->a2*y;
+    return y;
+}
+
 void driverDSPRender(DriverDSP *d,float *samples,unsigned frames) {
     DriverDSPSettings *p=&d->settings;
     for (unsigned i=0;i<frames;++i) {
@@ -98,23 +129,29 @@ void driverDSPRender(DriverDSP *d,float *samples,unsigned frames) {
             if (p->mono) x[0]=x[1]=(x[0]+x[1])*.5;
             for (unsigned j=0;j<d->filterCount;++j) {
                 DriverBiquad *f=&d->filters[j];
-                for (unsigned c=0;c<2;++c) {
-                    if (f->channel && f->channel!=c+1) continue;
-                    double y=f->b0*x[c]+f->z1[c];
-                    f->z1[c]=f->b1*x[c]-f->a1*y+f->z2[c];
-                    f->z2[c]=f->b2*x[c]-f->a2*y;
-                    x[c]=y;
+                if (f->channel>=3) {
+                    double mid=(x[0]+x[1])*.5, side=(x[0]-x[1])*.5;
+                    if (f->channel==3) mid=filterSample(f,0,mid);
+                    else side=filterSample(f,0,side);
+                    x[0]=mid+side;
+                    x[1]=mid-side;
+                } else {
+                    for (unsigned c=0;c<2;++c)
+                        if (!f->channel || f->channel==c+1) x[c]=filterSample(f,c,x[c]);
                 }
             }
             for (unsigned c=0;c<2;++c) d->crossfeedState[c]+=d->crossfeedAlpha*(x[c]-d->crossfeedState[c]);
+            double routed[2];
             for (unsigned c=0;c<2;++c) {
-                double y=(x[c]*(1-p->crossfeed)+p->crossfeed*d->crossfeedState[1-c])*d->channelGain[c];
-                if (p->firCount[c]) {
-                    d->firHistory[c][d->firCursor]=y;
-                    y=0;
-                    for (unsigned t=0;t<p->firCount[c];++t)
-                        y+=p->fir[c][t]*d->firHistory[c][(d->firCursor+DSDACFIRCapacity-t)%DSDACFIRCapacity];
-                }
+                routed[c]=(x[c]*(1-p->crossfeed)+p->crossfeed*d->crossfeedState[1-c])*d->channelGain[c];
+                d->firHistory[c][d->firCursor]=routed[c];
+            }
+            for (unsigned c=0;c<2;++c) {
+                double y=p->firCount[c] ? 0 : routed[c];
+                for (unsigned t=0;t<p->firCount[c];++t)
+                    y+=p->fir[c][t]*d->firHistory[c][(d->firCursor+DSDACFIRCapacity-t)%DSDACFIRCapacity];
+                for (unsigned t=0;t<p->firCount[c+2];++t)
+                    y+=p->fir[c+2][t]*d->firHistory[1-c][(d->firCursor+DSDACFIRCapacity-t)%DSDACFIRCapacity];
                 if (d->delays[c]) {
                     d->delay[c][d->cursor]=(float)y;
                     y=d->delay[c][(d->cursor+DSDACDelayCapacity-d->delays[c])%DSDACDelayCapacity];
@@ -134,19 +171,26 @@ void driverDSPRender(DriverDSP *d,float *samples,unsigned frames) {
             d->peak=fmax(d->peak,fabs(x[c]));
             if (x[c]>=1 || x[c]<-1) ++d->clips;
             if (!p->bypass && (p->quantization || p->bits==16)) {
-                if (p->silence && x[c]==0) { d->shape[c]=0; samples[2*i+c]=0; continue; }
-                double y=x[c]*d->scale;
-                if (p->quantization>=2) {
-                    double a=randomUnit(d),b=randomUnit(d);
-                    y+=a-b;
+                if (p->silence && x[c]==0) d->shape[c]=0;
+                else {
+                    double y=x[c]*d->scale;
+                    if (p->quantization>=2) {
+                        double a=randomUnit(d),b=randomUnit(d);
+                        y+=a-b;
+                    }
+                    if (p->quantization==3) y+=.72*d->shape[c];
+                    double rounded=p->quantization ? nearbyint(y) : trunc(y);
+                    double limited=fmax(-d->scale,fmin(d->scale-1,rounded));
+                    d->shape[c]=limited==rounded ? y-rounded : 0;
+                    x[c]=limited/d->scale;
                 }
-                if (p->quantization==3) y+=.72*d->shape[c];
-                double rounded=p->quantization ? nearbyint(y) : trunc(y);
-                double limited=fmax(-d->scale,fmin(d->scale-1,rounded));
-                d->shape[c]=limited==rounded ? y-rounded : 0;
-                x[c]=limited/d->scale;
             }
             samples[2*i+c]=(float)x[c];
+            if (p->truePeak) {
+                float packed=fminf(8388607.0f,fmaxf(-8388608.0f,samples[2*i+c]*8388608.0f));
+                double observed=reconstructedPeak(&d->peakHistory[c],&d->peakCalibration,truncf(packed)/8388608.0);
+                d->truePeak=fmax(d->truePeak,observed);
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include "vu-meter.h"
 
 enum { DSDACFilterCount=5, DSDACDelayCapacity=4096, DSDACFIRCapacity=128 };
 enum { DSDACFilterNone, DSDACFilterPeak, DSDACFilterLowShelf, DSDACFilterHighShelf,
@@ -13,9 +14,9 @@ typedef struct {
     double deemphasis,dcHz,limiterDB;
     unsigned filterType[DSDACFilterCount],filterChannel[DSDACFilterCount];
     double filterHz[DSDACFilterCount],filterGain[DSDACFilterCount],filterQ[DSDACFilterCount];
-    unsigned quantization,bits,firCount[2];
-    double fir[2][DSDACFIRCapacity];
-    int bypass,limiter,silence,swap,mono,invertLeft,invertRight;
+    unsigned quantization,bits,firCount[4];
+    double fir[4][DSDACFIRCapacity];
+    int bypass,limiter,silence,swap,mono,invertLeft,invertRight,truePeak;
 } DriverDSPSettings;
 
 typedef struct {
@@ -34,13 +35,16 @@ typedef struct {
     unsigned delays[2],cursor,filterCount,firCursor;
     uint32_t rng;
     uint64_t clips;
-    double peak;
+    double peak,truePeak;
+    VUCalibration peakCalibration;
+    PCMReconstruction peakHistory[2];
 } DriverDSP;
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 DriverBiquad driverEQFilter(unsigned type,unsigned channel,double hz,double db,double q,double rate);
+void driverEQResponse(const DriverBiquad *filters,unsigned count,double hz,double rate,double result[2]);
 double driverEQMagnitudeDB(DriverBiquad filter,double hz,double rate);
 void driverDSPInit(DriverDSP *dsp,DriverDSPSettings settings,unsigned rate);
 void driverDSPRender(DriverDSP *dsp,float *stereo,unsigned frames);

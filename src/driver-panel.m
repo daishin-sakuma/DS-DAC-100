@@ -504,11 +504,9 @@ static BOOL gainFilter(NSInteger type) {
     for (unsigned channel = 1; channel <= (split ? 2U : 1U); ++channel) {
         NSBezierPath *response = [NSBezierPath bezierPath];
         for (int i = 0; i <= 480; ++i) {
-            double hz = 20*pow(fmin(40000, self.rate/2)/20, i/480.0), db = 0;
-            for (unsigned f = 0; f < DSDACFilterCount; ++f)
-                if (!filters[f].channel || filters[f].channel == channel)
-                    db += driverEQMagnitudeDB(filters[f], hz, self.rate);
-            NSPoint point = NSMakePoint([self xAt:hz], [self yAt:db]);
+            double hz = 20*pow(fmin(40000, self.rate/2)/20, i/480.0), db[2];
+            driverEQResponse(filters, DSDACFilterCount, hz, self.rate, db);
+            NSPoint point = NSMakePoint([self xAt:hz], [self yAt:db[channel-1]]);
             if (i) [response lineToPoint:point]; else [response moveToPoint:point];
         }
         [panelColor(channel == 1 ? 0x7dd3fc : 0xfbbf83) setStroke];
@@ -907,7 +905,7 @@ static BOOL gainFilter(NSInteger type) {
     [self.rows addArrangedSubview:graph];
     [graph.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-36].active = YES;
     [graph.heightAnchor constraintEqualToConstant:184].active = YES;
-    NSTextField *hint = textLabel(@"青：左／共通   橙：右   破線：選択バンド単体", 11, NSFontWeightMedium);
+    NSTextField *hint = textLabel(@"青：L→L   橙：R→R   破線：バンド単体", 11, NSFontWeightMedium);
     hint.textColor = panelColor(secondary);
     self.equalizerReadout = textLabel(@"", 11, NSFontWeightMedium);
     self.equalizerReadout.textColor = panelColor(foreground);
@@ -1315,6 +1313,11 @@ static BOOL gainFilter(NSInteger type) {
         [stats[@"Running"] boolValue] ? @"再生中" : @"待機",
         stats[@"InputRate"], stats[@"OutputRate"], peak > 0 ? [NSString stringWithFormat:@"%.1f", 20*log10(peak)] : @"−∞",
         stats[@"ClipCandidates"], stats[@"SilenceFrames"], stats[@"DiscardedFrames"]];
+    if ([stats[@"TruePeakEnabled"] boolValue]) {
+        double truePeak = [stats[@"TruePeak"] doubleValue];
+        NSString *level = truePeak > 0 ? [NSString stringWithFormat:@"%.1f",20*log10(truePeak)] : @"−∞";
+        self.diagnostics.stringValue = [self.diagnostics.stringValue stringByAppendingFormat:@"  ·  %@ dBTP（推定）",level];
+    }
 }
 
 - (void)importSettings:(id)sender {

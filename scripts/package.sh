@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/root" dist
 ditto build/DSDAC.driver "$work/root/DSDAC.driver"
 pkgbuild --root "$work/root" --component-plist /dev/stdin --identifier local.dsdac100.driver.pkg \
-    --version 0.3.0 --ownership recommended --install-location /Library/Audio/Plug-Ins/HAL \
+    --version 0.3.1 --ownership recommended --install-location /Library/Audio/Plug-Ins/HAL \
     "$work/driver.pkg" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><array><dict>

@@ -40,6 +40,7 @@ static DriverDSPSettings signalSettings(NSDictionary *settings) {
     p.limiter=number(settings,@"Limiter")!=0;
     p.bits=(unsigned)number(settings,@"Bits");
     p.quantization=(unsigned)number(settings,@"Quantization");
+    p.truePeak=number(settings,@"MeasureTruePeak")!=0;
     p.silence=number(settings,@"Silence")!=0;
     p.swap=number(settings,@"Swap")!=0;
     p.mono=number(settings,@"Mono")!=0;
@@ -52,8 +53,9 @@ static DriverDSPSettings signalSettings(NSDictionary *settings) {
         p.filterGain[i]=number(settings,[NSString stringWithFormat:@"EQ%uGain",i+1]);
         p.filterQ[i]=number(settings,[NSString stringWithFormat:@"EQ%uQ",i+1]);
     }
-    if (settings) for (unsigned c=0;c<2;++c) {
-        NSScanner *scanner=[NSScanner scannerWithString:settings[c ? @"FIRRight" : @"FIRLeft"] ?: @""];
+    NSArray *firKeys=@[@"FIRLeft",@"FIRRight",@"FIRRightToLeft",@"FIRLeftToRight"];
+    for (unsigned c=0;settings && c<firKeys.count;++c) {
+        NSScanner *scanner=[NSScanner scannerWithString:settings[firKeys[c]] ?: @""];
         scanner.charactersToBeSkipped=[NSCharacterSet characterSetWithCharactersInString:@" ,;\n\r\t"];
         double value;
         while (p.firCount[c]<DSDACFIRCapacity && [scanner scanDouble:&value])
@@ -91,7 +93,7 @@ public:
     CFPropertyListRef copyDiagnostics() const {
         return CFBridgingRetain(@{@"Running":@(active_.load()),@"InputRate":@(inputRate_.load()),
           @"OutputRate":@(outputRate_.load()),@"DiscardedFrames":@(overrunFrames_.load()),
-          @"SilenceFrames":@(underrunFrames_.load()),@"ClipCandidates":@(clips_.load()),@"Peak":@(peak_.load())});
+          @"SilenceFrames":@(underrunFrames_.load()),@"ClipCandidates":@(clips_.load()),@"Peak":@(peak_.load()),@"TruePeakEnabled":@(truePeakEnabled_.load()),@"TruePeak":@(truePeak_.load())});
     }
     OSStatus OnStartIO() override {
         OnStopIO();
@@ -130,6 +132,8 @@ public:
         driverDSPInit(&dsp_,signalSettings(settings),rate);
         clips_=0;
         peak_=0;
+        truePeak_=0;
+        truePeakEnabled_=dsp_.settings.truePeak;
         head_=tail_=0;
         ready_=0;
         overrunFrames_=underrunFrames_=0;
@@ -205,6 +209,7 @@ private:
         self->read(samples,frames);
         driverDSPRender(&self->dsp_,samples,frames);
         self->clips_.store(self->dsp_.clips,std::memory_order_relaxed);
+        self->truePeak_.store(self->dsp_.truePeak,std::memory_order_relaxed);
         self->peak_.store(self->dsp_.peak,std::memory_order_relaxed);
     }
     void read(float *samples,unsigned frames) {
@@ -256,7 +261,8 @@ private:
     bool reconnect_=true,prefilling_=false;
     std::atomic<unsigned> inputRate_{0},outputRate_{0};
     std::atomic<uint64_t> clips_{0};
-    std::atomic<double> peak_{0};
+    std::atomic<double> peak_{0}, truePeak_{0};
+    std::atomic<bool> truePeakEnabled_{false};
     std::weak_ptr<aspl::Device> device_;
     std::string firmware_;
     bool (*isPresent_)();

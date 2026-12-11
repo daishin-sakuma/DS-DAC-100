@@ -42,7 +42,7 @@ check: package
 	xcrun clang++ -std=c++17 -fobjc-arc $(ARCHS) -Ibuild/libASPL/include tests/reconnect.mm $(filter-out build/obj/dac_entry.o build/obj/playback.o build/obj/usb.o,$(wildcard build/obj/*.o)) $(USB) -framework CoreAudio -framework Accelerate -o build/test-reconnect
 	build/test-playback
 	build/test-reconnect
-	xcrun clang $(ARCHS) -O3 -Wall -Wextra -Werror tests/driver-dsp.c src/driver-dsp.c -o build/test-driver-dsp
+	xcrun clang $(ARCHS) -O3 -Wall -Wextra -Werror tests/driver-dsp.c src/driver-dsp.c src/vu-meter.c -o build/test-driver-dsp
 	build/test-driver-dsp
 
 STUDIO = dist/DSDAC Studio.app
@@ -106,6 +106,6 @@ driver-panel: build/dsdac-settings
 	codesign --verify --strict --all-architectures "$(PANEL)"
 	ditto -c -k --sequesterRsrc --keepParent "$(PANEL)" dist/DS-DAC-100-Settings.zip
 
-build/dsdac-settings: src/driver-panel.m src/driver-settings.m src/driver-settings.h src/driver-dsp.c src/driver-dsp.h
+build/dsdac-settings: src/driver-panel.m src/driver-settings.m src/driver-settings.h src/driver-dsp.c src/driver-dsp.h src/vu-meter.c src/vu-meter.h
 	@mkdir -p build
 	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio -framework CoreText $(filter %.m %.c,$^) -o $@
