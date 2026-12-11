@@ -283,6 +283,24 @@ static NSString *bandKey(NSInteger band, NSString *parameter) {
     return [NSString stringWithFormat:@"EQ%ld%@", (long)band + 1, parameter];
 }
 
+static NSDictionary *settingsWithUpdatedEQDefaults(NSDictionary *settings, NSArray<NSDictionary *> *schema) {
+    // Move the previous factory layout only if all 25 EQ settings still match it.
+    for (NSInteger band = 0; band < DSDACFilterCount; ++band) {
+        if (![settings[bandKey(band, @"Type")] isEqual:@0] ||
+            ![settings[bandKey(band, @"Channel")] isEqual:@0] ||
+            ![settings[bandKey(band, @"Hz")] isEqual:@1000] ||
+            ![settings[bandKey(band, @"Gain")] isEqual:@0] ||
+            ![settings[bandKey(band, @"Q")] isEqual:@0.707]) return settings;
+    }
+    NSDictionary *defaults = DSDACSanitizeSettings(nil, schema);
+    NSMutableDictionary *updated = [settings mutableCopy];
+    for (NSInteger band = 0; band < DSDACFilterCount; ++band) {
+        NSString *key = bandKey(band, @"Hz");
+        updated[key] = defaults[key];
+    }
+    return updated;
+}
+
 static BOOL gainFilter(NSInteger type) {
     return type >= DSDACFilterPeak && type <= DSDACFilterHighShelf;
 }
@@ -313,8 +331,6 @@ static BOOL gainFilter(NSInteger type) {
     double frequency = [self.settings[bandKey(band, @"Hz")] doubleValue];
     NSInteger type = [self.settings[bandKey(band, @"Type")] integerValue];
     double gain = gainFilter(type) ? [self.settings[bandKey(band, @"Gain")] doubleValue] : 0;
-    // Stagger inactive handles when their factory frequencies coincide.
-    if (!type) gain = -5 - 5*band;
     return NSMakePoint([self xAt:MAX(20, frequency)], [self yAt:gain]);
 }
 - (void)drawRect:(NSRect)dirtyRect {
@@ -1133,7 +1149,7 @@ static BOOL gainFilter(NSInteger type) {
 - (void)loadDriver:(id)sender {
     (void)sender;
     NSDictionary *settings = readProperty(driverObject(), DSDACSettingsProperty);
-    if (settings) self.draft = [DSDACSanitizeSettings(settings, self.schema) mutableCopy];
+    if (settings) self.draft = [settingsWithUpdatedEQDefaults(DSDACSanitizeSettings(settings, self.schema), self.schema) mutableCopy];
     self.status.textColor = panelColor(secondary);
     self.status.stringValue = settings ? @"ドライバに保存された設定を読み込みました。" :
         @"設定対応ドライバと通信できません。オフラインで編集や保存ができます。";
@@ -1203,7 +1219,7 @@ static BOOL gainFilter(NSInteger type) {
         self.status.stringValue = @"設定ファイルを読み込めませんでした。";
         return;
     }
-    self.draft = [validated mutableCopy];
+    self.draft = [settingsWithUpdatedEQDefaults(validated, self.schema) mutableCopy];
     [self render];
     self.status.stringValue = @"設定ファイルを読み込みました。反映するには適用してください。";
 }

@@ -500,7 +500,7 @@
 		<key>title</key>
 		<string>中心／カットオフ (Hz)</string>
 		<key>default</key>
-		<integer>1000</integer>
+		<integer>80</integer>
 		<key>help</key>
 		<string>ピーク／ノッチの中心、または棚・帯域制限の遷移点。出力ナイキスト周波数に近すぎる値は出力レートの47.5%に制限します。</string>
 		<key>min</key>
@@ -610,7 +610,7 @@
 		<key>title</key>
 		<string>中心／カットオフ (Hz)</string>
 		<key>default</key>
-		<integer>1000</integer>
+		<integer>250</integer>
 		<key>help</key>
 		<string>ピーク／ノッチの中心、または棚・帯域制限の遷移点。出力ナイキスト周波数に近すぎる値は出力レートの47.5%に制限します。</string>
 		<key>min</key>
@@ -830,7 +830,7 @@
 		<key>title</key>
 		<string>中心／カットオフ (Hz)</string>
 		<key>default</key>
-		<integer>1000</integer>
+		<integer>4000</integer>
 		<key>help</key>
 		<string>ピーク／ノッチの中心、または棚・帯域制限の遷移点。出力ナイキスト周波数に近すぎる値は出力レートの47.5%に制限します。</string>
 		<key>min</key>
@@ -940,7 +940,7 @@
 		<key>title</key>
 		<string>中心／カットオフ (Hz)</string>
 		<key>default</key>
-		<integer>1000</integer>
+		<integer>12000</integer>
 		<key>help</key>
 		<string>ピーク／ノッチの中心、または棚・帯域制限の遷移点。出力ナイキスト周波数に近すぎる値は出力レートの47.5%に制限します。</string>
 		<key>min</key>
