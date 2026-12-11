@@ -35,11 +35,76 @@ static NSFont *panelFont(CGFloat size, NSFontWeight weight) {
     return [NSFont fontWithName:name size:size] ?: [NSFont systemFontOfSize:size weight:weight];
 }
 
+// Semantic zinc palette shared by the workspace and its controls.
+static NSColor *panelColor(unsigned rgb) {
+    return [NSColor colorWithSRGBRed:((rgb >> 16) & 255)/255.0
+                               green:((rgb >> 8) & 255)/255.0 blue:(rgb & 255)/255.0 alpha:1];
+}
+static const unsigned background = 0x09090b, surface = 0x18181b, muted = 0x27272a,
+    border = 0x3f3f46, foreground = 0xf4f4f5, secondary = 0xa1a1aa, destructive = 0xfca5a5;
+
+static void surfaceStyle(NSView *view, unsigned fill, CGFloat radius, unsigned outline) {
+    view.wantsLayer = YES;
+    view.layer.backgroundColor = panelColor(fill).CGColor;
+    view.layer.cornerRadius = radius;
+    view.layer.borderWidth = outline ? 1 : 0;
+    view.layer.borderColor = outline ? panelColor(outline).CGColor : NULL;
+}
+
+@interface SettingSliderCell : NSSliderCell
+@end
+@implementation SettingSliderCell
+- (void)drawBarInside:(NSRect)rect flipped:(BOOL)flipped {
+    (void)flipped;
+    NSRect track = NSMakeRect(NSMinX(rect), NSMidY(rect)-2, NSWidth(rect), 4);
+    [panelColor(border) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:track xRadius:2 yRadius:2] fill];
+    track.size.width = MAX(0, MIN(NSWidth(rect), NSMidX([self knobRectFlipped:flipped])-NSMinX(rect)));
+    [panelColor(secondary) setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:track xRadius:2 yRadius:2] fill];
+}
+- (void)drawKnob:(NSRect)rect {
+    NSRect thumb = NSMakeRect(NSMidX(rect)-6, NSMidY(rect)-6, 12, 12);
+    [panelColor(foreground) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:thumb] fill];
+}
+@end
+
+@interface SettingSlider : NSSlider
+@property NSTextField *field;
+@property BOOL logarithmic;
+@property double lower;
+@property double upper;
+@property double quantum;
+@end
+@implementation SettingSlider
+- (void)syncFromField {
+    double value = self.field.doubleValue;
+    if (!isfinite(value)) return;
+    value = fmax(self.lower, fmin(value, self.upper));
+    self.doubleValue = self.logarithmic ? log(value/self.lower)/log(self.upper/self.lower) : value;
+}
+- (void)syncToField {
+    double value = self.logarithmic ? self.lower*pow(self.upper/self.lower, self.doubleValue) : self.doubleValue;
+    value = fmax(self.lower, fmin(self.upper, round(value/self.quantum)*self.quantum));
+    int decimals = self.quantum < .1 ? 2 : self.quantum < 1 ? 1 : 0;
+    self.field.stringValue = [NSString stringWithFormat:@"%.*f", decimals, value];
+}
+@end
+
 static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight) {
     NSTextField *label = [NSTextField wrappingLabelWithString:value];
     label.font = panelFont(size, weight);
     return label;
 }
+
+@interface CoefficientEditor : NSTextView
+@end
+
+@implementation CoefficientEditor
+- (void)insertTab:(id)sender { [self.window selectNextKeyView:sender]; }
+- (void)insertBacktab:(id)sender { [self.window selectPreviousKeyView:sender]; }
+@end
 
 @interface SettingsRows : NSStackView
 @end
@@ -48,7 +113,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
 - (BOOL)isFlipped { return YES; }
 @end
 
-@interface Panel : NSObject <NSApplicationDelegate, NSSearchFieldDelegate>
+@interface Panel : NSObject <NSApplicationDelegate, NSSearchFieldDelegate, NSTextFieldDelegate, NSTextViewDelegate>
 @property NSWindow *window;
 @property NSStackView *rows;
 @property NSScrollView *scroll;
@@ -64,7 +129,8 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
 @property NSTextField *diagnostics;
 @property NSArray<NSDictionary *> *schema;
 @property NSMutableDictionary *draft;
-@property NSMutableDictionary<NSString *, NSControl *> *controls;
+@property NSMutableDictionary<NSString *, NSView *> *controls;
+@property NSMapTable<NSTextField *, SettingSlider *> *sliders;
 @end
 
 @implementation Panel
@@ -74,6 +140,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     self.schema = DSDACSettingsSchema(NSBundle.mainBundle);
     self.draft = [DSDACSanitizeSettings(nil, self.schema) mutableCopy];
     self.controls = [NSMutableDictionary dictionary];
+    self.sliders = [NSMapTable strongToStrongObjectsMapTable];
     self.groups = [[NSOrderedSet orderedSetWithArray:[self.schema valueForKey:@"group"]] array];
     self.group = self.groups.firstObject;
     self.query = @"";
@@ -86,8 +153,10 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     self.window.frameAutosaveName = @"DSDACSettingsWorkspace";
     NSView *content = self.window.contentView;
+    surfaceStyle(content, background, 0, 0);
 
     NSStackView *sidebar = [self stackWithSpacing:3];
+    surfaceStyle(sidebar, surface, 0, 0);
     sidebar.edgeInsets = NSEdgeInsetsMake(18, 14, 18, 14);
     self.search = [[NSSearchField alloc] initWithFrame:NSZeroRect];
     self.search.font = panelFont(13, NSFontWeightMedium);
@@ -96,6 +165,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     self.search.sendsSearchStringImmediately = YES;
     self.search.target = self;
     self.search.action = @selector(searchChanged:);
+    if (@available(macOS 11.0, *)) self.search.controlSize = NSControlSizeLarge;
     self.search.toolTip = @"⌘F で検索";
     [sidebar addArrangedSubview:self.search];
     [self.search.widthAnchor constraintEqualToConstant:180].active = YES;
@@ -124,7 +194,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     navigationScroll.documentView = sidebar;
     navigationScroll.hasVerticalScroller = YES;
     navigationScroll.autohidesScrollers = YES;
-    navigationScroll.drawsBackground = NO;
+    navigationScroll.backgroundColor = panelColor(surface);
     navigationScroll.translatesAutoresizingMaskIntoConstraints = NO;
     [sidebar.topAnchor constraintEqualToAnchor:navigationScroll.contentView.topAnchor].active = YES;
     [sidebar.leadingAnchor constraintEqualToAnchor:navigationScroll.contentView.leadingAnchor].active = YES;
@@ -136,14 +206,17 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     NSStackView *footer = [self stackWithSpacing:7];
     self.heading = textLabel(@"", 25, NSFontWeightSemibold);
     self.summary = textLabel(@"", 12, NSFontWeightMedium);
-    self.summary.textColor = NSColor.secondaryLabelColor;
+    self.summary.textColor = panelColor(secondary);
     [header addArrangedSubview:self.heading];
     [header addArrangedSubview:self.summary];
     self.scroll = [NSScrollView new];
     self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
     self.scroll.hasVerticalScroller = YES;
     self.scroll.autohidesScrollers = YES;
-    self.scroll.borderType = NSBezelBorder;
+    self.scroll.borderType = NSNoBorder;
+    self.scroll.backgroundColor = panelColor(surface);
+    surfaceStyle(self.scroll, surface, 8, muted);
+    self.scroll.layer.masksToBounds = YES;
     [layout addSubview:header];
     [layout addSubview:self.scroll];
     [layout addSubview:footer];
@@ -159,7 +232,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         [footer.bottomAnchor constraintEqualToAnchor:layout.bottomAnchor constant:-14]
     ]];
     self.diagnostics = textLabel(@"", 11, NSFontWeightMedium);
-    self.diagnostics.textColor = NSColor.secondaryLabelColor;
+    self.diagnostics.textColor = panelColor(secondary);
     self.status = textLabel(@"", 11, NSFontWeightMedium);
     for (NSTextField *line in @[self.diagnostics, self.status]) {
         [footer addArrangedSubview:line];
@@ -178,7 +251,16 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         item.action = selectors[i];
     }
     self.applyButton = [NSButton buttonWithTitle:@"次回再生に適用" target:self action:@selector(apply:)];
-    self.applyButton.font = panelFont(13, NSFontWeightSemibold);
+    self.applyButton.bordered = NO;
+    surfaceStyle(self.applyButton, foreground, 6, 0);
+    NSMutableParagraphStyle *center = [NSMutableParagraphStyle new];
+    center.alignment = NSTextAlignmentCenter;
+    self.applyButton.attributedTitle = [[NSAttributedString alloc] initWithString:self.applyButton.title
+        attributes:@{NSFontAttributeName:panelFont(13, NSFontWeightSemibold),
+                     NSForegroundColorAttributeName:panelColor(background), NSParagraphStyleAttributeName:center}];
+    [self.applyButton.widthAnchor constraintEqualToConstant:132].active = YES;
+    [self.applyButton.heightAnchor constraintEqualToConstant:32].active = YES;
+    self.applyButton.toolTip = @"⌘Return";
     self.applyButton.keyEquivalent = @"\r";
     self.applyButton.keyEquivalentModifierMask = NSEventModifierFlagCommand;
     NSView *spacer = [NSView new];
@@ -253,10 +335,11 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
 
 - (void)render {
     [self.controls removeAllObjects];
+    [self.sliders removeAllObjects];
     for (NSButton *button in self.navigation) {
         BOOL selected = !self.query.length && [button.title isEqual:self.group];
         button.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
-        button.layer.backgroundColor = selected ? [NSColor colorWithSRGBRed:.16 green:.31 blue:.46 alpha:1].CGColor : nil;
+        button.layer.backgroundColor = selected ? panelColor(border).CGColor : nil;
     }
     self.heading.stringValue = self.query.length ? @"検索結果" : self.group ?: @"設定";
     self.rows = [self stackWithSpacing:1];
@@ -278,50 +361,123 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
             [divider.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-40].active = YES;
         }
         NSString *key = item[@"key"];
-        NSControl *editor = nil;
+        NSView *editor = nil;
+        NSView *input = nil;
         NSArray *labels = item[@"labels"];
+        BOOL fir = [item[@"kind"] isEqual:@"fir"];
         if ([labels isEqual:@[@"オフ", @"オン"]] && [item[@"values"] isEqual:@[@0, @1]]) {
             NSSwitch *toggle = [NSSwitch new];
             toggle.state = [self.draft[key] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
             editor = toggle;
         } else if (labels) {
-            NSPopUpButton *choice = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-            [choice addItemsWithTitles:labels];
             NSUInteger index = [item[@"values"] indexOfObject:self.draft[key]];
-            if (index != NSNotFound) [choice selectItemAtIndex:index];
-            editor = choice;
+            BOOL groupChoice = labels.count <= 3 || [key isEqual:@"Profile"];
+            if (groupChoice) {
+                NSSegmentedControl *choice = [NSSegmentedControl segmentedControlWithLabels:labels
+                    trackingMode:NSSegmentSwitchTrackingSelectOne target:nil action:NULL];
+                choice.segmentStyle = NSSegmentStyleSeparated;
+                choice.font = panelFont(13, NSFontWeightMedium);
+                if (index != NSNotFound) choice.selectedSegment = index;
+                editor = choice;
+            } else {
+                NSPopUpButton *choice = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+                [choice addItemsWithTitles:labels];
+                choice.font = panelFont(13, NSFontWeightMedium);
+                if (index != NSNotFound) [choice selectItemAtIndex:index];
+                editor = choice;
+            }
+        } else if (fir) {
+            NSScrollView *box = [CoefficientEditor scrollableTextView];
+            box.hasVerticalScroller = YES;
+            box.autohidesScrollers = YES;
+            surfaceStyle(box, background, 6, border);
+            box.layer.masksToBounds = YES;
+            NSTextView *text = (NSTextView *)box.documentView;
+            text.string = self.draft[key];
+            text.richText = NO;
+            text.delegate = self;
+            text.automaticQuoteSubstitutionEnabled = NO;
+            text.automaticDashSubstitutionEnabled = NO;
+            text.automaticTextReplacementEnabled = NO;
+            text.continuousSpellCheckingEnabled = NO;
+            text.textContainerInset = NSMakeSize(8, 7);
+            text.font = panelFont(13, NSFontWeightMedium);
+            text.backgroundColor = panelColor(background);
+            text.textColor = panelColor(foreground);
+            [box.heightAnchor constraintEqualToConstant:70].active = YES;
+            editor = text;
+            input = box;
         } else if (key) {
-            NSTextField *field = [NSTextField textFieldWithString:[self.draft[key] description] ?: @""];
-            field.placeholderString = [item[@"kind"] isEqual:@"fir"] ? @"1, 0.02, -0.01" : nil;
-            field.alignment = [item[@"kind"] isEqual:@"fir"] ? NSTextAlignmentLeft : NSTextAlignmentRight;
+            NSTextField *field = [NSTextField textFieldWithString:[self.draft[key] description]];
+            field.alignment = NSTextAlignmentRight;
+            field.font = panelFont(13, NSFontWeightMedium);
+            field.backgroundColor = panelColor(background);
+            field.textColor = panelColor(foreground);
+            field.delegate = self;
+            [field.widthAnchor constraintEqualToConstant:82].active = YES;
             editor = field;
+            BOOL integer = [item[@"integer"] boolValue];
+            double minimum = [item[@"min"] doubleValue], maximum = [item[@"max"] doubleValue];
+            if (integer && maximum-minimum <= 32) {
+                NSStepper *stepper = [NSStepper new];
+                stepper.minValue = minimum;
+                stepper.maxValue = maximum;
+                stepper.increment = 1;
+                stepper.valueWraps = NO;
+                stepper.doubleValue = field.doubleValue;
+                stepper.target = self;
+                stepper.action = @selector(stepChanged:);
+                stepper.accessibilityLabel = item[@"title"];
+                input = [NSStackView stackViewWithViews:@[field, stepper]];
+            } else {
+                SettingSlider *slider = [SettingSlider new];
+                slider.cell = [SettingSliderCell new];
+                slider.field = field;
+                slider.lower = minimum;
+                slider.upper = maximum;
+                slider.logarithmic = minimum > 0 && ([key hasSuffix:@"Hz"] || [key hasSuffix:@"Q"] || [key isEqual:@"RingFrames"]);
+                slider.quantum = integer || [key hasSuffix:@"Hz"] ? 1 : ([key hasPrefix:@"Matrix"] || [key hasSuffix:@"Q"]) ? .01 : .1;
+                slider.minValue = slider.logarithmic ? 0 : minimum;
+                slider.maxValue = slider.logarithmic ? 1 : maximum;
+                slider.continuous = YES;
+                slider.accessibilityLabel = item[@"title"];
+                slider.toolTip = [NSString stringWithFormat:@"%@ 〜 %@%@", item[@"min"], item[@"max"],
+                    slider.logarithmic ? @" · 対数目盛" : @""];
+                [slider syncFromField];
+                slider.target = self;
+                slider.action = @selector(sliderChanged:);
+                [slider.widthAnchor constraintEqualToConstant:120].active = YES;
+                [self.sliders setObject:slider forKey:field];
+                input = [NSStackView stackViewWithViews:@[slider, field]];
+            }
         }
+        if (!input) input = editor;
         NSStackView *card = [self stackWithSpacing:5];
         card.edgeInsets = NSEdgeInsetsMake(10, 0, 10, 0);
         if (self.query.length) {
             NSTextField *category = textLabel(item[@"group"], 11, NSFontWeightMedium);
-            category.textColor = NSColor.secondaryLabelColor;
+            category.textColor = panelColor(secondary);
             [card addArrangedSubview:category];
         }
         NSTextField *title = textLabel(item[@"title"], 15, NSFontWeightSemibold);
         NSView *space = [NSView new];
-        BOOL wide = [item[@"kind"] isEqual:@"fir"];
-        NSStackView *line = [NSStackView stackViewWithViews:editor && !wide ? @[title, space, editor] : @[title]];
+        NSStackView *line = [NSStackView stackViewWithViews:input && !fir ? @[title, space, input] : @[title]];
         line.alignment = NSLayoutAttributeCenterY;
         line.distribution = NSStackViewDistributionFill;
+        [space setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
         [card addArrangedSubview:line];
         [line.widthAnchor constraintEqualToAnchor:card.widthAnchor].active = YES;
         if (editor) {
             self.controls[key] = editor;
+            if (labels) {
+                ((NSControl *)editor).target = self;
+                ((NSControl *)editor).action = @selector(markEdited:);
+            }
             editor.accessibilityLabel = item[@"title"];
             editor.toolTip = item[@"help"];
-            editor.controlSize = NSControlSizeRegular;
-            if (![editor isKindOfClass:NSSwitch.class]) editor.font = panelFont(13, NSFontWeightMedium);
-            if (wide) {
-                [card addArrangedSubview:editor];
-                [editor.widthAnchor constraintEqualToAnchor:card.widthAnchor].active = YES;
-            } else if ([editor isKindOfClass:NSTextField.class]) {
-                [editor.widthAnchor constraintEqualToConstant:90].active = YES;
+            if (fir) {
+                [card addArrangedSubview:input];
+                [input.widthAnchor constraintEqualToAnchor:card.widthAnchor].active = YES;
             }
         }
         NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
@@ -329,7 +485,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         paragraph.lineBreakMode = NSLineBreakByWordWrapping;
         NSTextField *description = textLabel(@"", 13, NSFontWeightRegular);
         description.attributedStringValue = [[NSAttributedString alloc] initWithString:item[@"help"] attributes:@{
-            NSFontAttributeName:description.font, NSForegroundColorAttributeName:NSColor.secondaryLabelColor,
+            NSFontAttributeName:description.font, NSForegroundColorAttributeName:panelColor(secondary),
             NSParagraphStyleAttributeName:paragraph
         }];
         [card addArrangedSubview:description];
@@ -338,7 +494,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
             NSString *range = [NSString stringWithFormat:@"範囲 %@ 〜 %@   ·   初期値 %@",
                                item[@"min"], item[@"max"], item[@"default"]];
             NSTextField *metadata = textLabel(range, 11, NSFontWeightMedium);
-            metadata.textColor = NSColor.secondaryLabelColor;
+            metadata.textColor = panelColor(secondary);
             [card addArrangedSubview:metadata];
         }
         [self.rows addArrangedSubview:card];
@@ -349,23 +505,47 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     [self.scroll reflectScrolledClipView:clip];
 }
 
+- (void)markEdited:(id)sender {
+    (void)sender;
+    self.status.textColor = panelColor(secondary);
+    self.status.stringValue = @"編集済み · 次回再生に適用できます";
+}
+
+- (void)sliderChanged:(SettingSlider *)slider {
+    [slider syncToField];
+    [self markEdited:slider];
+}
+
+- (void)stepChanged:(NSStepper *)stepper {
+    NSStackView *pair = (NSStackView *)stepper.superview;
+    NSTextField *field = (NSTextField *)pair.arrangedSubviews.firstObject;
+    field.integerValue = stepper.integerValue;
+    [self markEdited:stepper];
+}
+
 - (BOOL)collect {
+    self.status.textColor = panelColor(secondary);
     NSMutableDictionary *updated = [self.draft mutableCopy];
     for (NSDictionary *item in self.schema) {
         NSString *key = item[@"key"];
-        NSControl *editor = key ? self.controls[key] : nil;
+        NSView *editor = key ? self.controls[key] : nil;
         if (!editor) continue;
         if ([editor isKindOfClass:NSSwitch.class]) {
             updated[key] = @([(NSSwitch *)editor state] == NSControlStateValueOn ? 1 : 0);
+        } else if ([editor isKindOfClass:NSSegmentedControl.class]) {
+            NSInteger index = [(NSSegmentedControl *)editor selectedSegment];
+            if (index >= 0) updated[key] = item[@"values"][index];
         } else if ([editor isKindOfClass:NSPopUpButton.class]) {
             NSInteger index = [(NSPopUpButton *)editor indexOfSelectedItem];
             if (index >= 0) updated[key] = item[@"values"][index];
         } else if ([item[@"kind"] isEqual:@"fir"]) {
-            updated[key] = editor.currentEditor ? editor.currentEditor.string : editor.stringValue;
+            updated[key] = [(NSTextView *)editor string];
         } else {
-            NSScanner *scanner = [NSScanner scannerWithString:editor.currentEditor ? editor.currentEditor.string : editor.stringValue];
+            NSTextField *field = (NSTextField *)editor;
+            NSScanner *scanner = [NSScanner scannerWithString:field.currentEditor ? field.currentEditor.string : field.stringValue];
             double value;
             if (![scanner scanDouble:&value] || !scanner.isAtEnd || !isfinite(value)) {
+                self.status.textColor = panelColor(destructive);
                 self.status.stringValue = [NSString stringWithFormat:@"「%@」に数値を入力してください。", item[@"title"]];
                 return NO;
             }
@@ -377,6 +557,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
         for (NSDictionary *item in self.schema) {
             NSString *key = item[@"key"];
             if (key && ![validated[key] isEqual:updated[key]]) {
+                self.status.textColor = panelColor(destructive);
                 self.status.stringValue = [NSString stringWithFormat:@"「%@」の設定範囲または入力形式を確認してください。", item[@"title"]];
                 break;
             }
@@ -416,12 +597,28 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
 
 - (void)controlTextDidChange:(NSNotification *)notification {
     if (notification.object == self.search) [self searchChanged:self.search];
+    else [self markEdited:notification.object];
+}
+
+- (void)textDidChange:(NSNotification *)notification {
+    [self markEdited:notification.object];
+}
+
+- (void)controlTextDidEndEditing:(NSNotification *)notification {
+    NSTextField *field = notification.object;
+    if (field == self.search) return;
+    [[self.sliders objectForKey:field] syncFromField];
+    if (![field.superview isKindOfClass:NSStackView.class]) return;
+    for (NSView *view in ((NSStackView *)field.superview).arrangedSubviews) {
+        if ([view isKindOfClass:NSStepper.class]) [(NSStepper *)view setDoubleValue:field.doubleValue];
+    }
 }
 
 - (void)loadDriver:(id)sender {
     (void)sender;
     NSDictionary *settings = readProperty(driverObject(), DSDACSettingsProperty);
     if (settings) self.draft = [DSDACSanitizeSettings(settings, self.schema) mutableCopy];
+    self.status.textColor = panelColor(secondary);
     self.status.stringValue = settings ? @"ドライバに保存された設定を読み込みました。" :
         @"設定対応ドライバと通信できません。オフラインで編集や保存ができます。";
     [self render];
@@ -431,6 +628,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     (void)sender;
     self.draft = [DSDACSanitizeSettings(nil, self.schema) mutableCopy];
     [self render];
+    self.status.textColor = panelColor(secondary);
     self.status.stringValue = @"編集内容を初期値に戻しました。反映するには適用してください。";
 }
 
@@ -442,6 +640,7 @@ static NSTextField *textLabel(NSString *value, CGFloat size, NSFontWeight weight
     CFPropertyListRef value = (__bridge CFPropertyListRef)self.draft;
     OSStatus status = object ? AudioObjectSetPropertyData(object, &address, 0, NULL, sizeof value, &value) : -1;
     NSDictionary *saved = status ? nil : readProperty(object, DSDACSettingsProperty);
+    self.status.textColor = panelColor([saved isEqual:self.draft] ? secondary : destructive);
     self.status.stringValue = [saved isEqual:self.draft] ?
         @"保存しました。反映するには再生アプリが出力ストリームを開き直す必要があります。" :
         [NSString stringWithFormat:@"ドライバへの保存を確認できませんでした（%d）。", (int)status];
