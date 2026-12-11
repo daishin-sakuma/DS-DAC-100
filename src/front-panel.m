@@ -201,40 +201,40 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     BOOL on=self.state==NSControlStateValueOn;
     // The slot, pivot and end cap share the faceplate's straight-on camera axis.
     double x=width/2, pivotY=32;
-    NSRect opening=NSMakeRect(x-4.8,21,9.6,22);
-    NSBezierPath *edge=[NSBezierPath bezierPathWithRoundedRect:opening xRadius:4.8 yRadius:4.8];
+    NSRect opening=NSMakeRect(x-7,20.5,14,23);
+    NSBezierPath *edge=[NSBezierPath bezierPathWithRoundedRect:opening xRadius:6.2 yRadius:6.2];
     [[[NSGradient alloc] initWithStartingColor:rgb(0x817e76) endingColor:rgb(0xc6c2b9)]
          drawInBezierPath:edge angle:-90];
-    NSRect inset=NSInsetRect(opening,.65,.65);
-    NSBezierPath *well=[NSBezierPath bezierPathWithRoundedRect:inset xRadius:4 yRadius:4];
+    NSRect inset=NSInsetRect(opening,.8,.8);
+    NSBezierPath *well=[NSBezierPath bezierPathWithRoundedRect:inset xRadius:5.4 yRadius:5.4];
     [[[NSGradient alloc] initWithStartingColor:rgb(0x252421) endingColor:rgb(0x131311)]
          drawInBezierPath:well angle:0];
-    NSBezierPath *pivot=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-2.7,pivotY-2.7,5.4,5.4)];
+    NSBezierPath *pivot=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-3.6,pivotY-3.15,7.2,6.3)];
     [rgb(0x48453f) setFill]; [pivot fill];
 
     double direction=on ? -1 : 1;
     // One continuous drop: a narrow stem blends into the widest part of the rounded head.
     NSBezierPath *metal=[NSBezierPath bezierPath];
-    [metal moveToPoint:NSMakePoint(x-1.15,pivotY)];
-    [metal curveToPoint:NSMakePoint(x-3.0,pivotY+direction*6.4)
-          controlPoint1:NSMakePoint(x-1.2,pivotY+direction*2.9)
-          controlPoint2:NSMakePoint(x-3.0,pivotY+direction*3.9)];
-    [metal curveToPoint:NSMakePoint(x,pivotY+direction*9.45)
-          controlPoint1:NSMakePoint(x-3.0,pivotY+direction*8.25)
-          controlPoint2:NSMakePoint(x-1.65,pivotY+direction*9.45)];
-    [metal curveToPoint:NSMakePoint(x+3.0,pivotY+direction*6.4)
-          controlPoint1:NSMakePoint(x+1.65,pivotY+direction*9.45)
-          controlPoint2:NSMakePoint(x+3.0,pivotY+direction*8.25)];
-    [metal curveToPoint:NSMakePoint(x+1.15,pivotY)
-          controlPoint1:NSMakePoint(x+3.0,pivotY+direction*3.9)
-          controlPoint2:NSMakePoint(x+1.2,pivotY+direction*2.9)];
+    [metal moveToPoint:NSMakePoint(x-1.85,pivotY)];
+    [metal curveToPoint:NSMakePoint(x-4.55,pivotY+direction*6.4)
+          controlPoint1:NSMakePoint(x-1.95,pivotY+direction*2.9)
+          controlPoint2:NSMakePoint(x-4.55,pivotY+direction*3.9)];
+    [metal curveToPoint:NSMakePoint(x,pivotY+direction*9.8)
+          controlPoint1:NSMakePoint(x-4.55,pivotY+direction*8.25)
+          controlPoint2:NSMakePoint(x-2.55,pivotY+direction*9.8)];
+    [metal curveToPoint:NSMakePoint(x+4.55,pivotY+direction*6.4)
+          controlPoint1:NSMakePoint(x+2.55,pivotY+direction*9.8)
+          controlPoint2:NSMakePoint(x+4.55,pivotY+direction*8.25)];
+    [metal curveToPoint:NSMakePoint(x+1.85,pivotY)
+          controlPoint1:NSMakePoint(x+4.55,pivotY+direction*3.9)
+          controlPoint2:NSMakePoint(x+1.95,pivotY+direction*2.9)];
     [metal closePath];
 
     [NSGraphicsContext saveGraphicsState];
     [well addClip];
     NSBezierPath *occlusion=[metal copy];
     NSAffineTransform *offset=[NSAffineTransform transform];
-    [offset translateXBy:1.05 yBy:1.3];
+    [offset translateXBy:1.25 yBy:1.3];
     [occlusion transformUsingAffineTransform:offset];
     [[NSColor colorWithWhite:0 alpha:.48] setFill]; [occlusion fill];
     [NSGraphicsContext restoreGraphicsState];
@@ -242,7 +242,7 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     [[[NSGradient alloc] initWithColors:@[rgb(0x969285),rgb(self.enabled ? 0xf1ede1 : 0xc6c2b7),
                                           rgb(0xb6b1a5),rgb(0x6b665d)]]
          drawInBezierPath:metal angle:-24];
-    [metal setLineWidth:.23]; [rgb(0x8a8578) setStroke]; [metal stroke];
+    [metal setLineWidth:.3]; [rgb(0x8a8578) setStroke]; [metal stroke];
 
     unsigned ink=self.enabled ? 0x373630 : 0x716e66;
     if (self.window.firstResponder==self && self.window.keyWindow) {
