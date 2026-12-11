@@ -8,6 +8,7 @@
 @interface FrontPanel : NSView
 @property(readonly) VolumeKnob *volume;
 @property(copy) NSString *track;
+@property(copy) NSString *notice;
 @property(copy) NSString *format;
 @property(copy) NSString *transport;
 @property double leftVU,rightVU,progress;

@@ -148,7 +148,7 @@ static void meter(NSRect frame,NSString *channel,double level,BOOL active) {
 @implementation FrontPanel
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self=[super initWithFrame:frame])) {
-        _volume=[[VolumeKnob alloc] initWithFrame:NSMakeRect(536,74,132,164)];
+        _volume=[[VolumeKnob alloc] initWithFrame:NSMakeRect(536,88,132,164)];
         [self addSubview:_volume];
         _track=@"音源が選択されていません";
         _format=@"DS-DAC-100";
@@ -157,9 +157,22 @@ static void meter(NSRect frame,NSString *channel,double level,BOOL active) {
     }
     return self;
 }
+- (BOOL)mouseDownCanMoveWindow { return YES; }
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     NSRect b=self.bounds;
+    for (unsigned i=0;i<2;++i) {
+        CGFloat x=i ? NSWidth(b)-151 : 69;
+        gradient(rounded(NSMakeRect(x,0,82,19),5),0x333943,0x111418);
+    }
+    b.origin.y+=14;
+    b.size.height-=14;
+    [NSGraphicsContext saveGraphicsState];
+    [rounded(b,14) addClip];
+    NSAffineTransform *feetOffset=[NSAffineTransform transform];
+    [feetOffset translateXBy:0 yBy:14];
+    [feetOffset concat];
+    b.origin.y-=14;
     gradient(rounded(b,14),0x535a62,0x15191d);
     gradient(rounded(NSInsetRect(b,2,2),13),0x292f36,0x0c0f13);
     for (NSInteger y=6;y<NSHeight(b)-5;y+=3)
@@ -181,11 +194,14 @@ static void meter(NSRect frame,NSString *channel,double level,BOOL active) {
     [rgb(0x8cdaed) setFill]; NSRectFill(rail);
     meter(NSMakeRect(28,59,232,132),@"LEFT",self.leftVU,!self.nativeDSD);
     meter(NSMakeRect(274,59,232,132),@"RIGHT",self.rightVU,!self.nativeDSD);
-    text(self.nativeDSD ? @"ネイティブ DSD ／ PCMメーターと音量は停止" : @"−18 dBFS（正弦波ピーク） = 0 VU",
+    NSString *caption=self.notice.length ? self.notice :
+        (self.nativeDSD ? @"ネイティブ DSD ／ PCMメーターと音量は停止" : @"−18 dBFS（正弦波ピーク） = 0 VU");
+    text(caption,
          NSMakeRect(28,30,478,17),10,0x7893a3,YES,NSTextAlignmentCenter);
     text(@"DSDAC STUDIO",NSMakeRect(529,251,145,20),13,0xb7c4ce,NO,NSTextAlignmentCenter);
     text(@"PCM LEVEL",NSMakeRect(536,204,132,18),10,0xaab7c1,YES,NSTextAlignmentCenter);
     screw(NSMakePoint(13,295)); screw(NSMakePoint(674,295));
+    [NSGraphicsContext restoreGraphicsState];
     [NSGraphicsContext restoreGraphicsState];
 }
 @end

@@ -298,8 +298,15 @@ static NSButton *button(NSString *title,id target,SEL action) {
 }
 @end
 
+@interface PlayerWindow : NSWindow
+@end
+@implementation PlayerWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+@end
+
 @interface Studio : NSObject <NSApplicationDelegate,NSWindowDelegate>
-@property NSWindow *window;
+@property NSWindow *window,*settingsWindow;
 @property NSButton *openButton,*startButton,*stopButton,*match;
 @property NSTextField *status,*detailStatus;
 @property FrontPanel *panel;
@@ -310,6 +317,7 @@ static NSButton *button(NSString *title,id target,SEL action) {
 @property ResponseView *graph,*frequency;
 @property NSURL *url;
 @property Session *session;
+@property BOOL terminating;
 @end
 
 @implementation Studio
@@ -339,9 +347,7 @@ static NSButton *button(NSString *title,id target,SEL action) {
     NSInteger savedTransfer=[defaults integerForKey:@"TransferIndex"];
     if (savedTransfer>=0 && savedTransfer<self.transfer.numberOfItems) [self.transfer selectItemAtIndex:savedTransfer];
     if ([defaults objectForKey:@"Match"]) self.match.state=[defaults boolForKey:@"Match"];
-    self.panel=[[FrontPanel alloc] initWithFrame:NSMakeRect(0,0,688,351)];
-    [self.panel.widthAnchor constraintEqualToConstant:688].active=YES;
-    [self.panel.heightAnchor constraintEqualToConstant:351].active=YES;
+    self.panel=[[FrontPanel alloc] initWithFrame:NSMakeRect(0,0,688,365)];
     self.panel.volume.target=self;
     self.panel.volume.action=@selector(volumeChanged:);
     if ([defaults objectForKey:@"VolumeDB"]) self.panel.volume.decibels=[defaults doubleForKey:@"VolumeDB"];
@@ -351,7 +357,7 @@ static NSButton *button(NSString *title,id target,SEL action) {
     self.frequency=[ResponseView new];
     NSButton *preview=button(@"応答を表示",self,@selector(preview:));
     NSStackView *controls=stack(@[self.openButton,self.startButton,self.stopButton,label(@"出力"),self.rate,
-        self.selection],NSUserInterfaceLayoutOrientationHorizontal,9);
+        self.selection,button(@"詳細設定…",self,@selector(showSettings:))],NSUserInterfaceLayoutOrientationHorizontal,9);
     NSStackView *forms=stack(@[stack(@[label(@"プロファイル A"),self.settings[0].view],NSUserInterfaceLayoutOrientationVertical,7),
         stack(@[label(@"プロファイル B"),self.settings[1].view],NSUserInterfaceLayoutOrientationVertical,7)],
         NSUserInterfaceLayoutOrientationHorizontal,26);
@@ -364,30 +370,29 @@ static NSButton *button(NSString *title,id target,SEL action) {
     [self.panel addSubview:controls];
     [NSLayoutConstraint activateConstraints:@[
         [controls.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:25],
-        [controls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-22]
+        [controls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-36]
     ]];
-    NSStackView *player=stack(@[self.panel,self.status],NSUserInterfaceLayoutOrientationVertical,12);
-    player.edgeInsets=NSEdgeInsetsMake(14,14,14,14);
-    NSTabView *tabs=[NSTabView new];
-    NSTabViewItem *playerTab=[[NSTabViewItem alloc] initWithIdentifier:@"player"];
-    playerTab.label=@"プレーヤー";
-    playerTab.view=player;
-    [tabs addTabViewItem:playerTab];
-    NSTabViewItem *detailsTab=[[NSTabViewItem alloc] initWithIdentifier:@"details"];
-    detailsTab.label=@"詳細設定";
-    detailsTab.view=details;
-    [tabs addTabViewItem:detailsTab];
-    for (NSView *v in @[self.graph,self.frequency,self.status,self.detailStatus]) {
+    for (NSView *v in @[self.graph,self.frequency,self.detailStatus]) {
         [v.widthAnchor constraintEqualToConstant:660].active=YES;
     }
     [self.graph.heightAnchor constraintEqualToConstant:56].active=YES;
     [self.frequency.heightAnchor constraintEqualToConstant:56].active=YES;
-    self.window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,724,548)
-        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable
-        backing:NSBackingStoreBuffered defer:NO];
-    self.window.title=@"DS-DAC-100 プレーヤー";
-    self.window.contentView=tabs;
-    self.window.delegate=self;
+    self.settingsWindow=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,696,540)
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    self.settingsWindow.title=@"DSDAC Studio — 詳細設定";
+    self.settingsWindow.releasedWhenClosed=NO;
+    self.settingsWindow.contentView=details;
+    [self.settingsWindow setContentSize:details.fittingSize];
+
+    self.window=[[PlayerWindow alloc] initWithContentRect:self.panel.frame
+        styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    self.window.title=@"DSDAC Studio";
+    self.window.opaque=NO;
+    self.window.backgroundColor=NSColor.clearColor;
+    self.window.hasShadow=YES;
+    self.window.movableByWindowBackground=YES;
+    self.window.contentView=self.panel;
+    [self installMenu];
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -396,6 +401,41 @@ static NSButton *button(NSString *title,id target,SEL action) {
         Studio *studio=weakSelf;
         if (studio) [studio refreshPanel]; else [timer invalidate];
     }];
+}
+- (void)installMenu {
+    NSMenu *menu=[NSMenu new];
+    NSMenuItem *root=[NSMenuItem new];
+    [menu addItem:root];
+    NSMenu *appMenu=[[NSMenu alloc] initWithTitle:@"DSDAC Studio"];
+    root.submenu=appMenu;
+    NSArray<NSString *> *labels=@[@"音源を開く…",@"詳細設定…",@"プレーヤーを表示"];
+    SEL actions[]={@selector(open:),@selector(showSettings:),@selector(showPlayer:)};
+    NSArray<NSString *> *keys=@[@"o",@",",@"1"];
+    for (NSUInteger i=0;i<labels.count;++i) {
+        NSMenuItem *item=[appMenu addItemWithTitle:labels[i] action:actions[i] keyEquivalent:keys[i]];
+        item.target=self;
+    }
+    [appMenu addItem:NSMenuItem.separatorItem];
+    [appMenu addItemWithTitle:@"DSDAC Studioを隠す" action:@selector(hide:) keyEquivalent:@"h"];
+    [appMenu addItemWithTitle:@"DSDAC Studioを終了" action:@selector(terminate:) keyEquivalent:@"q"];
+    NSApp.mainMenu=menu;
+}
+- (void)showPlayer:(id)sender {
+    (void)sender;
+    [self.window makeKeyAndOrderFront:nil];
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    (void)app; (void)visible;
+    [self showPlayer:nil];
+    return YES;
+}
+- (void)showSettings:(id)sender {
+    (void)sender;
+    if (!self.settingsWindow.visible) [self.settingsWindow center];
+    [self.settingsWindow makeKeyAndOrderFront:nil];
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    return item.action!=@selector(open:) || self.session==NULL;
 }
 - (void)refreshPanel {
     Session *session=self.session;
@@ -437,18 +477,22 @@ static NSButton *button(NSString *title,id target,SEL action) {
     (void)sender;
     [self saveSettings];
     if (!self.session) return NSTerminateNow;
+    self.terminating=YES;
     atomic_store(&self.session->stop,true);
     [self.window orderOut:nil];
+    [self.settingsWindow orderOut:nil];
     return NSTerminateLater;
 }
 - (void)open:(id)sender {
     (void)sender;
+    if (self.session) return;
     NSOpenPanel *panel=[NSOpenPanel openPanel];
     panel.allowsMultipleSelection=NO;
-    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+    [panel beginWithCompletionHandler:^(NSModalResponse response) {
         if (response!=NSModalResponseOK) return;
         self.url=panel.URL;
         self.panel.track=panel.URL.lastPathComponent;
+        self.panel.notice=nil;
         self.panel.transport=@"待機中";
         self.panel.format=@"DS-DAC-100";
         self.panel.progress=0;
@@ -507,7 +551,8 @@ static NSButton *button(NSString *title,id target,SEL action) {
     if (self.session || !self.url) return;
     [self saveSettings];
     if (![[NSFileManager defaultManager] isReadableFileAtPath:firmware]) {
-        self.status.stringValue=@"DS-DAC-100ドライバを先にインストールしてください。";
+        self.panel.notice=@"DS-DAC-100ドライバを先にインストールしてください。";
+        [self.panel setNeedsDisplay:YES];
         return;
     }
     Session *session=calloc(1,sizeof *session);
@@ -540,14 +585,17 @@ static NSButton *button(NSString *title,id target,SEL action) {
     self.panel.nativeDSD=dsd;
     self.panel.volume.enabled=!dsd;
     self.panel.transport=@"準備中";
+    self.panel.notice=nil;
     self.panel.format=dsd ? @"NATIVE DSD" : @"PCM";
     self.panel.progress=0;
     [self.panel setNeedsDisplay:YES];
     self.status.stringValue=dsd ? @"ネイティブDSDを準備しています…" : @"音源を読み込み、A/BのPCMを処理しています…";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{ @autoreleasepool {
         NSString *message=nil;
+        BOOL completed=NO;
         if (dsd) {
             int result=playDSFFileWhileRunning(firmware.fileSystemRepresentation,url,keepPlaying,started,session);
+            completed=result==0 && !atomic_load(&session->stop);
             message=atomic_load(&session->stop) ? @"停止しました。" :
                 result ? @"DSFを再生できませんでした。ステレオのDSD64/128とUSB接続を確認してください。" :
                 @"ネイティブDSDの再生が完了しました。";
@@ -572,12 +620,14 @@ static NSButton *button(NSString *title,id target,SEL action) {
                     20*log10(session->pcm[1].peak*session->trim[1]),session->pcm[1].clipped];
                 dispatch_async(dispatch_get_main_queue(), ^{
                     self.status.stringValue=metrics;
+                    self.detailStatus.stringValue=metrics;
                     self.panel.format=[NSString stringWithFormat:@"PCM 24 bit    %.1f kHz",rate/1000.0];
                     [self.panel setNeedsDisplay:YES];
                 });
                 int result=playDACWithTransferProfile(firmware.fileSystemRepresentation,rate,render,running,started,session,transfer);
-                message=result && !atomic_load(&session->stop) ?
-                    @"USB再生を完了できませんでした。接続と、ほかのアプリでの再生を確認してください。" : metrics;
+                completed=result==0 && !atomic_load(&session->stop);
+                message=atomic_load(&session->stop) ? @"停止しました。" :
+                    result ? @"USB再生を完了できませんでした。接続と、ほかのアプリでの再生を確認してください。" : metrics;
             } else if (!message) {
                 message=atomic_load(&session->stop) ? @"停止しました。" : @"設定値または変換後の音源サイズを確認してください。";
             }
@@ -586,20 +636,22 @@ static NSButton *button(NSString *title,id target,SEL action) {
         free(session->pcm[1].samples);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.session=NULL;
-            BOOL finished=atomic_load(&session->started)==1 && !atomic_load(&session->stop);
+
             self.panel.progress=atomic_load(&session->positionPermille)/1000.0;
             free(session);
-            self.panel.transport=finished ? @"再生終了" : @"停止";
+            self.panel.transport=completed ? @"再生終了" : @"停止";
+            if (!completed && ![message isEqualToString:@"停止しました。"]) self.panel.notice=message;
             self.panel.leftVU=self.panel.rightVU=-20;
             self.panel.volume.enabled=YES;
             self.panel.nativeDSD=NO;
             self.startButton.title=@"再生";
             [self.panel setNeedsDisplay:YES];
             self.status.stringValue=message;
+            self.detailStatus.stringValue=message;
             self.openButton.enabled=self.startButton.enabled=YES;
             self.stopButton.enabled=NO;
             self.selection.enabled=YES;
-            if (!self.window.visible) [NSApp replyToApplicationShouldTerminate:YES];
+            if (self.terminating) [NSApp replyToApplicationShouldTerminate:YES];
         });
     }});
 }
