@@ -370,9 +370,51 @@ static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active,BOOL
 }
 @end
 
+@interface MonitorResizeHandle : NSView
+@end
+
+@implementation MonitorResizeHandle {
+    NSPoint _dragStart;
+    CGFloat _startingWidth;
+}
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (void)resetCursorRects { [self addCursorRect:self.bounds cursor:NSCursor.resizeLeftRightCursor]; }
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    for (CGFloat length=5;length<=13;length+=4) {
+        NSPoint top=NSMakePoint(NSWidth(self.bounds)-5,5+length);
+        NSPoint bottom=NSMakePoint(NSWidth(self.bounds)-5-length,5);
+        line(NSMakePoint(top.x+1,top.y),NSMakePoint(bottom.x+1,bottom.y),0xd3cfc5,.6);
+        line(top,bottom,0x76736d,.6);
+    }
+}
+- (void)mouseDown:(NSEvent *)event {
+    (void)event;
+    _dragStart=NSEvent.mouseLocation;
+    _startingWidth=NSWidth(self.window.frame);
+}
+- (void)mouseDragged:(NSEvent *)event {
+    (void)event;
+    NSPoint location=NSEvent.mouseLocation;
+    CGFloat dx=location.x-_dragStart.x;
+    CGFloat dy=(_dragStart.y-location.y)*MonitorPanelWidth/MonitorPanelHeight;
+    MonitorPanel *panel=(MonitorPanel *)self.superview;
+    [panel resizeToWidth:_startingWidth+(fabs(dx)>=fabs(dy) ? dx : dy)];
+}
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    [NSUserDefaults.standardUserDefaults setDouble:NSWidth(self.window.frame) forKey:@"MonitorWidth"];
+}
+@end
+
 @implementation MonitorPanel
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self=[super initWithFrame:frame])) {
+        self.autoresizesSubviews=NO;
+        self.bounds=NSMakeRect(0,0,MonitorPanelWidth,MonitorPanelHeight);
+        MonitorResizeHandle *resize=[[MonitorResizeHandle alloc] initWithFrame:NSMakeRect(MonitorPanelWidth-28,0,28,27)];
+        [self addSubview:resize];
         _leftVU=_rightVU=-60;
         _status=@"待機中";
         _trimKnob=[[VUTrimKnob alloc] initWithFrame:NSMakeRect(665,112,52,52)];
@@ -394,6 +436,27 @@ static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active,BOOL
         _referenceMode.accessibilityLabel=@"校正 −18／−20 dBFS";
     }
     return self;
+}
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    [self setBoundsSize:NSMakeSize(MonitorPanelWidth,MonitorPanelHeight)];
+    self.needsDisplay=YES;
+}
+- (void)resizeToWidth:(CGFloat)width {
+    NSWindow *window=self.window;
+    if (!window || !isfinite(width)) return;
+    NSScreen *screen=window.screen ?: NSScreen.mainScreen;
+    NSRect visible=screen.visibleFrame;
+    CGFloat ratio=(CGFloat)MonitorPanelWidth/MonitorPanelHeight;
+    CGFloat maximum=MIN(NSWidth(visible),NSHeight(visible)*ratio);
+    if (maximum<=0) return;
+    width=MIN(maximum,MAX(MonitorPanelWidth*.6,width));
+    NSRect frame=window.frame;
+    frame.origin.y=NSMaxY(frame)-width/ratio;
+    frame.size=NSMakeSize(width,width/ratio);
+    frame.origin.x=MIN(NSMaxX(visible)-NSWidth(frame),MAX(NSMinX(visible),NSMinX(frame)));
+    frame.origin.y=MIN(NSMaxY(visible)-NSHeight(frame),MAX(NSMinY(visible),NSMinY(frame)));
+    [window setFrame:frame display:YES];
 }
 - (NSString *)accessibilityLabel { return @"VU Monitor"; }
 - (NSString *)accessibilityHelp { return self.status; }

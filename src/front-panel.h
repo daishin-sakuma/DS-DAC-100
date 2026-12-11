@@ -29,8 +29,11 @@
 @property unsigned peakMask,clipMask,overMask;
 @end
 
+enum { MonitorPanelWidth=766, MonitorPanelHeight=217 };
+
 // Read-only rack display. The host supplies analysis results, not audio output.
 @interface MonitorPanel : NSView
+- (void)resizeToWidth:(CGFloat)width;
 @property(readonly) VUTrimKnob *trimKnob;
 @property(readonly) PanelToggle *peakMode,*referenceMode;
 @property(copy) NSString *status;

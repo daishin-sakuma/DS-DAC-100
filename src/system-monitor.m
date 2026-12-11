@@ -238,7 +238,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
     self.captureQueue=dispatch_queue_create("local.dsdac100.meter.capture",DISPATCH_QUEUE_SERIAL);
-    self.panel=[[MonitorPanel alloc] initWithFrame:NSMakeRect(0,0,766,217)];
+    self.panel=[[MonitorPanel alloc] initWithFrame:NSMakeRect(0,0,MonitorPanelWidth,MonitorPanelHeight)];
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     self.panel.trimKnob.decibels=[defaults doubleForKey:@"InputTrimDB"];
     self.panel.peakMode.state=[defaults boolForKey:@"TruePeak"] ? NSControlStateValueOn : NSControlStateValueOff;
@@ -260,6 +260,11 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     if (@available(macOS 14.2,*)) self.loopback=[defaults boolForKey:@"UseBlackHole"];
     [self installMenu];
     [self.window center];
+    double width=[defaults doubleForKey:@"MonitorWidth"];
+    if (width>0) {
+        [self.panel resizeToWidth:width];
+        [self.window center];
+    }
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     __weak MonitorApp *weakSelf=self;
@@ -292,7 +297,23 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"VU Monitorを隠す" action:@selector(hide:) keyEquivalent:@"h"];
     [menu addItemWithTitle:@"VU Monitorを終了" action:@selector(terminate:) keyEquivalent:@"q"];
+    NSMenuItem *viewRoot=[NSMenuItem new];
+    [main addItem:viewRoot];
+    NSMenu *view=[[NSMenu alloc] initWithTitle:@"表示"];
+    viewRoot.submenu=view;
+    NSArray *titles=@[@"拡大",@"縮小",@"元のサイズ"];
+    NSArray *keys=@[@"=",@"-",@"0"];
+    for (NSUInteger index=0;index<titles.count;++index) {
+        NSMenuItem *item=[view addItemWithTitle:titles[index] action:@selector(resizeMonitor:) keyEquivalent:keys[index]];
+        item.target=self;
+        item.tag=index;
+    }
     NSApp.mainMenu=main;
+}
+- (void)resizeMonitor:(NSMenuItem *)item {
+    CGFloat width=NSWidth(self.window.frame);
+    [self.panel resizeToWidth:item.tag==0 ? width*1.2 : item.tag==1 ? width/1.2 : MonitorPanelWidth];
+    [NSUserDefaults.standardUserDefaults setDouble:NSWidth(self.window.frame) forKey:@"MonitorWidth"];
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.action==@selector(selectSource:) || item.action==@selector(startCapture:))
