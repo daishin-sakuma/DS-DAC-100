@@ -174,7 +174,24 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 }
 @end
 
-@implementation PanelToggle
+@implementation PanelToggle {
+    BOOL _keyboardFocus;
+}
+- (NSFocusRingType)focusRingType { return NSFocusRingTypeNone; }
+- (BOOL)becomeFirstResponder {
+    BOOL accepted=[super becomeFirstResponder];
+    _keyboardFocus=accepted && NSApp.currentEvent.type==NSEventTypeKeyDown;
+    self.needsDisplay=YES;
+    return accepted;
+}
+- (BOOL)resignFirstResponder {
+    BOOL accepted=[super resignFirstResponder];
+    if (accepted) {
+        _keyboardFocus=NO;
+        self.needsDisplay=YES;
+    }
+    return accepted;
+}
 - (NSSize)intrinsicContentSize { return NSMakeSize(55,63); }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return self.enabled; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
@@ -203,10 +220,14 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     if (!self.enabled) return;
     CGFloat y=[self convertPoint:event.locationInWindow fromView:nil].y;
     [self.window makeFirstResponder:self];
+    _keyboardFocus=NO;
+    self.needsDisplay=YES;
     BOOL lever=y>=20 && y<49;
     [self selectUpperPosition:lever ? self.state!=NSControlStateValueOn : y<20];
 }
 - (void)keyDown:(NSEvent *)event {
+    _keyboardFocus=YES;
+    self.needsDisplay=YES;
     if (event.keyCode==126 || event.keyCode==125) {
         [self selectUpperPosition:event.keyCode==126];
         return;
@@ -228,12 +249,12 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
                  hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
 
     unsigned ink=self.enabled ? 0x373630 : 0x716e66;
-    if (self.window.firstResponder==self && self.window.keyWindow) {
-        [NSGraphicsContext saveGraphicsState];
-        NSSetFocusRingStyle(NSFocusRingOnly);
-        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(hardware,1.7,1)
-                                       xRadius:6 yRadius:6] fill];
-        [NSGraphicsContext restoreGraphicsState];
+    if (_keyboardFocus && self.window.firstResponder==self && self.window.keyWindow) {
+        NSBezierPath *outline=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(hardware,1,0)
+                                                            xRadius:5 yRadius:5];
+        [rgb(0x65615a) setStroke];
+        outline.lineWidth=.7;
+        [outline stroke];
     }
     text(self.title,NSMakeRect(0,0,width,10),8,ink,YES,NSTextAlignmentCenter);
     text(self.onLabel,NSMakeRect(0,10,width,10),8,ink,YES,NSTextAlignmentCenter);
