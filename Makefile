@@ -97,7 +97,7 @@ PANEL = dist/DS-DAC-100 Settings.app
 driver-panel: build/dsdac-settings
 	mkdir -p "$(PANEL)/Contents/MacOS" "$(PANEL)/Contents/Resources"
 	cp src/DriverPanel.plist "$(PANEL)/Contents/Info.plist"
-	cp config/DriverSettings.plist "$(PANEL)/Contents/Resources/"
+	cp config/DriverSettings.plist assets/SettingsIcon.icns "$(PANEL)/Contents/Resources/"
 	ditto assets/ZenKakuGothicNew "$(PANEL)/Contents/Resources/ZenKakuGothicNew"
 	cp build/dsdac-settings "$(PANEL)/Contents/MacOS/"
 	codesign --force --sign - "$(PANEL)"
