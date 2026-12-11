@@ -145,17 +145,17 @@ static PanelButton *panelIconButton(NSString *icon, NSString *fallback, id targe
 @implementation PanelSegmentButton
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
-    NSRect shape = NSInsetRect(self.bounds, .5, .5);
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:shape xRadius:5 yRadius:5];
     if (self.selected || self.highlighted) {
-        [panelColor(self.selected ? surface : muted) setFill];
-        [path fill];
+        [panelColor(self.highlighted ? border : muted) setFill];
+        NSRectFill(self.bounds);
     }
-    if (self.selected || (self.window.isKeyWindow && self.window.firstResponder == self)) {
-        BOOL focused = self.window.isKeyWindow && self.window.firstResponder == self;
-        [panelColor(focused ? secondary : border) setStroke];
-        path.lineWidth = focused ? 1.5 : 1;
-        [path stroke];
+    if (self.tag != 0) {
+        [panelColor(muted) setFill];
+        NSRectFill(NSMakeRect(NSMinX(self.bounds),NSMinY(self.bounds),1,NSHeight(self.bounds)));
+    }
+    if (self.window.isKeyWindow && self.window.firstResponder == self) {
+        [panelColor(secondary) setStroke];
+        [[NSBezierPath bezierPathWithRect:NSInsetRect(self.bounds,2,2)] stroke];
     }
     NSDictionary *style = @{
         NSFontAttributeName:self.font,
@@ -206,29 +206,32 @@ static PanelButton *panelIconButton(NSString *icon, NSString *fallback, id targe
     self = [super initWithFrame:NSZeroRect];
     if (!self) return nil;
     NSMutableArray<PanelButton *> *buttons = [NSMutableArray array];
+    NSFont *font = panelFont(12, NSFontWeightMedium);
+    CGFloat width = 50;
+    for (NSString *label in labels)
+        width = MAX(width,ceil([label sizeWithAttributes:@{NSFontAttributeName:font}].width)+24);
     for (NSString *label in labels) {
         PanelSegmentButton *button = [[PanelSegmentButton alloc] initWithFrame:NSZeroRect];
         button.title = label;
-        button.font = panelFont(14, NSFontWeightMedium);
+        button.font = font;
         button.target = self;
         button.action = @selector(selectButton:);
         button.bordered = NO;
         button.tracksHover = YES;
         button.focusRingType = NSFocusRingTypeNone;
         [button setButtonType:NSButtonTypeToggle];
-        // TabsList h-9 with 3 px padding; TabsTrigger is one point shorter than its content well.
-        [button.heightAnchor constraintEqualToConstant:29].active = YES;
+        [button.heightAnchor constraintEqualToConstant:28].active = YES;
         button.tag = buttons.count;
-        CGFloat width = ceil([label sizeWithAttributes:@{NSFontAttributeName:button.font}].width) + 18;
         [button.widthAnchor constraintEqualToConstant:width].active = YES;
         [buttons addObject:button];
     }
     self.buttons = buttons;
     self.stack = [NSStackView stackViewWithViews:buttons];
     self.stack.spacing = 0;
-    self.stack.edgeInsets = NSEdgeInsetsMake(3.5, 3, 3.5, 3);
+    self.stack.edgeInsets = NSEdgeInsetsMake(1,1,1,1);
     self.stack.translatesAutoresizingMaskIntoConstraints = NO;
-    surfaceStyle(self, muted, 8, 0);
+    surfaceStyle(self, surface, 4, muted);
+    self.layer.masksToBounds = YES;
     [self addSubview:self.stack];
     [NSLayoutConstraint activateConstraints:@[
         [self.stack.topAnchor constraintEqualToAnchor:self.topAnchor],
