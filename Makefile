@@ -48,7 +48,7 @@ STUDIO = dist/DSDAC Studio.app
 studio: build/dsdac-studio
 	mkdir -p "$(STUDIO)/Contents/MacOS" "$(STUDIO)/Contents/Resources"
 	cp src/Studio.plist "$(STUDIO)/Contents/Info.plist"
-	cp assets/FrontFace.png "$(STUDIO)/Contents/Resources/"
+	cp assets/FrontFace.png assets/SwitchLevers.png "$(STUDIO)/Contents/Resources/"
 	cp build/dsdac-studio "$(STUDIO)/Contents/MacOS/"
 	codesign --force --sign - "$(STUDIO)"
 	codesign --verify --strict --all-architectures "$(STUDIO)"

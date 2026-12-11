@@ -467,7 +467,7 @@ static PanelToggle *panelToggle(NSString *title,NSString *off,NSString *on,
     [self.panel addSubview:meterControls];
     [NSLayoutConstraint activateConstraints:@[
         [meterControls.centerXAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:694],
-        [meterControls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-58]
+        [meterControls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-54]
     ]];
     [self meterOptionsChanged:nil];
     self.status=label(@"DS-DAC-100をUSBで接続し、ほかのアプリでのDAC再生を停止してください。");

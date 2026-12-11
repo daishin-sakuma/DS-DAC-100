@@ -12,6 +12,16 @@ static NSImage *faceplate(void) {
     return image;
 }
 
+static NSImage *switchLevers(void) {
+    static NSImage *image;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        NSURL *url=[[NSBundle mainBundle] URLForResource:@"SwitchLevers" withExtension:@"png"];
+        if (url) image=[[NSImage alloc] initWithContentsOfURL:url];
+    });
+    return image;
+}
+
 static NSColor *rgb(unsigned hex) {
     return [NSColor colorWithSRGBRed:((hex>>16)&255)/255.0 green:((hex>>8)&255)/255.0
                                 blue:(hex&255)/255.0 alpha:1];
@@ -164,7 +174,7 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 @end
 
 @implementation PanelToggle
-- (NSSize)intrinsicContentSize { return NSMakeSize(45,55); }
+- (NSSize)intrinsicContentSize { return NSMakeSize(45,59); }
 - (BOOL)isFlipped { return YES; }
 - (void)setState:(NSControlStateValue)state {
     [super setState:state];
@@ -184,9 +194,9 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 - (void)mouseDown:(NSEvent *)event {
     if (!self.enabled) return;
     CGFloat y=[self convertPoint:event.locationInWindow fromView:nil].y;
-    if (y>=21 && y<=43) { [super mouseDown:event]; return; }
+    if (y>=20 && y<=49) { [super mouseDown:event]; return; }
     [self.window makeFirstResponder:self];
-    [self selectUpperPosition:y<21];
+    [self selectUpperPosition:y<20];
 }
 - (void)keyDown:(NSEvent *)event {
     if (event.keyCode==126 || event.keyCode==125) {
@@ -199,62 +209,27 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     (void)dirty;
     double width=NSWidth(self.bounds);
     BOOL on=self.state==NSControlStateValueOn;
-    // The slot, pivot and end cap share the faceplate's straight-on camera axis.
-    double x=width/2, pivotY=32;
-    NSRect opening=NSMakeRect(x-7,20.5,14,23);
-    NSBezierPath *edge=[NSBezierPath bezierPathWithRoundedRect:opening xRadius:6.2 yRadius:6.2];
-    [[[NSGradient alloc] initWithStartingColor:rgb(0x817e76) endingColor:rgb(0xc6c2b9)]
-         drawInBezierPath:edge angle:-90];
-    NSRect inset=NSInsetRect(opening,.8,.8);
-    NSBezierPath *well=[NSBezierPath bezierPathWithRoundedRect:inset xRadius:5.4 yRadius:5.4];
-    [[[NSGradient alloc] initWithStartingColor:rgb(0x252421) endingColor:rgb(0x131311)]
-         drawInBezierPath:well angle:0];
-    NSBezierPath *pivot=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-3.6,pivotY-3.15,7.2,6.3)];
-    [rgb(0x48453f) setFill]; [pivot fill];
-
-    double direction=on ? -1 : 1;
-    // The base fits inside the cutout while the rounded head overhangs its lip.
-    double rootHalfWidth=NSWidth(inset)/2-.2, headHalfWidth=NSWidth(opening)*.72;
-    NSBezierPath *metal=[NSBezierPath bezierPath];
-    [metal moveToPoint:NSMakePoint(x-rootHalfWidth,pivotY)];
-    [metal curveToPoint:NSMakePoint(x-headHalfWidth,pivotY+direction*5.9)
-          controlPoint1:NSMakePoint(x-rootHalfWidth-.5,pivotY+direction*2.4)
-          controlPoint2:NSMakePoint(x-headHalfWidth,pivotY+direction*3.55)];
-    [metal curveToPoint:NSMakePoint(x,pivotY+direction*9.8)
-          controlPoint1:NSMakePoint(x-headHalfWidth,pivotY+direction*8.45)
-          controlPoint2:NSMakePoint(x-headHalfWidth*.48,pivotY+direction*9.8)];
-    [metal curveToPoint:NSMakePoint(x+headHalfWidth,pivotY+direction*5.9)
-          controlPoint1:NSMakePoint(x+headHalfWidth*.48,pivotY+direction*9.8)
-          controlPoint2:NSMakePoint(x+headHalfWidth,pivotY+direction*8.45)];
-    [metal curveToPoint:NSMakePoint(x+rootHalfWidth,pivotY)
-          controlPoint1:NSMakePoint(x+headHalfWidth,pivotY+direction*3.55)
-          controlPoint2:NSMakePoint(x+rootHalfWidth+.5,pivotY+direction*2.4)];
-    [metal closePath];
-
-    [NSGraphicsContext saveGraphicsState];
-    [well addClip];
-    NSBezierPath *occlusion=[metal copy];
-    NSAffineTransform *offset=[NSAffineTransform transform];
-    [offset translateXBy:1.25 yBy:1.3];
-    [occlusion transformUsingAffineTransform:offset];
-    [[NSColor colorWithWhite:0 alpha:.48] setFill]; [occlusion fill];
-    [NSGraphicsContext restoreGraphicsState];
-
-    [[[NSGradient alloc] initWithColors:@[rgb(0x969285),rgb(self.enabled ? 0xf1ede1 : 0xc6c2b7),
-                                          rgb(0xb6b1a5),rgb(0x6b665d)]]
-         drawInBezierPath:metal angle:-24];
-    [metal setLineWidth:.3]; [rgb(0x8a8578) setStroke]; [metal stroke];
+    NSImage *photo=switchLevers();
+    NSSize original=photo.size;
+    // Source crops use the same physical scale; extra pixels retain the soft outer shadow.
+    NSRect source=NSMakeRect(original.width*(on ? 273 : 929)/1533,original.height*78/1026,
+                             original.width*339/1533,original.height*854/1026);
+    NSRect hardware=NSMakeRect(width/2-10.5,20,21,29);
+    [photo drawInRect:hardware fromRect:source operation:NSCompositingOperationSourceOver
+              fraction:self.enabled ? 1 : .5 respectFlipped:YES
+                 hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
 
     unsigned ink=self.enabled ? 0x373630 : 0x716e66;
     if (self.window.firstResponder==self && self.window.keyWindow) {
         [NSGraphicsContext saveGraphicsState];
         NSSetFocusRingStyle(NSFocusRingOnly);
-        [edge fill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(hardware,1.7,1)
+                                       xRadius:6 yRadius:6] fill];
         [NSGraphicsContext restoreGraphicsState];
     }
     text(self.title,NSMakeRect(0,0,width,10),8,ink,YES,NSTextAlignmentCenter);
     text(self.onLabel,NSMakeRect(0,10,width,10),8,ink,YES,NSTextAlignmentCenter);
-    text(self.offLabel,NSMakeRect(0,44,width,10),8,ink,YES,NSTextAlignmentCenter);
+    text(self.offLabel,NSMakeRect(0,49,width,10),8,ink,YES,NSTextAlignmentCenter);
 }
 @end
 
