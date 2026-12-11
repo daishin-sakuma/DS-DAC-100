@@ -11,12 +11,14 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
     MonitorReading reading={0};
     const float *input[]={left,right};
     double maximumEnergy=0;
+    double release=pow(10,-24.0/(20*meter->rate));
     unsigned lampHold=meter->rate*VUIndicatorHoldMS/1000;
     for (unsigned c=0;c<2;++c) {
-        double energy=0;
+        double energy=0, envelope=meter->sampleEnvelope[c];
         for (size_t i=0;i<frames;++i) {
             double x=input[c] && isfinite(input[c][i*stride]) ? input[c][i*stride] : 0;
             double samplePeak=fabs(x);
+            envelope=fmax(samplePeak,envelope*release);
             // The playback mix is already rendered. Full-scale hits are
             // observable here; earlier clipping cannot be inferred.
             bool fullScale=samplePeak>=8388607.0/8388608;
@@ -31,6 +33,8 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
             }
             energy+=x*x;
         }
+        meter->sampleEnvelope[c]=envelope;
+        reading.sampleLevelTenths[c]=(int)lround(200*log10(fmax(1e-5,fmin(1,envelope))));
         maximumEnergy=fmax(maximumEnergy,energy);
         reading.vuTenths[c]=(int)lround(10*fmax(-60,fmin(3,vuReading(&meter->meters[c]))));
         if (meter->clockHold[c][0]) reading.peakMask|=1u<<c;

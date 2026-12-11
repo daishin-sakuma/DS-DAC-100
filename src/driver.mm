@@ -106,7 +106,8 @@ public:
             @"Running":@(active_.load() && reading!=0),@"Rate":@(outputRate_.load()),
             @"Left":@((int)(reading & 0xffff)-32768),@"Right":@((int)((reading>>16) & 0xffff)-32768),
             @"SamplePeak":@((reading>>32)&3),@"TruePeak":@((reading>>34)&3),
-            @"Clip":@((reading>>36)&3),@"Over":@((reading>>38)&3),@"Signal":@((reading>>40)&1)
+            @"Clip":@((reading>>36)&3),@"Over":@((reading>>38)&3),@"Signal":@((reading>>40)&1),
+            @"LevelLeft":@((int)((reading>>41)&1023)-1000),@"LevelRight":@((int)((reading>>51)&1023)-1000)
         });
     }
     OSStatus OnStartIO() override {
@@ -242,6 +243,7 @@ private:
         monitor_.meters[1]={};
         memset(monitor_.clockHold,0,sizeof monitor_.clockHold);
         monitor_.signalHoldFrames=0;
+        monitor_.sampleEnvelope[0]=monitor_.sampleEnvelope[1]=0;
         monitorReading_=0;
         monitoring_=false;
     }
@@ -266,7 +268,8 @@ private:
         };
         monitorReading_=level(0)|(level(1)<<16)|(uint64_t(reading.samplePeakMask)<<32)|
             (uint64_t(reading.peakMask)<<34)|(uint64_t(reading.clipMask)<<36)|
-            (uint64_t(reading.overMask)<<38)|(uint64_t(reading.signal)<<40);
+            (uint64_t(reading.overMask)<<38)|(uint64_t(reading.signal)<<40)|
+            (uint64_t(reading.sampleLevelTenths[0]+1000)<<41)|(uint64_t(reading.sampleLevelTenths[1]+1000)<<51);
     }
     void read(float *samples,unsigned frames) {
         unsigned tail=tail_.load(std::memory_order_relaxed);

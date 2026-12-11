@@ -8,13 +8,14 @@ typedef struct {
     VUCalibration calibration;
     VUMeter meters[2];
     unsigned clockHold[2][4];
+    double sampleEnvelope[2];
     unsigned rate;
     size_t signalHoldFrames;
     bool truePeak;
 } MonitorMeter;
 
 typedef struct {
-    int vuTenths[2];
+    int vuTenths[2],sampleLevelTenths[2];
     unsigned peakMask,clipMask,overMask,samplePeakMask;
     bool signal;
 } MonitorReading;

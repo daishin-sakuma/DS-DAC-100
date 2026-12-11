@@ -12,7 +12,7 @@
 
 typedef struct {
     MonitorMeter meter;
-    atomic_int trimTenths,reference,vu[2];
+    atomic_int trimTenths,reference,vu[2],level[2];
     atomic_bool truePeak,signal,cancelled;
     atomic_uint lamps,callbacks;
     AudioUnit inputUnit;
@@ -43,7 +43,10 @@ static OSStatus monitorIO(AudioObjectID device,const AudioTimeStamp *now,const A
         atomic_load_explicit(&analysis->trimTenths,memory_order_relaxed)/10.0,
         atomic_load_explicit(&analysis->reference,memory_order_relaxed),
         atomic_load_explicit(&analysis->truePeak,memory_order_relaxed));
-    for (unsigned c=0;c<2;++c) atomic_store_explicit(&analysis->vu[c],reading.vuTenths[c],memory_order_relaxed);
+    for (unsigned c=0;c<2;++c) {
+        atomic_store_explicit(&analysis->vu[c],reading.vuTenths[c],memory_order_relaxed);
+        atomic_store_explicit(&analysis->level[c],reading.sampleLevelTenths[c],memory_order_relaxed);
+    }
     atomic_store_explicit(&analysis->lamps,reading.peakMask|(reading.clipMask<<2)|(reading.overMask<<4),memory_order_relaxed);
     atomic_store_explicit(&analysis->signal,reading.signal,memory_order_relaxed);
     atomic_fetch_add_explicit(&analysis->callbacks,1,memory_order_relaxed);
@@ -111,6 +114,8 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     if ((self=[super init])) {
         atomic_init(&analysis.vu[0],-600);
         atomic_init(&analysis.vu[1],-600);
+        atomic_init(&analysis.level[0],-600);
+        atomic_init(&analysis.level[1],-600);
         atomic_init(&analysis.lamps,0);
         atomic_init(&analysis.callbacks,0);
         atomic_init(&analysis.trimTenths,0);
@@ -144,7 +149,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
 - (unsigned)rate { return analysis.meter.rate; }
 - (OSStatus)startSystemTap API_AVAILABLE(macos(14.2)) {
     CATapDescription *tap=[[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
-    tap.name=@"VU Monitor";
+    tap.name=@"Audio Meter";
     tap.privateTap=YES;
     tap.muteBehavior=CATapUnmuted;
     OSStatus status=AudioHardwareCreateProcessTap(tap,&_tapID);
@@ -160,7 +165,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     analysis.meter.calibration=vuCalibration(analysis.meter.rate);
 
     NSDictionary *properties=@{
-        @kAudioAggregateDeviceNameKey:@"VU Monitor input",
+        @kAudioAggregateDeviceNameKey:@"Audio Meter input",
         @kAudioAggregateDeviceUIDKey:NSUUID.UUID.UUIDString,
         @kAudioAggregateDeviceIsPrivateKey:@YES,
         @kAudioAggregateDeviceTapListKey:@[@{@kAudioSubTapUIDKey:tap.UUID.UUIDString,
@@ -272,7 +277,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     }
     self.window=[[MeterWindow alloc] initWithContentRect:self.panel.frame styleMask:NSWindowStyleMaskBorderless
                     backing:NSBackingStoreBuffered defer:NO];
-    self.window.title=@"VU Monitor";
+    self.window.title=@"Audio Meter";
     self.window.opaque=NO;
     self.window.backgroundColor=NSColor.clearColor;
     self.window.hasShadow=YES;
@@ -302,7 +307,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     NSMenu *main=[NSMenu new];
     NSMenuItem *root=[NSMenuItem new];
     [main addItem:root];
-    NSMenu *menu=[[NSMenu alloc] initWithTitle:@"VU Monitor"];
+    NSMenu *menu=[[NSMenu alloc] initWithTitle:@"Audio Meter"];
     root.submenu=menu;
     if (@available(macOS 14.2,*)) {
         self.tapItem=[menu addItemWithTitle:@"音源：Core Audio タップ" action:@selector(selectSource:) keyEquivalent:@""];
@@ -322,8 +327,8 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     floating.target=self;
     floating.state=self.window.level==NSFloatingWindowLevel;
     [menu addItem:NSMenuItem.separatorItem];
-    [menu addItemWithTitle:@"VU Monitorを隠す" action:@selector(hide:) keyEquivalent:@"h"];
-    [menu addItemWithTitle:@"VU Monitorを終了" action:@selector(terminate:) keyEquivalent:@"q"];
+    [menu addItemWithTitle:@"Audio Meterを隠す" action:@selector(hide:) keyEquivalent:@"h"];
+    [menu addItemWithTitle:@"Audio Meterを終了" action:@selector(terminate:) keyEquivalent:@"q"];
     NSMenuItem *viewRoot=[NSMenuItem new];
     [main addItem:viewRoot];
     NSMenu *view=[[NSMenu alloc] initWithTitle:@"表示"];
@@ -402,7 +407,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     self.ready=NO;
     BOOL legacy=self.loopback;
     self.panel.status=legacy ? @"BlackHole 2chに接続中…" : @"Core Audioに接続中…";
-    self.panel.leftVU=self.panel.rightVU=-60;
+    self.panel.leftVU=self.panel.rightVU=self.panel.leftLevel=self.panel.rightLevel=-60;
     self.panel.peakMask=self.panel.clipMask=self.panel.overMask=0;
     [self settingsChanged:nil];
     dispatch_async(self.captureQueue,^{
@@ -425,7 +430,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
                 OSStatus error=granted ? [tap startLoopback:device] : kAudioHardwareIllegalOperationError;
                 [self completeTap:tap error:error message:granted ?
                     @"Audio MIDI設定でBlackHole 2chを確認してください。" :
-                    @"プライバシー設定でVU Monitorのマイク入力を許可してください。"];
+                    @"プライバシー設定でAudio Meterのマイク入力を許可してください。"];
             });
         }];
     });
@@ -470,7 +475,9 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     NSString *state=signal ? @"信号あり" : flowing ? @"無音" : @"入力待ち";
     NSString *status=[NSString stringWithFormat:@"%@    %.1f kHz / STEREO    %@",
         self.loopback ? @"BLACKHOLE 2CH" : @"CORE AUDIO",self.tap.rate/1000.0,state];
-    [self displayStatus:status left:left right:right peak:peak clip:clip over:over];
+    double leftLevel=flowing ? atomic_load_explicit(&analysis->level[0],memory_order_relaxed)/10.0 : -60;
+    double rightLevel=flowing ? atomic_load_explicit(&analysis->level[1],memory_order_relaxed)/10.0 : -60;
+    [self displayStatus:status left:left right:right leftLevel:leftLevel rightLevel:rightLevel peak:peak clip:clip over:over];
 }
 - (void)refreshDriver {
     NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
@@ -489,18 +496,23 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     unsigned clip=running ? [meter[@"Clip"] unsignedIntValue] : 0;
     unsigned over=running && tp ? [meter[@"Over"] unsignedIntValue] : 0;
     NSString *status;
-    if (!meter) status=@"DS-DAC-100    ドライバ0.3.2以降が必要";
+    if (!meter) status=@"DS-DAC-100    ドライバ0.3.4以降が必要";
     else if (!running) status=@"DS-DAC-100    PCM出力待ち";
     else status=[NSString stringWithFormat:@"DS-DAC-100    %.1f kHz / PCM    %@",
         [meter[@"Rate"] doubleValue]/1000,[meter[@"Signal"] boolValue] ? @"信号あり" : @"無音"];
-    [self displayStatus:status left:left right:right peak:peak clip:clip over:over];
+    double leftLevel=running && meter[@"LevelLeft"] ? [meter[@"LevelLeft"] doubleValue]/10 : -60;
+    double rightLevel=running && meter[@"LevelRight"] ? [meter[@"LevelRight"] doubleValue]/10 : -60;
+    [self displayStatus:status left:left right:right leftLevel:leftLevel rightLevel:rightLevel peak:peak clip:clip over:over];
 }
 - (void)displayStatus:(NSString *)status left:(double)left right:(double)right
-                 peak:(unsigned)peak clip:(unsigned)clip over:(unsigned)over {
-    if (left==self.panel.leftVU && right==self.panel.rightVU && peak==self.panel.peakMask &&
+            leftLevel:(double)leftLevel rightLevel:(double)rightLevel peak:(unsigned)peak clip:(unsigned)clip over:(unsigned)over {
+    if (left==self.panel.leftVU && right==self.panel.rightVU && leftLevel==self.panel.leftLevel &&
+        rightLevel==self.panel.rightLevel && peak==self.panel.peakMask &&
         clip==self.panel.clipMask && over==self.panel.overMask && [status isEqualToString:self.panel.status]) return;
     self.panel.leftVU=left;
     self.panel.rightVU=right;
+    self.panel.leftLevel=leftLevel;
+    self.panel.rightLevel=rightLevel;
     self.panel.peakMask=peak;
     self.panel.clipMask=clip;
     self.panel.overMask=over;

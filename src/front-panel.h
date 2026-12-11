@@ -37,6 +37,6 @@ enum { MonitorPanelWidth=766, MonitorPanelHeight=217 };
 @property(readonly) VUTrimKnob *trimKnob;
 @property(readonly) PanelToggle *peakMode,*referenceMode;
 @property(copy) NSString *status;
-@property double leftVU,rightVU;
+@property double leftVU,rightVU,leftLevel,rightLevel;
 @property unsigned peakMask,clipMask,overMask;
 @end

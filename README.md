@@ -101,15 +101,15 @@ PCM LEVEL ノブは上下にドラッグ、スクロール、矢印キーで操�
 「設定」ボタンまたは `⌘,` で別ウィンドウを開くと、フィルター、EQ、補正 IR、USB 転送設定、応答グラフを利用できる。終了は `⌘Q`。A/B の切り替えはプレーヤー面から行える。
 
 
-## VU Monitor
+## Audio Meter
 
-`make monitor` は、DSDAC Studio とは別の `dist/VU Monitor.app` を作成する。macOS 11.0 以降の Apple シリコン／Intel Mac をビルド対象とする。14.2 以降は Core Audio タップが既定で、11.0〜14.1 は BlackHole 2ch の入力を使用する。ビルドと使用に DS-DAC-100、KORG の配布ファイル、ドライバのインストールは不要。
+`make monitor` は、DSDAC Studio とは別の `dist/Audio Meter.app` を作成する。macOS 11.0 以降の Apple シリコン／Intel Mac をビルド対象とする。14.2 以降は Core Audio タップが既定で、11.0〜14.1 は BlackHole 2ch の入力を使用する。ビルドと使用に DS-DAC-100、KORG の配布ファイル、ドライバのインストールは不要。
 
-1. macOS 14.2 以降では VU Monitor を起動し、初回のシステムオーディオ収録を許可する。macOS 11.0〜14.1 では、下記の BlackHole 手順を行う。
+1. macOS 14.2 以降では Audio Meter を起動し、初回のシステムオーディオ収録を許可する。macOS 11.0〜14.1 では、下記の BlackHole 手順を行う。
 2. いつものアプリで再生する。Core Audio のシステム再生ステレオミックスを測る。音声を加工、保存、送信したり、出力先を変更したりしない。
 3. **INPUT TRIM** は −30〜+12 dB。メーターの感度だけを変更し、ダブルクリックで 0 dB に戻す。**TP** でサンプルピークと 4 倍補間による True Peak 推定を切り替え、**0 VU** で −18／−20 dBFS の校正値を選ぶ。メニューから「常に手前に表示」（⌘T）または「オーディオの監視を再接続」（⌘R）を選べる。
 
-左右の VU の針と PEAK／TP、CLIP は独立している。PEAK／TP は −1 dBFS／dBTP 以上で黄、TP は 0 dBTP 超で赤。VU Monitor の **CLIP** は、取り込んだ PCM がフルスケールに達したことを示す。システムミックスより前のクリッピングや、DAC のアナログ出力の飽和は測れない。Core Audio を経由しない Studio の直接 USB 再生も対象外。
+左右の VU の針と PEAK／TP、CLIP は独立している。PEAK／TP は −1 dBFS／dBTP 以上で黄、TP は 0 dBTP 超で赤。Audio Meter の **CLIP** は、取り込んだ PCM がフルスケールに達したことを示す。システムミックスより前のクリッピングや、DAC のアナログ出力の飽和は測れない。Core Audio を経由しない Studio の直接 USB 再生も対象外。
 
 `make check-monitor` で左右の校正、ゲイン、ピーク検出、フルスケール表示、True Peak 推定と入力サンプルが書き換わらないことを試験できる。
 
@@ -120,20 +120,20 @@ PCM LEVEL ノブは上下にドラッグ、スクロール、矢印キーで操�
 1. [公式配布ページ](https://existential.audio/blackhole/)から **BlackHole 2ch** を入れる。インストーラの指示に従い、必要に応じて再起動する。
 2. 「Audio MIDI設定」左下の「＋」から「複数出力装置を作成」を選ぶ。普段聞いているスピーカーまたは DAC を主装置にし、**BlackHole 2ch** も有効にする。両方のレートを揃え、BlackHole 側のドリフト補正を有効にする。
 3. 再生アプリの出力先、または Mac の「サウンド」→「出力」を作成した複数出力装置にする。BlackHole 単体を出力先にすると、スピーカーに音が出ない。
-4. VU Monitor を起動する。macOS にマイク入力の許可を求められたら許可する。この経路で開く入力は BlackHole 2ch のみ。起動後に BlackHole を追加した場合は、⌘R で再接続する。
+4. Audio Meter を起動する。macOS にマイク入力の許可を求められたら許可する。この経路で開く入力は BlackHole 2ch のみ。起動後に BlackHole を追加した場合は、⌘R で再接続する。
 
-VU Monitor は再生先の変更や複数出力装置の作成を自動で行わない。複数出力装置を使うと、OS の音量キーが使えない場合がある。その場合は再生アプリ、DAC、または各機器の音量調整を使う。macOS 14.2 以降でもアプリのメニューで BlackHole 経路を選べる。[BlackHole の複数出力設定](https://github.com/ExistentialAudio/BlackHole/wiki/Multi-Output-Device) · [Apple の Audio MIDI 設定ガイド](https://support.apple.com/guide/audio-midi-setup/ams7c093f372/mac)
+Audio Meter は再生先の変更や複数出力装置の作成を自動で行わない。複数出力装置を使うと、OS の音量キーが使えない場合がある。その場合は再生アプリ、DAC、または各機器の音量調整を使う。macOS 14.2 以降でもアプリのメニューで BlackHole 経路を選べる。[BlackHole の複数出力設定](https://github.com/ExistentialAudio/BlackHole/wiki/Multi-Output-Device) · [Apple の Audio MIDI 設定ガイド](https://support.apple.com/guide/audio-midi-setup/ams7c093f372/mac)
 
 Intel 版の最小 OS と新 API の弱リンクをビルド成果物で確認済み。Big Sur／Monterey の実機および BlackHole からの実音声取り込みは未検証。
 
 ## ほかの Mac で使う・配布する
 
-`make app-zips` はアイコンを含むユニバーサルアプリをビルドし、`dist/DSDAC-Studio.zip` と `dist/VU-Monitor.zip` を作る。受け取った Mac で ZIP を解凍し、取り出した `.app` を「アプリケーション」フォルダへ移動して開く。
+`make app-zips` はアイコンを含むユニバーサルアプリをビルドし、`dist/DSDAC-Studio.zip` と `dist/Audio-Meter.zip` を作る。受け取った Mac で ZIP を解凍し、取り出した `.app` を「アプリケーション」フォルダへ移動して開く。
 
 | アプリ | 初回の準備 |
 | --- | --- |
 | DSDAC Studio | Intel は Catalina 10.15 以降、Apple シリコンは Big Sur 11 以降がビルド対象。使用する Mac に DS-DAC-100 用のドライバを入れ、USB で本体を接続する。アプリ ZIP にドライバと KORG のファームウェアは入っていない。 |
-| VU Monitor | Intel・Apple シリコンともに macOS 11.0 以降がビルド対象。14.2 以降はシステムオーディオ収録の許可、11.0〜14.1 は BlackHole 2ch と複数出力の設定が必要。 |
+| Audio Meter | Intel・Apple シリコンともに macOS 11.0 以降がビルド対象。14.2 以降はシステムオーディオ収録の許可、11.0〜14.1 は BlackHole 2ch と複数出力の設定が必要。 |
 
 ローカルビルドはアドホック署名で作成する。信頼できる相手から受け取った試用版を Gatekeeper が保留した場合は、[Apple の「Mac でアプリを安全に開く」](https://support.apple.com/ja-jp/102445)を参照。不特定多数への配布用は Developer ID Application で署名し、Apple の公証を行う。ドライバのインストーラを配布する場合は、Developer ID Installer と、同梱する KORG ファームウェアの再配布条件も別途確認する。[Apple の配布と公証の手順](https://developer.apple.com/jp/documentation/security/notarizing-macos-software-before-distribution)
 
@@ -155,4 +155,4 @@ Intel 版の最小 OS と新 API の弱リンクをビルド成果物で確認�
 0.3.1でMid／Side EQ、短い4経路FIR、送信PCMのTrue Peak推定を追加しました。実機結果と追加測定の条件は [拡張機能の検証記録](docs/driver-verification.md) を参照してください。
 
 
-VU Monitorのメニューで「音源：DS-DAC-100出力」を選ぶと、ドライバ0.3.2がUSBに送信するPCMのVU・PEAK・CLIPだけを表示します。設定パネルのDSPと24ビットパック処理を経た、アナログ変換前の値です。Core AudioタップやBlackHoleの入力は開きません。DSFの直接再生や他の出力機器を監視するときは、用途に合う別の音源を選択してください。
+Audio Meterのメニューで「音源：DS-DAC-100出力」を選ぶと、ドライバ0.3.4がUSBに送信するPCMのVU・瞬時サンプルピーク・PEAK・CLIPを表示します。下段のバーはdBFSで、VUトリムや校正の影響を受けません。設定パネルのDSPと24ビットパック処理を経た、アナログ変換前の値です。Core AudioタップやBlackHoleの入力は開きません。DSFの直接再生や他の出力機器を監視するときは、用途に合う別の音源を選択してください。

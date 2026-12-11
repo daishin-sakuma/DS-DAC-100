@@ -66,7 +66,7 @@ check-studio: studio
 	xcrun clang $(ARCHS) -O3 -Wall -Wextra -Werror tests/vu-meter.c src/vu-meter.c -o build/test-vu-meter
 	build/test-vu-meter
 
-MONITOR = dist/VU Monitor.app
+MONITOR = dist/Audio Meter.app
 MONITOR_ARCHS = -arch arm64 -arch x86_64 -mmacosx-version-min=11.0
 .PHONY: monitor
 monitor: build/vu-monitor
@@ -90,7 +90,7 @@ check-monitor: monitor
 .PHONY: app-zips
 app-zips: studio monitor driver-panel
 	ditto -c -k --sequesterRsrc --keepParent "$(STUDIO)" dist/DSDAC-Studio.zip
-	ditto -c -k --sequesterRsrc --keepParent "$(MONITOR)" dist/VU-Monitor.zip
+	ditto -c -k --sequesterRsrc --keepParent "$(MONITOR)" dist/Audio-Meter.zip
 
 PANEL = dist/DS-DAC-100 Settings.app
 .PHONY: driver-panel

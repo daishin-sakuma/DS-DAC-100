@@ -62,7 +62,8 @@ int main() { @autoreleasepool {
     output.OnWriteMixedOutput({},0,0,tone,sizeof tone);
     await([&] {
         NSDictionary *reading=CFBridgingRelease(output.copyMeter());
-        return [reading[@"Signal"] boolValue] && [reading[@"SamplePeak"] unsignedIntValue]==1;
+        return [reading[@"Signal"] boolValue] && [reading[@"SamplePeak"] unsignedIntValue]==1 &&
+            [reading[@"LevelLeft"] intValue]>-10 && [reading[@"LevelRight"] intValue]<=-600;
     });
     output.OnStopIO();
     NSDictionary *stopped=CFBridgingRelease(output.copyMeter());

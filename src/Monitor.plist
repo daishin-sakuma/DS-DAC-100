@@ -3,11 +3,11 @@
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>vu-monitor</string>
 <key>CFBundleIdentifier</key><string>local.dsdac100.vu-monitor</string>
-<key>CFBundleName</key><string>VU Monitor</string>
+<key>CFBundleName</key><string>Audio Meter</string>
 <key>CFBundleIconFile</key><string>MonitorIcon.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.3</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>0.3.4</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAudioCaptureUsageDescription</key><string>Macで再生中のシステムオーディオをVU・ピーク・クリップの表示にだけ使います。音声の保存や送信は行いません。</string>
