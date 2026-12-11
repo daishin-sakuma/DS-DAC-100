@@ -199,68 +199,41 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     (void)dirty;
     double width=NSWidth(self.bounds);
     BOOL on=self.state==NSControlStateValueOn;
-    NSPoint center=NSMakePoint(width/2,32);
-    NSRect washerBounds=NSMakeRect(center.x-9.4,center.y-9.4,18.8,18.8);
-    NSBezierPath *washer=[NSBezierPath bezierPathWithOvalInRect:washerBounds];
-    [NSGraphicsContext saveGraphicsState];
-    NSShadow *hardwareShadow=[NSShadow new];
-    hardwareShadow.shadowColor=[NSColor colorWithWhite:0 alpha:.52];
-    hardwareShadow.shadowBlurRadius=1.7;
-    hardwareShadow.shadowOffset=NSMakeSize(.5,-1.1);
-    [hardwareShadow set];
-    [rgb(0x4d4b45) setFill]; [washer fill];
-    [NSGraphicsContext restoreGraphicsState];
-    [[[NSGradient alloc] initWithStartingColor:rgb(0xf0ebe0) endingColor:rgb(0x6e6b63)]
-         drawInBezierPath:washer angle:90];
+    // A narrow cutout in the faceplate with the lever projecting out of the slot.
+    NSRect opening=NSMakeRect(width/2-4.7,21,9.4,22);
+    NSBezierPath *edge=[NSBezierPath bezierPathWithRoundedRect:opening xRadius:4.7 yRadius:4.7];
+    [[[NSGradient alloc] initWithColors:@[rgb(0x78766f),rgb(0xb9b6ad),rgb(0xe1ddd4)]]
+         drawInBezierPath:edge angle:90];
+    NSRect inset=NSInsetRect(opening,.65,.65);
+    NSBezierPath *well=[NSBezierPath bezierPathWithRoundedRect:inset xRadius:4 yRadius:4];
+    [[[NSGradient alloc] initWithColors:@[rgb(0x131312),rgb(0x282724),rgb(0x171716)]]
+         drawInBezierPath:well angle:0];
 
-    // The locknut, bevel and recessed pivot read as separate machined parts.
-    NSBezierPath *nut=[NSBezierPath bezierPath];
-    for (unsigned i=0;i<6;++i) {
-        NSPoint corner=polar(center,8.25,30+i*60);
-        if (i) [nut lineToPoint:corner]; else [nut moveToPoint:corner];
-    }
-    [nut closePath];
-    [[[NSGradient alloc] initWithStartingColor:rgb(0x69675f) endingColor:rgb(0xd7d2c6)]
-         drawInBezierPath:nut angle:25];
-    [nut setLineWidth:.4]; [rgb(0x77736a) setStroke]; [nut stroke];
-    NSBezierPath *bevel=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(washerBounds,3.3,3.3)];
-    [[[NSGradient alloc] initWithStartingColor:rgb(0xe9e5da) endingColor:rgb(0x777269)]
-         drawInBezierPath:bevel angle:90];
-    NSBezierPath *socket=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(washerBounds,4.5,4.5)];
-    [[[NSGradient alloc] initWithStartingColor:rgb(0x191916) endingColor:rgb(0x5b574e)]
-         drawInBezierPath:socket angle:85];
-
-    // The shaft stays on the vertical axis and tapers toward its exposed end.
-    double sign=on ? -1 : 1;
-    double rootY=center.y-sign*1.0, endY=center.y+sign*8.7;
-    NSBezierPath *shaft=[NSBezierPath bezierPath];
-    [shaft moveToPoint:NSMakePoint(center.x-2.7,rootY)];
-    [shaft lineToPoint:NSMakePoint(center.x-1.85,endY)];
-    [shaft lineToPoint:NSMakePoint(center.x+1.85,endY)];
-    [shaft lineToPoint:NSMakePoint(center.x+2.7,rootY)];
-    [shaft closePath];
+    double y=on ? 25.5 : 38.5;
+    double centerX=width/2;
+    NSRect shaftBounds=NSMakeRect(centerX-5.8,y-2.45,9.3,4.9);
+    NSBezierPath *shaft=[NSBezierPath bezierPathWithRoundedRect:shaftBounds xRadius:2.1 yRadius:2.1];
     [NSGraphicsContext saveGraphicsState];
-    NSShadow *shaftShadow=[NSShadow new];
-    shaftShadow.shadowColor=[NSColor colorWithWhite:0 alpha:.68];
-    shaftShadow.shadowBlurRadius=1.5;
-    shaftShadow.shadowOffset=NSMakeSize(1.4,-1.3);
-    [shaftShadow set];
-    [rgb(0x47443e) setFill]; [shaft fill];
+    NSShadow *shadow=[NSShadow new];
+    shadow.shadowColor=[NSColor colorWithWhite:0 alpha:.64];
+    shadow.shadowBlurRadius=1.65;
+    shadow.shadowOffset=NSMakeSize(.25,-1.2);
+    [shadow set];
+    [rgb(0x514e48) setFill]; [shaft fill];
     [NSGraphicsContext restoreGraphicsState];
-    [[[NSGradient alloc] initWithColors:@[rgb(0x727067),rgb(self.enabled ? 0xf0ede4 : 0xc1bdb3),
-                                          rgb(0xaaa69a),rgb(0x47463f)]]
-         drawInBezierPath:shaft angle:0];
-    NSRect end=NSMakeRect(center.x-2.4,endY-2.1,4.8,4.2);
-    NSBezierPath *tip=[NSBezierPath bezierPathWithOvalInRect:end];
-    [[[NSGradient alloc] initWithStartingColor:rgb(0xf2eee4) endingColor:rgb(0x939086)]
+    [[[NSGradient alloc] initWithColors:@[rgb(0x77746d),rgb(self.enabled ? 0xf4f1e8 : 0xc2bfb7),
+                                          rgb(0xb0ada5),rgb(0x595650)]]
+         drawInBezierPath:shaft angle:90];
+    NSBezierPath *tip=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(centerX-6.5,y-2.45,4.2,4.9)];
+    [[[NSGradient alloc] initWithStartingColor:rgb(0xece8de) endingColor:rgb(0xa19d93)]
          drawInBezierPath:tip angle:70];
-    [tip setLineWidth:.35]; [rgb(0x827f75) setStroke]; [tip stroke];
+    [tip setLineWidth:.3]; [rgb(0x837f76) setStroke]; [tip stroke];
 
     unsigned ink=self.enabled ? 0x373630 : 0x716e66;
     if (self.window.firstResponder==self && self.window.keyWindow) {
         [NSGraphicsContext saveGraphicsState];
         NSSetFocusRingStyle(NSFocusRingOnly);
-        [washer fill];
+        [edge fill];
         [NSGraphicsContext restoreGraphicsState];
     }
     text(self.title,NSMakeRect(0,0,width,10),8,ink,YES,NSTextAlignmentCenter);
