@@ -2,6 +2,8 @@
 
 enum { VUReferenceDBFS=-18, VUAlternateReferenceDBFS=-20, VUTrimMinDB=-30, VUTrimMaxDB=12 };
 
+enum { VUIndicatorHoldMS=80 };
+
 enum { VUReconstructionTaps=24, VUReconstructionPhases=4 };
 
 typedef struct {

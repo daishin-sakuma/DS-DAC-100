@@ -133,9 +133,9 @@ static void render(void *context,float *output,unsigned frames) {
     }
     unsigned lamps=0;
     for (unsigned c=0;c<2;++c) {
-        s->peakHold[c]=peaks[c]>=peakWarning ? s->rate/2 : (s->peakHold[c]>frames ? s->peakHold[c]-frames : 0);
-        s->clipHold[c]=clipped[c] ? s->rate*2 : (s->clipHold[c]>frames ? s->clipHold[c]-frames : 0);
-        s->overHold[c]=truePeak && peaks[c]>1.0+1e-9 ? s->rate*2 : (s->overHold[c]>frames ? s->overHold[c]-frames : 0);
+        s->peakHold[c]=peaks[c]>=peakWarning ? s->rate*VUIndicatorHoldMS/1000 : (s->peakHold[c]>frames ? s->peakHold[c]-frames : 0);
+        s->clipHold[c]=clipped[c] ? s->rate*VUIndicatorHoldMS/1000 : (s->clipHold[c]>frames ? s->clipHold[c]-frames : 0);
+        s->overHold[c]=truePeak && peaks[c]>1.0+1e-9 ? s->rate*VUIndicatorHoldMS/1000 : (s->overHold[c]>frames ? s->overHold[c]-frames : 0);
         if (s->peakHold[c]) lamps|=PeakLeft<<c;
         if (s->clipHold[c]) lamps|=ClipLeft<<c;
         if (s->overHold[c]) lamps|=OverLeft<<c;

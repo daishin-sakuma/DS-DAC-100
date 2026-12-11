@@ -11,6 +11,7 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
     MonitorReading reading={0};
     const float *input[]={left,right};
     double maximumEnergy=0;
+    unsigned lampHold=meter->rate*VUIndicatorHoldMS/1000;
     for (unsigned c=0;c<2;++c) {
         double energy=0;
         for (size_t i=0;i<frames;++i) {
@@ -24,9 +25,8 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
             if (truePeak) peak=vuStepPeak(&meter->meters[c],&meter->calibration,x,gain);
             else vuStep(&meter->meters[c],&meter->calibration,x,gain);
             bool lit[]={peak>=.8912509381337456,fullScale,truePeak && peak>1.0+1e-9,samplePeak>=.8912509381337456};
-            unsigned holds[]={meter->rate/2,meter->rate*2,meter->rate*2,meter->rate/2};
             for (unsigned k=0;k<4;++k) {
-                if (lit[k]) meter->clockHold[c][k]=holds[k];
+                if (lit[k]) meter->clockHold[c][k]=lampHold;
                 else if (meter->clockHold[c][k]) --meter->clockHold[c][k];
             }
             energy+=x*x;

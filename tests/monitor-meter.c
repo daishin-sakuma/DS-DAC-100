@@ -32,11 +32,19 @@ int main(void) {
         samples[i*2+1]=i ? 0 : 1;
     }
     vu=meter();
-    read=monitorMeasure(&vu,samples,samples+1,frames-1,2,-30,VUReferenceDBFS,false);
+    read=monitorMeasure(&vu,samples,samples+1,2048,2,-30,VUReferenceDBFS,false);
     assert(read.peakMask==2 && read.clipMask==2 && read.overMask==0);
     vu=meter();
-    read=monitorMeasure(&vu,samples,samples+1,frames-1,2,-30,VUReferenceDBFS,true);
+    read=monitorMeasure(&vu,samples,samples+1,2048,2,-30,VUReferenceDBFS,true);
     assert((read.overMask&1)==1 && read.clipMask==2 && read.peakMask==3 && read.samplePeakMask==2);
+    MonitorMeter flash=meter();
+    float impulse=1;
+    read=monitorMeasure(&flash,&impulse,NULL,1,1,0,VUReferenceDBFS,false);
+    assert(read.peakMask==1 && read.clipMask==1);
+    read=monitorMeasure(&flash,NULL,NULL,3840-1,1,0,VUReferenceDBFS,false);
+    assert(read.peakMask==1 && read.clipMask==1);
+    read=monitorMeasure(&flash,NULL,NULL,1,1,0,VUReferenceDBFS,false);
+    assert(!read.peakMask && !read.clipMask);
     for (unsigned i=0;i<5;++i) read=monitorMeasure(&vu,NULL,NULL,frames,1,0,VUReferenceDBFS,true);
     assert(!read.signal && !read.clipMask && !read.peakMask && !read.overMask);
     vu=meter();
