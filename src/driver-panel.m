@@ -65,6 +65,7 @@ static NSImage *heroIcon(NSString *name, CGFloat size) {
 @property(nonatomic) BOOL selected;
 @property BOOL ghost;
 @property BOOL hovered;
+@property BOOL tracksHover;
 @property NSTrackingArea *hoverArea;
 @end
 
@@ -86,7 +87,7 @@ static NSImage *heroIcon(NSString *name, CGFloat size) {
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (self.hoverArea) [self removeTrackingArea:self.hoverArea];
-    if (!self.ghost) return;
+    if (!self.ghost && !self.tracksHover) return;
     self.hoverArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect
         options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
         owner:self userInfo:nil];
@@ -138,6 +139,61 @@ static PanelButton *panelIconButton(NSString *icon, NSString *fallback, id targe
     return button;
 }
 
+@interface PanelSegmentButton : PanelButton
+@end
+
+@implementation PanelSegmentButton
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect shape = NSInsetRect(self.bounds, 1, 1);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:shape xRadius:5 yRadius:5];
+    if (self.selected || self.hovered || self.highlighted) {
+        [panelColor(self.selected ? surface : border) setFill];
+        [path fill];
+    }
+    if (self.selected || (self.window.isKeyWindow && self.window.firstResponder == self)) {
+        BOOL focused = self.window.isKeyWindow && self.window.firstResponder == self;
+        [panelColor(focused ? secondary : border) setStroke];
+        path.lineWidth = focused ? 1.5 : 1;
+        [path stroke];
+    }
+    NSDictionary *style = @{
+        NSFontAttributeName:self.font,
+        NSForegroundColorAttributeName:panelColor(self.selected || self.hovered ? foreground : secondary)
+    };
+    NSSize text = [self.title sizeWithAttributes:style];
+    [self.title drawAtPoint:NSMakePoint(NSMidX(self.bounds)-text.width/2,
+        NSMidY(self.bounds)-text.height/2) withAttributes:style];
+}
+- (BOOL)becomeFirstResponder {
+    BOOL result = [super becomeFirstResponder];
+    self.needsDisplay = YES;
+    return result;
+}
+- (BOOL)resignFirstResponder {
+    BOOL result = [super resignFirstResponder];
+    self.needsDisplay = YES;
+    return result;
+}
+- (void)keyDown:(NSEvent *)event {
+    NSString *characters = event.charactersIgnoringModifiers;
+    unichar key = characters.length ? [characters characterAtIndex:0] : 0;
+    NSArray<PanelButton *> *buttons = [(NSStackView *)self.superview arrangedSubviews];
+    NSInteger count = buttons.count;
+    NSInteger next = self.tag;
+    switch (key) {
+        case NSLeftArrowFunctionKey: next = (next + count - 1) % count; break;
+        case NSRightArrowFunctionKey: next = (next + 1) % count; break;
+        case NSHomeFunctionKey: next = 0; break;
+        case NSEndFunctionKey: next = count - 1; break;
+        default: [super keyDown:event]; return;
+    }
+    PanelButton *button = buttons[next];
+    [self.window makeFirstResponder:button];
+    [button performClick:nil];
+}
+@end
+
 @interface PanelSegments : NSControl
 @property(nonatomic) NSInteger selectedSegment;
 @property NSArray<PanelButton *> *buttons;
@@ -151,8 +207,16 @@ static PanelButton *panelIconButton(NSString *icon, NSString *fallback, id targe
     if (!self) return nil;
     NSMutableArray<PanelButton *> *buttons = [NSMutableArray array];
     for (NSString *label in labels) {
-        PanelButton *button = panelButton(label, self, @selector(selectButton:));
+        PanelSegmentButton *button = [[PanelSegmentButton alloc] initWithFrame:NSZeroRect];
+        button.title = label;
+        button.font = panelFont(12, NSFontWeightMedium);
+        button.target = self;
+        button.action = @selector(selectButton:);
+        button.bordered = NO;
+        button.tracksHover = YES;
+        button.focusRingType = NSFocusRingTypeNone;
         [button setButtonType:NSButtonTypeToggle];
+        [button.heightAnchor constraintEqualToConstant:26].active = YES;
         button.tag = buttons.count;
         CGFloat width = ceil([label sizeWithAttributes:@{NSFontAttributeName:button.font}].width) + 16;
         [button.widthAnchor constraintEqualToConstant:width].active = YES;
@@ -161,7 +225,7 @@ static PanelButton *panelIconButton(NSString *icon, NSString *fallback, id targe
     self.buttons = buttons;
     self.stack = [NSStackView stackViewWithViews:buttons];
     self.stack.spacing = 2;
-    self.stack.edgeInsets = NSEdgeInsetsMake(2, 2, 2, 2);
+    self.stack.edgeInsets = NSEdgeInsetsMake(3, 3, 3, 3);
     self.stack.translatesAutoresizingMaskIntoConstraints = NO;
     surfaceStyle(self, muted, 7, 0);
     [self addSubview:self.stack];
@@ -182,6 +246,56 @@ static PanelButton *panelIconButton(NSString *icon, NSString *fallback, id targe
 - (void)selectButton:(PanelButton *)sender {
     self.selectedSegment = sender.tag;
     [self sendAction:self.action to:self.target];
+}
+@end
+
+@interface PanelSelect : NSPopUpButton
+@end
+
+@implementation PanelSelect
+- (NSSize)intrinsicContentSize {
+    CGFloat width = 85;
+    NSDictionary *style = @{NSFontAttributeName:self.font ?: panelFont(13, NSFontWeightMedium)};
+    for (NSMenuItem *item in self.itemArray)
+        width = MAX(width, ceil([item.title sizeWithAttributes:style].width)+38);
+    return NSMakeSize(width, 28);
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect frame = NSInsetRect(self.bounds, .5, .5);
+    NSBezierPath *well = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:6 yRadius:6];
+    [panelColor(self.highlighted ? muted : surface) setFill];
+    [well fill];
+    BOOL focused = self.window.isKeyWindow && self.window.firstResponder == self;
+    [panelColor(focused ? secondary : border) setStroke];
+    [well stroke];
+    NSDictionary *style = @{NSFontAttributeName:self.font ?: panelFont(13, NSFontWeightMedium),
+                             NSForegroundColorAttributeName:panelColor(foreground)};
+    NSString *title = self.titleOfSelectedItem ?: @"";
+    [title drawAtPoint:NSMakePoint(NSMinX(frame)+9, NSMidY(frame)-[title sizeWithAttributes:style].height/2)
+        withAttributes:style];
+    static NSImage *chevron;
+    if (!chevron) {
+        NSImage *source = heroIcon(@"chevron-down", 13);
+        chevron = [NSImage imageWithSize:NSMakeSize(13, 13) flipped:NO drawingHandler:^BOOL(NSRect rect) {
+            [source drawInRect:rect];
+            [panelColor(secondary) setFill];
+            NSRectFillUsingOperation(rect, NSCompositingOperationSourceIn);
+            return YES;
+        }];
+    }
+    [chevron drawInRect:NSMakeRect(NSMaxX(frame)-22, NSMidY(frame)-6.5, 13, 13)
+              fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+}
+- (BOOL)becomeFirstResponder {
+    BOOL result = [super becomeFirstResponder];
+    self.needsDisplay = YES;
+    return result;
+}
+- (BOOL)resignFirstResponder {
+    BOOL result = [super resignFirstResponder];
+    self.needsDisplay = YES;
+    return result;
 }
 @end
 
@@ -465,6 +579,7 @@ static BOOL gainFilter(NSInteger type) {
 @property NSInteger equalizerBand;
 @property EQResponseView *equalizerGraph;
 @property NSTextField *equalizerReadout;
+@property PanelSegments *equalizerTabs;
 @property double halRate;
 @property NSString *query;
 @property NSTextField *status;
@@ -764,7 +879,9 @@ static BOOL gainFilter(NSInteger type) {
         return;
     }
     self.equalizerBand = selector.selectedSegment;
+    BOOL retainFocus = [selector.buttons containsObject:(id)self.window.firstResponder];
     [self render];
+    if (retainFocus) [self.window makeFirstResponder:self.equalizerTabs.buttons[self.equalizerBand]];
 }
 
 - (void)addEqualizerGraph {
@@ -795,6 +912,7 @@ static BOOL gainFilter(NSInteger type) {
     self.equalizerReadout = textLabel(@"", 11, NSFontWeightMedium);
     self.equalizerReadout.textColor = panelColor(foreground);
     PanelSegments *tabs = [[PanelSegments alloc] initWithLabels:@[@"バンド 1", @"バンド 2", @"バンド 3", @"バンド 4", @"バンド 5"]];
+    self.equalizerTabs = tabs;
     tabs.target = self;
     tabs.action = @selector(chooseEqualizerBand:);
     tabs.selectedSegment = self.equalizerBand;
@@ -816,6 +934,7 @@ static BOOL gainFilter(NSInteger type) {
     [self.sliders removeAllObjects];
     self.equalizerGraph = nil;
     self.equalizerReadout = nil;
+    self.equalizerTabs = nil;
     for (NSButton *button in self.navigation) {
         BOOL selected = !self.query.length && [button.title isEqual:self.group];
         button.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
@@ -861,7 +980,8 @@ static BOOL gainFilter(NSInteger type) {
                 if (index != NSNotFound) choice.selectedSegment = index;
                 editor = choice;
             } else {
-                NSPopUpButton *choice = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+                PanelSelect *choice = [[PanelSelect alloc] initWithFrame:NSZeroRect pullsDown:NO];
+                choice.focusRingType = NSFocusRingTypeNone;
                 [choice addItemsWithTitles:labels];
                 choice.font = panelFont(13, NSFontWeightMedium);
                 if (index != NSNotFound) [choice selectItemAtIndex:index];
