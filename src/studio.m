@@ -317,7 +317,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
 
 @interface Studio : NSObject <NSApplicationDelegate,NSWindowDelegate>
 @property NSWindow *window,*settingsWindow;
-@property PanelButton *openButton,*startButton,*stopButton;
+@property PanelButton *openButton,*startButton,*stopButton,*profileButton;
 @property NSButton *match;
 @property NSTextField *status,*detailStatus;
 @property FrontPanel *panel;
@@ -358,7 +358,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     NSInteger savedTransfer=[defaults integerForKey:@"TransferIndex"];
     if (savedTransfer>=0 && savedTransfer<self.transfer.numberOfItems) [self.transfer selectItemAtIndex:savedTransfer];
     if ([defaults objectForKey:@"Match"]) self.match.state=[defaults boolForKey:@"Match"];
-    self.panel=[[FrontPanel alloc] initWithFrame:NSMakeRect(0,0,688,365)];
+    self.panel=[[FrontPanel alloc] initWithFrame:NSMakeRect(0,0,820,213)];
     self.panel.volume.target=self;
     self.panel.volume.action=@selector(volumeChanged:);
     if ([defaults objectForKey:@"VolumeDB"]) self.panel.volume.decibels=[defaults doubleForKey:@"VolumeDB"];
@@ -367,21 +367,22 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     self.graph=[ResponseView new];
     self.frequency=[ResponseView new];
     NSButton *preview=button(@"応答を表示",self,@selector(preview:));
-    NSStackView *controls=stack(@[self.openButton,self.startButton,self.stopButton,label(@"出力"),self.rate,
-        self.selection,panelButton(@"詳細設定", @"⋯",self,@selector(showSettings:))],NSUserInterfaceLayoutOrientationHorizontal,9);
+    self.profileButton=panelButton(@"比較", @"A",self,@selector(toggleProfile:));
+    NSStackView *controls=stack(@[self.openButton,self.startButton,self.stopButton,self.profileButton,
+        panelButton(@"設定", @"⋯",self,@selector(showSettings:))],NSUserInterfaceLayoutOrientationHorizontal,7);
     NSStackView *forms=stack(@[stack(@[label(@"プロファイル A"),self.settings[0].view],NSUserInterfaceLayoutOrientationVertical,7),
         stack(@[label(@"プロファイル B"),self.settings[1].view],NSUserInterfaceLayoutOrientationVertical,7)],
         NSUserInterfaceLayoutOrientationHorizontal,26);
-    NSStackView *details=stack(@[forms,stack(@[label(@"USB転送"),self.transfer,self.match,preview],NSUserInterfaceLayoutOrientationHorizontal,12),
+    NSStackView *details=stack(@[stack(@[label(@"出力"),self.rate,label(@"比較"),self.selection],
+             NSUserInterfaceLayoutOrientationHorizontal,8),forms,stack(@[label(@"USB転送"),self.transfer,self.match,preview],NSUserInterfaceLayoutOrientationHorizontal,12),
         label(@"インパルス応答（中央が入力時刻）"),self.graph,label(@"周波数応答（0 Hzから出力ナイキスト、−100〜+20 dB）"),
         self.frequency,self.detailStatus],NSUserInterfaceLayoutOrientationVertical,7);
     details.edgeInsets=NSEdgeInsetsMake(14,14,14,14);
     controls.translatesAutoresizingMaskIntoConstraints=NO;
-    controls.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     [self.panel addSubview:controls];
     [NSLayoutConstraint activateConstraints:@[
-        [controls.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:25],
-        [controls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-29]
+        [controls.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:557],
+        [controls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-22]
     ]];
     for (NSView *v in @[self.graph,self.frequency,self.detailStatus]) {
         [v.widthAnchor constraintEqualToConstant:660].active=YES;
@@ -512,8 +513,15 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
         self.startButton.enabled=YES;
     }];
 }
+- (void)toggleProfile:(id)sender {
+    (void)sender;
+    self.selection.selectedSegment=1-self.selection.selectedSegment;
+    [self select:nil];
+}
 - (void)select:(id)sender {
     (void)sender;
+    self.profileButton.engraving=self.selection.selectedSegment ? @"B" : @"A";
+    [self.profileButton setNeedsDisplay:YES];
     if (self.session) atomic_store(&self.session->selected,(unsigned)self.selection.selectedSegment);
 }
 - (void)preview:(id)sender {
@@ -593,6 +601,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     self.stopButton.enabled=YES;
     BOOL dsd=[url.pathExtension.lowercaseString isEqualToString:@"dsf"];
     self.selection.enabled=!dsd;
+    self.profileButton.enabled=!dsd;
     self.panel.track=url.lastPathComponent;
     self.panel.nativeDSD=dsd;
     self.panel.volume.enabled=!dsd;
@@ -664,6 +673,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
             self.openButton.enabled=self.startButton.enabled=YES;
             self.stopButton.enabled=NO;
             self.selection.enabled=YES;
+            self.profileButton.enabled=YES;
             if (self.terminating) [NSApp replyToApplicationShouldTerminate:YES];
         });
     }});
