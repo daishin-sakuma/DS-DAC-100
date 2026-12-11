@@ -112,3 +112,15 @@ PCM LEVEL ノブは上下にドラッグ、スクロール、矢印キーで操�
 左右の VU の針と PEAK／TP、CLIP は独立している。PEAK／TP は −1 dBFS／dBTP 以上で黄、TP は 0 dBTP 超で赤。VU Monitor の **CLIP** は、取り込んだ PCM がフルスケールに達したことを示す。システムミックスより前のクリッピングや、DAC のアナログ出力の飽和は測れない。Core Audio を経由しない Studio の直接 USB 再生も対象外。
 
 `make check-monitor` で左右の校正、ゲイン、ピーク検出、フルスケール表示、True Peak 推定と入力サンプルが書き換わらないことを試験できる。
+
+
+## ほかの Mac で使う・配布する
+
+`make app-zips` はアイコンを含むユニバーサルアプリをビルドし、`dist/DSDAC-Studio.zip` と `dist/VU-Monitor.zip` を作る。受け取った Mac で ZIP を解凍し、取り出した `.app` を「アプリケーション」フォルダへ移動して開く。
+
+| アプリ | 初回の準備 |
+| --- | --- |
+| DSDAC Studio | Intel は Catalina 10.15 以降、Apple シリコンは Big Sur 11 以降がビルド対象。使用する Mac に DS-DAC-100 用のドライバを入れ、USB で本体を接続する。アプリ ZIP にドライバと KORG のファームウェアは入っていない。 |
+| VU Monitor | Intel・Apple シリコンともに macOS 14.2 以降。初回にシステムオーディオの収録を許可する。 |
+
+ローカルビルドはアドホック署名で作成する。信頼できる相手から受け取った試用版を Gatekeeper が保留した場合は、[Apple の「Mac でアプリを安全に開く」](https://support.apple.com/ja-jp/102445)を参照。不特定多数への配布用は Developer ID Application で署名し、Apple の公証を行う。ドライバのインストーラを配布する場合は、Developer ID Installer と、同梱する KORG ファームウェアの再配布条件も別途確認する。[Apple の配布と公証の手順](https://developer.apple.com/jp/documentation/security/notarizing-macos-software-before-distribution)

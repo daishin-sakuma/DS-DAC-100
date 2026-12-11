@@ -48,7 +48,7 @@ STUDIO = dist/DSDAC Studio.app
 studio: build/dsdac-studio
 	mkdir -p "$(STUDIO)/Contents/MacOS" "$(STUDIO)/Contents/Resources"
 	cp src/Studio.plist "$(STUDIO)/Contents/Info.plist"
-	cp assets/FrontFace.png assets/SwitchLevers.png "$(STUDIO)/Contents/Resources/"
+	cp assets/FrontFace.png assets/SwitchLevers.png assets/StudioIcon.icns "$(STUDIO)/Contents/Resources/"
 	cp build/dsdac-studio "$(STUDIO)/Contents/MacOS/"
 	codesign --force --sign - "$(STUDIO)"
 	codesign --verify --strict --all-architectures "$(STUDIO)"
@@ -70,7 +70,7 @@ MONITOR_ARCHS = -arch arm64 -arch x86_64 -mmacosx-version-min=14.2
 monitor: build/vu-monitor
 	mkdir -p "$(MONITOR)/Contents/MacOS" "$(MONITOR)/Contents/Resources"
 	cp src/Monitor.plist "$(MONITOR)/Contents/Info.plist"
-	cp assets/FrontFace.png assets/SwitchLevers.png "$(MONITOR)/Contents/Resources/"
+	cp assets/FrontFace.png assets/SwitchLevers.png assets/MonitorIcon.icns "$(MONITOR)/Contents/Resources/"
 	cp build/vu-monitor "$(MONITOR)/Contents/MacOS/"
 	codesign --force --sign - "$(MONITOR)"
 	codesign --verify --strict --all-architectures "$(MONITOR)"
@@ -83,3 +83,9 @@ build/vu-monitor: src/system-monitor.m src/monitor-meter.c src/monitor-meter.h s
 check-monitor: monitor
 	xcrun clang $(MONITOR_ARCHS) -O3 -Wall -Wextra -Werror tests/monitor-meter.c src/monitor-meter.c src/vu-meter.c -o build/test-monitor-meter
 	build/test-monitor-meter
+
+
+.PHONY: app-zips
+app-zips: studio monitor
+	ditto -c -k --sequesterRsrc --keepParent "$(STUDIO)" dist/DSDAC-Studio.zip
+	ditto -c -k --sequesterRsrc --keepParent "$(MONITOR)" dist/VU-Monitor.zip
