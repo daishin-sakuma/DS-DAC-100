@@ -178,22 +178,52 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     (void)dirty;
     double width=NSWidth(self.bounds);
     BOOL on=self.state==NSControlStateValueOn;
-    NSRect slot=NSMakeRect((width-30)/2,13,30,13);
-    NSBezierPath *recess=[NSBezierPath bezierPathWithRoundedRect:slot xRadius:3 yRadius:3];
-    [rgb(self.enabled ? 0x55534d : 0x838078) setFill]; [recess fill];
-    NSRect lever=NSMakeRect(NSMinX(slot)+(on ? 16 : 2),NSMinY(slot)+2,12,9);
-    NSBezierPath *metal=[NSBezierPath bezierPathWithRoundedRect:lever xRadius:1.5 yRadius:1.5];
-    [[[NSGradient alloc] initWithStartingColor:rgb(0xbab8b0) endingColor:rgb(0x77746d)]
-         drawInBezierPath:metal angle:90];
+    NSPoint center=NSMakePoint(width/2,20);
+    NSRect collarBounds=NSMakeRect(center.x-8.5,center.y-8.5,17,17);
+    NSBezierPath *gasket=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(collarBounds,-.8,-.8)];
+    [rgb(0x3b3a36) setFill]; [gasket fill];
+
+    // A shallow knurled retaining nut, with a separate cup and pivot underneath the lever.
+    NSBezierPath *collar=[NSBezierPath bezierPath];
+    for (unsigned i=0;i<48;++i) {
+        NSPoint p=polar(center,i%2 ? 7.8 : 8.5,i*360.0/48);
+        if (i) [collar lineToPoint:p]; else [collar moveToPoint:p];
+    }
+    [collar closePath];
+    [[[NSGradient alloc] initWithStartingColor:rgb(0xe4e0d6) endingColor:rgb(0x77756e)]
+         drawInBezierPath:collar angle:90];
+    NSBezierPath *seat=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(collarBounds,2.1,2.1)];
+    [[[NSGradient alloc] initWithStartingColor:rgb(0x504f48) endingColor:rgb(0xd9d4c8)]
+         drawInBezierPath:seat angle:90];
+    NSBezierPath *cup=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(collarBounds,3.5,3.5)];
+    [rgb(0x35342f) setFill]; [cup fill];
+
+    CGFloat direction=on ? 1 : -1;
+    NSRect leverBounds=NSMakeRect(center.x+(on ? -2.5 : -12),center.y-3.25,14.5,6.5);
+    NSBezierPath *lever=[NSBezierPath bezierPathWithRoundedRect:leverBounds xRadius:3.2 yRadius:3.2];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow=[NSShadow new];
+    shadow.shadowColor=[NSColor colorWithWhite:0 alpha:.5];
+    shadow.shadowBlurRadius=2;
+    shadow.shadowOffset=NSMakeSize(direction*.7,-1);
+    [shadow set];
+    [rgb(0x66645c) setFill]; [lever fill];
+    [NSGraphicsContext restoreGraphicsState];
+    [[[NSGradient alloc] initWithStartingColor:rgb(self.enabled ? 0xe8e5dc : 0xc3bfb5)
+                                   endingColor:rgb(0x89867d)] drawInBezierPath:lever angle:90];
+    NSRect tip=NSMakeRect(center.x+direction*9-2.8,center.y-2.8,5.6,5.6);
+    [[[NSGradient alloc] initWithStartingColor:rgb(0xf0ede3) endingColor:rgb(0xa9a69a)]
+         drawInBezierPath:[NSBezierPath bezierPathWithOvalInRect:tip] angle:65];
+
     unsigned ink=self.enabled ? 0x373630 : 0x716e66;
     if (self.window.firstResponder==self && self.window.keyWindow) {
         [NSGraphicsContext saveGraphicsState];
         NSSetFocusRingStyle(NSFocusRingOnly);
-        [recess fill];
+        [gasket fill];
         [NSGraphicsContext restoreGraphicsState];
     }
-    text(self.title,NSMakeRect(0,1,width,11),8,ink,YES,NSTextAlignmentCenter);
-    text(on ? self.onLabel : self.offLabel,NSMakeRect(0,27,width,12),8,ink,YES,NSTextAlignmentCenter);
+    text(self.title,NSMakeRect(0,0,width,10),8,ink,YES,NSTextAlignmentCenter);
+    text(on ? self.onLabel : self.offLabel,NSMakeRect(0,31,width,10),8,ink,YES,NSTextAlignmentCenter);
 }
 @end
 
