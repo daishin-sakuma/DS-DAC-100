@@ -164,7 +164,7 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 @end
 
 @implementation PanelToggle
-- (NSSize)intrinsicContentSize { return NSMakeSize(45,41); }
+- (NSSize)intrinsicContentSize { return NSMakeSize(45,55); }
 - (BOOL)isFlipped { return YES; }
 - (void)setState:(NSControlStateValue)state {
     [super setState:state];
@@ -174,11 +174,32 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     [super setEnabled:enabled];
     [self setNeedsDisplay:YES];
 }
+- (void)selectUpperPosition:(BOOL)upper {
+    if (!self.enabled) return;
+    NSControlStateValue requested=upper ? NSControlStateValueOn : NSControlStateValueOff;
+    if (self.state==requested) return;
+    self.state=requested;
+    [self sendAction:self.action to:self.target];
+}
+- (void)mouseDown:(NSEvent *)event {
+    if (!self.enabled) return;
+    CGFloat y=[self convertPoint:event.locationInWindow fromView:nil].y;
+    if (y>=21 && y<=43) { [super mouseDown:event]; return; }
+    [self.window makeFirstResponder:self];
+    [self selectUpperPosition:y<21];
+}
+- (void)keyDown:(NSEvent *)event {
+    if (event.keyCode==126 || event.keyCode==125) {
+        [self selectUpperPosition:event.keyCode==126];
+        return;
+    }
+    [super keyDown:event];
+}
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     double width=NSWidth(self.bounds);
     BOOL on=self.state==NSControlStateValueOn;
-    NSPoint center=NSMakePoint(width/2,20);
+    NSPoint center=NSMakePoint(width/2,32);
     NSRect collarBounds=NSMakeRect(center.x-8.5,center.y-8.5,17,17);
     NSBezierPath *gasket=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(collarBounds,-.8,-.8)];
     [rgb(0x3b3a36) setFill]; [gasket fill];
@@ -198,20 +219,21 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     NSBezierPath *cup=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(collarBounds,3.5,3.5)];
     [rgb(0x35342f) setFill]; [cup fill];
 
-    CGFloat direction=on ? 1 : -1;
-    NSRect leverBounds=NSMakeRect(center.x+(on ? -2.5 : -12),center.y-3.25,14.5,6.5);
+    // Flipped view: the positive/front-panel ON position points toward the top.
+    CGFloat direction=on ? -1 : 1;
+    NSRect leverBounds=NSMakeRect(center.x-3.25,center.y+(on ? -11 : -2),6.5,13);
     NSBezierPath *lever=[NSBezierPath bezierPathWithRoundedRect:leverBounds xRadius:3.2 yRadius:3.2];
     [NSGraphicsContext saveGraphicsState];
     NSShadow *shadow=[NSShadow new];
     shadow.shadowColor=[NSColor colorWithWhite:0 alpha:.5];
     shadow.shadowBlurRadius=2;
-    shadow.shadowOffset=NSMakeSize(direction*.7,-1);
+    shadow.shadowOffset=NSMakeSize(.7,-1.2);
     [shadow set];
     [rgb(0x66645c) setFill]; [lever fill];
     [NSGraphicsContext restoreGraphicsState];
     [[[NSGradient alloc] initWithStartingColor:rgb(self.enabled ? 0xe8e5dc : 0xc3bfb5)
                                    endingColor:rgb(0x89867d)] drawInBezierPath:lever angle:90];
-    NSRect tip=NSMakeRect(center.x+direction*9-2.8,center.y-2.8,5.6,5.6);
+    NSRect tip=NSMakeRect(center.x-2.8,center.y+direction*8.2-2.8,5.6,5.6);
     [[[NSGradient alloc] initWithStartingColor:rgb(0xf0ede3) endingColor:rgb(0xa9a69a)]
          drawInBezierPath:[NSBezierPath bezierPathWithOvalInRect:tip] angle:65];
 
@@ -223,7 +245,8 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
         [NSGraphicsContext restoreGraphicsState];
     }
     text(self.title,NSMakeRect(0,0,width,10),8,ink,YES,NSTextAlignmentCenter);
-    text(on ? self.onLabel : self.offLabel,NSMakeRect(0,31,width,10),8,ink,YES,NSTextAlignmentCenter);
+    text(self.onLabel,NSMakeRect(0,10,width,10),8,ink,YES,NSTextAlignmentCenter);
+    text(self.offLabel,NSMakeRect(0,44,width,10),8,ink,YES,NSTextAlignmentCenter);
 }
 @end
 
