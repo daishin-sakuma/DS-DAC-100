@@ -1,0 +1,50 @@
+#import <Foundation/Foundation.h>
+#import <CoreAudio/AudioServerPlugIn.h>
+#include <unistd.h>
+
+static OSStatus changed(AudioServerPlugInHostRef h, AudioObjectID obj, UInt32 n,
+                        const AudioObjectPropertyAddress *addr) { return noErr; }
+static AudioObjectID child(AudioServerPlugInDriverRef driver, AudioObjectID obj,
+                           UInt32 selector,UInt32 scope) {
+    UInt32 bytes=0;
+    AudioObjectID id=0;
+    AudioObjectPropertyAddress addr={selector,scope,0};
+    OSStatus status=(*driver)->GetPropertyData(driver,obj,0,&addr,0,NULL,sizeof id,&bytes,&id);
+    return bytes==sizeof id && status==0 ? id : 0;
+}
+
+int main(int argc,char **argv) {
+    @autoreleasepool {
+        if (argc!=2) return 2;
+        NSString *path=[@(argv[1]) stringByStandardizingPath];
+        NSBundle *bundle=[NSBundle bundleWithPath:[path isAbsolutePath] ? path :
+            [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:path]];
+        if (![bundle load]) return 1;
+        CFBundleRef cf=CFBundleGetBundleWithIdentifier(CFSTR("local.dsdac100.driver"));
+        if (!cf) return 1;
+        void *(*factory)(CFAllocatorRef,CFUUIDRef)=CFBundleGetFunctionPointerForName(cf,CFSTR("DSDACFactory"));
+        AudioServerPlugInDriverRef driver=factory ? factory(NULL,kAudioServerPlugInTypeUUID) : NULL;
+        static AudioServerPlugInHostInterface host={.PropertiesChanged=changed};
+        if (!driver || (*driver)->Initialize(driver,&host)) return 1;
+        AudioObjectID device=0;
+        for (int i=0;i<50 && !device;++i) {
+            usleep(20000);
+            device=child(driver,kAudioObjectPlugInObject,kAudioPlugInPropertyDeviceList,kAudioObjectPropertyScopeGlobal);
+        }
+        AudioObjectID stream=child(driver,device,kAudioDevicePropertyStreams,kAudioObjectPropertyScopeOutput);
+        if (!device || !stream) {fprintf(stderr,"HAL device/stream absent\n");return 1;}
+        OSStatus status=(*driver)->StartIO(driver,device,1);
+        if (status) {fprintf(stderr,"HAL StartIO: %d\n",(int)status);return 1;}
+        float samples[960]={0};
+        AudioServerPlugInIOCycleInfo cycle={0};
+        for (int i=0;i<100 && !status;++i) {
+            cycle.mOutputTime.mSampleTime=i*480;
+            status=(*driver)->DoIOOperation(driver,device,stream,1,kAudioServerPlugInIOOperationWriteMix,
+                                           480,&cycle,samples,NULL);
+            usleep(10000);
+        }
+        OSStatus stopped=(*driver)->StopIO(driver,device,1);
+        printf("HAL device %u stream %u write %d stop %d\n",device,stream,(int)status,(int)stopped);
+        return status || stopped;
+    }
+}

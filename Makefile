@@ -1,0 +1,44 @@
+ARCHS = -arch arm64 -arch x86_64 -mmacosx-version-min=11.0
+OBJC = xcrun clang -Wall -Wextra -Werror -fobjc-arc $(ARCHS)
+USB = -framework Foundation -framework IOKit -framework IOUSBHost
+all: build/probe build/bootstrap build/test-stream build/play-file
+
+build/probe: src/probe.m
+	@mkdir -p build
+	$(OBJC) $(USB) $< -o $@
+	codesign --force --sign - $@
+
+build/bootstrap: src/bootstrap.m src/usb.m
+	@mkdir -p build
+	$(OBJC) $(USB) $^ -o $@
+	codesign --force --sign - $@
+
+build/test-stream: src/test-stream.m src/usb.m src/playback.m src/playback.h
+	@mkdir -p build
+	$(OBJC) $(USB) $(filter %.m,$^) -o $@
+	codesign --force --sign - $@
+
+build/play-file: src/play-file.m src/dsf.m src/usb.m src/playback.m src/playback.h
+	@mkdir -p build
+	$(OBJC) $(USB) -framework AudioToolbox $(filter %.m,$^) -o $@
+	codesign --force --sign - $@
+
+build/test-system: src/test-system.c
+	@mkdir -p build
+	xcrun clang $(ARCHS) -framework CoreFoundation -framework CoreAudio $< -o $@
+
+build/test-hal: src/test-hal.m
+	@mkdir -p build
+	$(OBJC) -Wno-unused-parameter -framework Foundation -framework CoreAudio $< -o $@
+
+.PHONY: package
+package: all
+	scripts/package.sh
+	install -m 755 build/play-file dist/DSF/play-file
+
+.PHONY: check
+check: package
+	$(OBJC) $(USB) tests/playback.m src/usb.m -o build/test-playback
+	xcrun clang++ -std=c++17 -fobjc-arc $(ARCHS) -Ibuild/libASPL/include tests/reconnect.mm $(filter-out build/obj/dac_entry.o build/obj/playback.o build/obj/usb.o,$(wildcard build/obj/*.o)) $(USB) -framework CoreAudio -framework Accelerate -o build/test-reconnect
+	build/test-playback
+	build/test-reconnect

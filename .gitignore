@@ -1,0 +1,7 @@
+.DS_Store
+/build/
+/*.dmg
+/dist/*
+!/dist/DSF/
+/dist/DSF/*
+!/dist/DSF/DSFを再生.command

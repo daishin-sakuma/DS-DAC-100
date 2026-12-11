@@ -1,0 +1,30 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+scripts/firmware.sh
+lib=build/libASPL
+revision=633e0f70203edd87d320fc5a3cae901e1363aac5
+if [[ ! -d "$lib/.git" ]]; then
+    git clone https://github.com/gavv/libASPL.git "$lib"
+    git -C "$lib" checkout --detach "$revision"
+fi
+[[ $(git -C "$lib" rev-parse HEAD) == "$revision" ]]
+d=build/DSDAC.driver/Contents
+mkdir -p "$d/MacOS" "$d/Resources" build/obj
+arch=(-arch arm64 -arch x86_64 -mmacosx-version-min=11.0)
+for f in "$lib"/src/*.cpp; do
+    o=build/obj/$(basename "$f" .cpp).o
+    if [[ ! -f "$o" || "$f" -nt "$o" ]]; then
+        xcrun clang++ -O2 -std=c++17 "${arch[@]}" -I"$lib/include" -c "$f" -o "$o"
+    fi
+done
+for f in usb playback; do
+    xcrun clang -O2 -fobjc-arc "${arch[@]}" -c "src/$f.m" -o "build/obj/$f.o"
+done
+xcrun clang++ -O2 -std=c++17 -fobjc-arc "${arch[@]}" -I"$lib/include" -c src/driver.mm -o build/obj/dac_entry.o
+xcrun clang++ -bundle "${arch[@]}" build/obj/*.o -framework Foundation -framework IOKit -framework IOUSBHost -framework CoreAudio -framework Accelerate -o "$d/MacOS/DSDAC"
+cp src/Info.plist "$d/"
+cp build/resources/KORGUA "$d/Resources/"
+cp "$lib"/LICENSE* "$d/Resources/"
+codesign --force --sign - build/DSDAC.driver
+codesign --verify --strict --all-architectures build/DSDAC.driver
