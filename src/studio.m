@@ -364,10 +364,12 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     NSInteger savedTransfer=[defaults integerForKey:@"TransferIndex"];
     if (savedTransfer>=0 && savedTransfer<self.transfer.numberOfItems) [self.transfer selectItemAtIndex:savedTransfer];
     if ([defaults objectForKey:@"Match"]) self.match.state=[defaults boolForKey:@"Match"];
-    self.panel=[[FrontPanel alloc] initWithFrame:NSMakeRect(0,0,820,213)];
+    self.panel=[[FrontPanel alloc] initWithFrame:NSMakeRect(0,0,1050,273)];
     self.panel.volume.target=self;
     self.panel.volume.action=@selector(volumeChanged:);
     if ([defaults objectForKey:@"VolumeDB"]) self.panel.volume.decibels=[defaults doubleForKey:@"VolumeDB"];
+    self.panel.trimKnob.target=self;
+    self.panel.trimKnob.action=@selector(vuTrimChanged:);
     self.vuTrim=[NSSlider sliderWithValue:[defaults doubleForKey:@"VUInputTrimDB"]
         minValue:VUTrimMinDB maxValue:VUTrimMaxDB target:self action:@selector(vuTrimChanged:)];
     self.vuTrim.continuous=YES;
@@ -399,8 +401,8 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     controls.translatesAutoresizingMaskIntoConstraints=NO;
     [self.panel addSubview:controls];
     [NSLayoutConstraint activateConstraints:@[
-        [controls.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:557],
-        [controls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-22]
+        [controls.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:714],
+        [controls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-28]
     ]];
     for (NSView *v in @[self.graph,self.frequency,self.detailStatus]) {
         [v.widthAnchor constraintEqualToConstant:660].active=YES;
@@ -486,9 +488,11 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
 }
 - (void)vuTrimChanged:(id)sender {
     (void)sender;
-    int gain=(int)lround(self.vuTrim.doubleValue*10);
+    double value=sender==self.panel.trimKnob ? self.panel.trimKnob.decibels : self.vuTrim.doubleValue;
+    int gain=(int)lround(value*10);
+    self.vuTrim.doubleValue=gain/10.0;
+    self.panel.trimKnob.decibels=gain/10.0;
     self.vuTrimLabel.stringValue=[NSString stringWithFormat:@"%+.1f dB",gain/10.0];
-    self.panel.vuTrim=gain/10.0;
     [self.panel setNeedsDisplay:YES];
     if (self.session) atomic_store_explicit(&self.session->vuTrimTenths,gain,memory_order_relaxed);
     [[NSUserDefaults standardUserDefaults] setDouble:gain/10.0 forKey:@"VUInputTrimDB"];
@@ -637,6 +641,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
     self.profileButton.enabled=!dsd;
     self.panel.track=url.lastPathComponent;
     self.panel.nativeDSD=dsd;
+    self.panel.trimKnob.enabled=!dsd;
     self.panel.volume.enabled=!dsd;
     self.panel.transport=@"準備中";
     self.panel.notice=nil;
@@ -699,6 +704,7 @@ static PanelButton *panelButton(NSString *title,NSString *engraving,id target,SE
             self.panel.leftVU=self.panel.rightVU=-60;
             self.panel.volume.enabled=YES;
             self.panel.nativeDSD=NO;
+            self.panel.trimKnob.enabled=YES;
             self.startButton.engraving=@"▶";
             self.startButton.title=@"再生";
             [self.panel setNeedsDisplay:YES];

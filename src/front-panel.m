@@ -38,10 +38,14 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 @implementation VolumeKnob {
     double _dragY,_dragValue;
 }
+- (double)minimumDB { return -60; }
+- (double)maximumDB { return 0; }
+- (double)defaultDB { return -24; }
+- (BOOL)resetsOnDoubleClick { return NO; }
 - (BOOL)acceptsFirstResponder { return self.enabled; }
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self=[super initWithFrame:frame])) {
-        _decibels=-24;
+        _decibels=self.defaultDB;
         self.enabled=YES;
         [self setAccessibilityElement:YES];
         [self setAccessibilityRole:NSAccessibilitySliderRole];
@@ -51,7 +55,7 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     return self;
 }
 - (void)setDecibels:(double)value {
-    _decibels=fmax(-60,fmin(0,value));
+    _decibels=fmax(self.minimumDB,fmin(self.maximumDB,value));
     [self setNeedsDisplay:YES];
     [self.superview setNeedsDisplay:YES];
 }
@@ -69,6 +73,7 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 - (void)mouseDown:(NSEvent *)event {
     if (!self.enabled) return;
     [self.window makeFirstResponder:self];
+    if (event.clickCount==2 && self.resetsOnDoubleClick) [self adjust:self.defaultDB];
     _dragY=event.locationInWindow.y;
     _dragValue=self.decibels;
 }
@@ -92,6 +97,39 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     double radius=NSWidth(self.bounds)*.405;
     double angle=225-(self.decibels+60)/60*270;
     line(polar(center,radius*.86,angle),polar(center,radius,angle),0x36342e,1.2);
+}
+@end
+
+@implementation VUTrimKnob
+- (double)minimumDB { return VUTrimMinDB; }
+- (double)maximumDB { return VUTrimMaxDB; }
+- (double)defaultDB { return 0; }
+- (BOOL)resetsOnDoubleClick { return YES; }
+- (instancetype)initWithFrame:(NSRect)frame {
+    if ((self=[super initWithFrame:frame])) {
+        self.accessibilityLabel=@"VU入力ゲイン";
+        self.toolTip=@"VU表示のみを調整。ドラッグ、スクロール、矢印キー。ダブルクリックで0 dB。";
+    }
+    return self;
+}
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    NSRect cap=NSInsetRect(self.bounds,5,5);
+    NSPoint center=NSMakePoint(NSMidX(cap),NSMidY(cap));
+    NSBezierPath *rim=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(cap,-1,-1)];
+    [rgb(0x5c5a54) setFill]; [rim fill];
+    [NSGraphicsContext saveGraphicsState];
+    [[NSBezierPath bezierPathWithOvalInRect:cap] addClip];
+    NSImage *image=faceplate();
+    NSSize size=image.size;
+    NSRect source=NSMakeRect(size.width*1658/2172,size.height*255/724,
+                             size.width*220/2172,size.height*220/724);
+    [image drawInRect:cap fromRect:source operation:NSCompositingOperationSourceOver
+             fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
+    [NSGraphicsContext restoreGraphicsState];
+    double angle=225-270*(self.decibels-self.minimumDB)/(self.maximumDB-self.minimumDB);
+    double radius=NSWidth(cap)/2;
+    line(polar(center,radius*.65,angle),polar(center,radius*.89,angle),0x36342e,1.15);
 }
 @end
 
@@ -123,7 +161,7 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(face);
     NSPoint center=NSMakePoint(NSMidX(face),NSMinY(face)+2);
-    double radius=fmin(NSWidth(face)*.44,NSHeight(face)*.67);
+    double radius=fmin(NSWidth(face)*.44,NSHeight(face)*.77);
     NSBezierPath *arc=[NSBezierPath bezierPath];
     [arc appendBezierPathWithArcWithCenter:center radius:radius startAngle:39 endAngle:142];
     [arc setLineWidth:.45]; [rgb(0x443a2b) setStroke]; [arc stroke];
@@ -133,7 +171,7 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
         double a=meterAngle(mark);
         unsigned color=mark>0 ? 0x75422e : 0x3c382c;
         line(polar(center,radius-4,a),polar(center,radius+1,a),color,.55);
-        NSPoint label=polar(center,radius+7,a);
+        NSPoint label=polar(center,radius+8,a);
         text([NSString stringWithFormat:mark>0 ? @"+%d" : @"%d",mark],
              NSMakeRect(label.x-9,label.y-4,18,10),7,color,YES,NSTextAlignmentCenter);
     }
@@ -144,7 +182,7 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
     const unsigned percentages[]={20,40,60,80,100};
     for (unsigned i=0;i<sizeof percentages/sizeof percentages[0];++i) {
         double a=meterAngle(20*log10(percentages[i]/100.0));
-        NSPoint label=polar(center,radius-11,a);
+        NSPoint label=polar(center,radius-15,a);
         text([NSString stringWithFormat:@"%u",percentages[i]],
              NSMakeRect(label.x-7,label.y-3,14,8),5.5,0x6e614d,YES,NSTextAlignmentCenter);
     }
@@ -161,8 +199,11 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
 @implementation FrontPanel
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self=[super initWithFrame:frame])) {
-        _volume=[[VolumeKnob alloc] initWithFrame:NSMakeRect(615,64,106,105)];
+        double scale=NSWidth(frame)/820;
+        _volume=[[VolumeKnob alloc] initWithFrame:NSMakeRect(615*scale,64*scale,106*scale,105*scale)];
+        _trimKnob=[[VUTrimKnob alloc] initWithFrame:NSMakeRect(519*scale,104*scale,46*scale,46*scale)];
         [self addSubview:_volume];
+        [self addSubview:_trimKnob];
         _track=@"音源が選択されていません";
         _format=@"DS-DAC-100";
         _transport=@"待機中";
@@ -173,11 +214,15 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
 - (BOOL)mouseDownCanMoveWindow { return YES; }
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *layout=[NSAffineTransform transform];
+    [layout scaleXBy:NSWidth(self.bounds)/820 yBy:NSHeight(self.bounds)/213];
+    [layout concat];
     NSImage *image=faceplate();
     // Keep the alpha around the case and feet while cropping the spare canvas.
     NSSize size=image.size;
     NSRect source=NSMakeRect(0,size.height*43/724,size.width,size.height*564/724);
-    [image drawInRect:self.bounds fromRect:source operation:NSCompositingOperationSourceOver
+    [image drawInRect:NSMakeRect(0,0,820,213) fromRect:source operation:NSCompositingOperationSourceOver
              fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
     meter(NSMakeRect(70,97,168,73),@"L",self.leftVU,!self.nativeDSD);
     meter(NSMakeRect(267,97,165,73),@"R",self.rightVU,!self.nativeDSD);
@@ -192,10 +237,15 @@ static void meter(NSRect face,NSString *channel,double level,BOOL active) {
     text(@"VOLUME",NSMakeRect(634,179,68,13),8,0x393a33,YES,NSTextAlignmentCenter);
     NSString *level=self.volume.enabled ? [NSString stringWithFormat:@"%+.1f dB",self.volume.decibels] : @"DIRECT";
     text(level,NSMakeRect(621,53,94,13),9,0x34332d,YES,NSTextAlignmentCenter);
-    NSString *calibration=self.vuTrim ?
-        [NSString stringWithFormat:@"0 VU = %+.1f dBFS · VU TRIM %+.1f dB",VUReferenceDBFS-self.vuTrim,self.vuTrim] :
+    text(@"VU TRIM",NSMakeRect(499,150,86,12),8,0x393a33,YES,NSTextAlignmentCenter);
+    double trim=self.trimKnob.decibels;
+    NSString *trimLevel=self.trimKnob.enabled ? [NSString stringWithFormat:@"%+.1f dB",trim] : @"DIRECT";
+    text(trimLevel,NSMakeRect(499,92,86,12),8,0x393a33,YES,NSTextAlignmentCenter);
+    NSString *calibration=trim ?
+        [NSString stringWithFormat:@"0 VU = %+.1f dBFS · VU TRIM %+.1f dB",VUReferenceDBFS-trim,trim] :
         @"0 VU = −18 dBFS";
     NSString *caption=self.notice.length ? self.notice : (self.nativeDSD ? @"DSD DIRECT" : calibration);
     text(caption,NSMakeRect(70,23,365,11),8,0x393a33,NO,NSTextAlignmentLeft);
+    [NSGraphicsContext restoreGraphicsState];
 }
 @end
