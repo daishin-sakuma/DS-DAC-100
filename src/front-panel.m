@@ -199,35 +199,43 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     (void)dirty;
     double width=NSWidth(self.bounds);
     BOOL on=self.state==NSControlStateValueOn;
-    // A narrow cutout in the faceplate with the lever projecting out of the slot.
-    NSRect opening=NSMakeRect(width/2-4.7,21,9.4,22);
-    NSBezierPath *edge=[NSBezierPath bezierPathWithRoundedRect:opening xRadius:4.7 yRadius:4.7];
-    [[[NSGradient alloc] initWithColors:@[rgb(0x78766f),rgb(0xb9b6ad),rgb(0xe1ddd4)]]
-         drawInBezierPath:edge angle:90];
+    // The slot, pivot and end cap share the faceplate's straight-on camera axis.
+    double x=width/2, pivotY=32;
+    NSRect opening=NSMakeRect(x-4.8,21,9.6,22);
+    NSBezierPath *edge=[NSBezierPath bezierPathWithRoundedRect:opening xRadius:4.8 yRadius:4.8];
+    [[[NSGradient alloc] initWithStartingColor:rgb(0x817e76) endingColor:rgb(0xc6c2b9)]
+         drawInBezierPath:edge angle:-90];
     NSRect inset=NSInsetRect(opening,.65,.65);
     NSBezierPath *well=[NSBezierPath bezierPathWithRoundedRect:inset xRadius:4 yRadius:4];
-    [[[NSGradient alloc] initWithColors:@[rgb(0x131312),rgb(0x282724),rgb(0x171716)]]
+    [[[NSGradient alloc] initWithStartingColor:rgb(0x252421) endingColor:rgb(0x131311)]
          drawInBezierPath:well angle:0];
+    NSBezierPath *pivot=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-2.7,pivotY-2.7,5.4,5.4)];
+    [rgb(0x48453f) setFill]; [pivot fill];
 
-    double y=on ? 25.5 : 38.5;
-    double centerX=width/2;
-    NSRect shaftBounds=NSMakeRect(centerX-5.8,y-2.45,9.3,4.9);
-    NSBezierPath *shaft=[NSBezierPath bezierPathWithRoundedRect:shaftBounds xRadius:2.1 yRadius:2.1];
+    double endY=pivotY+(on ? -6.7 : 6.7);
+    double top=fmin(pivotY,endY);
+    NSBezierPath *metal=[NSBezierPath bezierPath];
+    [metal moveToPoint:NSMakePoint(x-2,pivotY)];
+    [metal lineToPoint:NSMakePoint(x-2.65,endY)];
+    [metal lineToPoint:NSMakePoint(x+2.65,endY)];
+    [metal lineToPoint:NSMakePoint(x+2,pivotY)];
+    [metal closePath];
+    NSBezierPath *tip=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-2.65,endY-2.35,5.3,4.7)];
+
+    // The cast shadow stays in the recessed well and falls away from the upper-left key light.
     [NSGraphicsContext saveGraphicsState];
-    NSShadow *shadow=[NSShadow new];
-    shadow.shadowColor=[NSColor colorWithWhite:0 alpha:.64];
-    shadow.shadowBlurRadius=1.65;
-    shadow.shadowOffset=NSMakeSize(.25,-1.2);
-    [shadow set];
-    [rgb(0x514e48) setFill]; [shaft fill];
+    [well addClip];
+    NSBezierPath *occlusion=[NSBezierPath bezierPathWithRoundedRect:
+        NSMakeRect(x-1.6,top+1.4,5.6,fabs(endY-pivotY)+3.0) xRadius:2.6 yRadius:2.6];
+    [[NSColor colorWithWhite:0 alpha:.42] setFill]; [occlusion fill];
     [NSGraphicsContext restoreGraphicsState];
-    [[[NSGradient alloc] initWithColors:@[rgb(0x77746d),rgb(self.enabled ? 0xf4f1e8 : 0xc2bfb7),
-                                          rgb(0xb0ada5),rgb(0x595650)]]
-         drawInBezierPath:shaft angle:90];
-    NSBezierPath *tip=[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(centerX-6.5,y-2.45,4.2,4.9)];
-    [[[NSGradient alloc] initWithStartingColor:rgb(0xece8de) endingColor:rgb(0xa19d93)]
-         drawInBezierPath:tip angle:70];
-    [tip setLineWidth:.3]; [rgb(0x837f76) setStroke]; [tip stroke];
+
+    [[[NSGradient alloc] initWithColors:@[rgb(0xa8a498),rgb(self.enabled ? 0xe9e6dc : 0xbab7ae),
+                                          rgb(0xa4a095),rgb(0x57544d)]]
+         drawInBezierPath:metal angle:0];
+    [[[NSGradient alloc] initWithStartingColor:rgb(self.enabled ? 0xf8f5ec : 0xcccabf)
+                                  endingColor:rgb(0x9a968b)] drawInBezierPath:tip angle:-53];
+    [tip setLineWidth:.32]; [rgb(0x8e8a80) setStroke]; [tip stroke];
 
     unsigned ink=self.enabled ? 0x373630 : 0x716e66;
     if (self.window.firstResponder==self && self.window.keyWindow) {
