@@ -51,6 +51,95 @@ static void surfaceStyle(NSView *view, unsigned fill, CGFloat radius, unsigned o
     view.layer.borderColor = outline ? panelColor(outline).CGColor : NULL;
 }
 
+@interface PanelButton : NSButton
+@property NSDictionary *setting;
+@property NSInteger step;
+@property(nonatomic) BOOL selected;
+@end
+
+@implementation PanelButton
+- (void)drawRect:(NSRect)dirtyRect {
+    NSRect shape = NSInsetRect(self.bounds, .5, .5);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:shape xRadius:5 yRadius:5];
+    unsigned fill = self.selected ? background : (self.highlighted ? border : muted);
+    [panelColor(fill) setFill];
+    [path fill];
+    if (self.selected) {
+        [panelColor(border) setStroke];
+        [path stroke];
+    }
+    [super drawRect:dirtyRect];
+}
+- (void)setSelected:(BOOL)selected {
+    _selected = selected;
+    self.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
+    self.needsDisplay = YES;
+}
+- (NSRect)focusRingMaskBounds { return self.bounds; }
+- (void)drawFocusRingMask {
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:5 yRadius:5] fill];
+}
+@end
+
+static PanelButton *panelButton(NSString *title, id target, SEL action) {
+    PanelButton *button = [[PanelButton alloc] initWithFrame:NSZeroRect];
+    button.title = title;
+    button.target = target;
+    button.action = action;
+    button.bordered = NO;
+    button.font = panelFont(12, NSFontWeightMedium);
+    button.alignment = NSTextAlignmentCenter;
+    [button.heightAnchor constraintEqualToConstant:26].active = YES;
+    return button;
+}
+
+@interface PanelSegments : NSControl
+@property(nonatomic) NSInteger selectedSegment;
+@property NSArray<PanelButton *> *buttons;
+@property NSStackView *stack;
+- (instancetype)initWithLabels:(NSArray<NSString *> *)labels;
+@end
+
+@implementation PanelSegments
+- (instancetype)initWithLabels:(NSArray<NSString *> *)labels {
+    self = [super initWithFrame:NSZeroRect];
+    if (!self) return nil;
+    NSMutableArray<PanelButton *> *buttons = [NSMutableArray array];
+    for (NSString *label in labels) {
+        PanelButton *button = panelButton(label, self, @selector(selectButton:));
+        [button setButtonType:NSButtonTypeToggle];
+        button.tag = buttons.count;
+        CGFloat width = ceil([label sizeWithAttributes:@{NSFontAttributeName:button.font}].width) + 16;
+        [button.widthAnchor constraintEqualToConstant:width].active = YES;
+        [buttons addObject:button];
+    }
+    self.buttons = buttons;
+    self.stack = [NSStackView stackViewWithViews:buttons];
+    self.stack.spacing = 2;
+    self.stack.edgeInsets = NSEdgeInsetsMake(2, 2, 2, 2);
+    self.stack.translatesAutoresizingMaskIntoConstraints = NO;
+    surfaceStyle(self, muted, 7, 0);
+    [self addSubview:self.stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.stack.topAnchor constraintEqualToAnchor:self.topAnchor],
+        [self.stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        [self.stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [self.stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor]
+    ]];
+    self.selectedSegment = 0;
+    return self;
+}
+- (NSSize)intrinsicContentSize { return self.stack.fittingSize; }
+- (void)setSelectedSegment:(NSInteger)selectedSegment {
+    _selectedSegment = selectedSegment;
+    for (PanelButton *button in self.buttons) button.selected = button.tag == selectedSegment;
+}
+- (void)selectButton:(PanelButton *)sender {
+    self.selectedSegment = sender.tag;
+    [self sendAction:self.action to:self.target];
+}
+@end
+
 @interface PanelSwitch : NSButton
 @end
 @implementation PanelSwitch
@@ -207,6 +296,15 @@ static BOOL gainFilter(NSInteger type) {
     }
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(plot);
+    double limit = [self xAt:fmin(40000, self.rate/2)];
+    if (limit < NSMaxX(plot)) {
+        [[panelColor(muted) colorWithAlphaComponent:.55] setFill];
+        NSRectFill(NSMakeRect(limit, NSMinY(plot), NSMaxX(plot)-limit, NSHeight(plot)));
+    }
+    NSPoint selection = [self position:self.band];
+    [panelColor(border) setStroke];
+    [NSBezierPath strokeLineFromPoint:NSMakePoint(selection.x, NSMinY(plot))
+                             toPoint:NSMakePoint(selection.x, NSMaxY(plot))];
     DriverBiquad filters[DSDACFilterCount];
     BOOL split = NO;
     for (NSInteger i = 0; i < DSDACFilterCount; ++i) {
@@ -215,6 +313,18 @@ static BOOL gainFilter(NSInteger type) {
         filters[i] = driverEQFilter(type, channel, [self.settings[bandKey(i, @"Hz")] doubleValue],
             [self.settings[bandKey(i, @"Gain")] doubleValue], [self.settings[bandKey(i, @"Q")] doubleValue], self.rate);
         split |= type && channel;
+    }
+    if ([self.settings[bandKey(self.band, @"Type")] integerValue]) {
+        NSBezierPath *bandResponse = [NSBezierPath bezierPath];
+        for (int i = 0; i <= 240; ++i) {
+            double hz = 20*pow(fmin(40000, self.rate/2)/20, i/240.0);
+            NSPoint point = NSMakePoint([self xAt:hz], [self yAt:driverEQMagnitudeDB(filters[self.band], hz, self.rate)]);
+            if (i) [bandResponse lineToPoint:point]; else [bandResponse moveToPoint:point];
+        }
+        CGFloat dash[] = {3, 4};
+        [bandResponse setLineDash:dash count:2 phase:0];
+        [panelColor(secondary) setStroke];
+        [bandResponse stroke];
     }
     for (unsigned channel = 1; channel <= (split ? 2U : 1U); ++channel) {
         NSBezierPath *response = [NSBezierPath bezierPath];
@@ -292,6 +402,7 @@ static BOOL gainFilter(NSInteger type) {
 @property NSString *group;
 @property NSInteger equalizerBand;
 @property EQResponseView *equalizerGraph;
+@property NSTextField *equalizerReadout;
 @property double halRate;
 @property NSString *query;
 @property NSTextField *status;
@@ -521,8 +632,8 @@ static BOOL gainFilter(NSInteger type) {
         NSView *view = self.controls[key];
         if ([view isKindOfClass:NSPopUpButton.class]) {
             values[key] = @([(NSPopUpButton *)view indexOfSelectedItem]);
-        } else if ([view isKindOfClass:NSSegmentedControl.class]) {
-            values[key] = @([(NSSegmentedControl *)view selectedSegment]);
+        } else if ([view isKindOfClass:PanelSegments.class]) {
+            values[key] = @([(PanelSegments *)view selectedSegment]);
         } else {
             NSTextField *field = (NSTextField *)view;
             NSScanner *scanner = [NSScanner scannerWithString:field.currentEditor ? field.currentEditor.string : field.stringValue];
@@ -543,6 +654,18 @@ static BOOL gainFilter(NSInteger type) {
     if (policy == 3) rate = 192000;
     self.equalizerGraph.rate = rate;
     self.equalizerGraph.needsDisplay = YES;
+    NSInteger band = self.equalizerGraph.band;
+    NSDictionary *settings = self.equalizerGraph.settings;
+    NSInteger type = [settings[bandKey(band, @"Type")] integerValue];
+    double hz = [settings[bandKey(band, @"Hz")] doubleValue];
+    NSString *readout = [NSString stringWithFormat:@"バンド %ld  ·  %.6g Hz", (long)band+1, hz];
+    if (gainFilter(type)) {
+        double gain = [settings[bandKey(band, @"Gain")] doubleValue];
+        readout = [readout stringByAppendingFormat:@"  ·  %+.4g dB", gain];
+    } else if (!type) {
+        readout = [readout stringByAppendingString:@"  ·  オフ"];
+    }
+    self.equalizerReadout.stringValue = readout;
     self.summary.stringValue = [NSString stringWithFormat:@"5 バンド  ·  %.1f kHz  ·  %@", rate/1000,
         [values[@"Bypass"] boolValue] ? @"PCM補正バイパス中（カーブは設定時のプレビュー）" : @"EQ応答プレビュー"];
 }
@@ -567,7 +690,7 @@ static BOOL gainFilter(NSInteger type) {
     [self markEdited:self.equalizerGraph];
 }
 
-- (void)chooseEqualizerBand:(NSSegmentedControl *)selector {
+- (void)chooseEqualizerBand:(PanelSegments *)selector {
     if (![self collect]) {
         selector.selectedSegment = self.equalizerBand;
         return;
@@ -599,18 +722,24 @@ static BOOL gainFilter(NSInteger type) {
     [self.rows addArrangedSubview:graph];
     [graph.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-36].active = YES;
     [graph.heightAnchor constraintEqualToConstant:184].active = YES;
-    NSTextField *hint = textLabel(@"青：左／左右共通   橙：右  ·  ノードをドラッグして調整", 11, NSFontWeightMedium);
+    NSTextField *hint = textLabel(@"青：左／共通   橙：右   破線：選択バンド単体", 11, NSFontWeightMedium);
     hint.textColor = panelColor(secondary);
-    [self.rows addArrangedSubview:hint];
-    NSSegmentedControl *tabs = [NSSegmentedControl segmentedControlWithLabels:
-        @[@"バンド 1", @"バンド 2", @"バンド 3", @"バンド 4", @"バンド 5"]
-        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(chooseEqualizerBand:)];
-    tabs.font = panelFont(12, NSFontWeightMedium);
-    tabs.segmentStyle = NSSegmentStyleSeparated;
+    self.equalizerReadout = textLabel(@"", 11, NSFontWeightMedium);
+    self.equalizerReadout.textColor = panelColor(foreground);
+    PanelSegments *tabs = [[PanelSegments alloc] initWithLabels:@[@"バンド 1", @"バンド 2", @"バンド 3", @"バンド 4", @"バンド 5"]];
+    tabs.target = self;
+    tabs.action = @selector(chooseEqualizerBand:);
     tabs.selectedSegment = self.equalizerBand;
     tabs.accessibilityLabel = @"編集するEQバンド";
     [self.rows setCustomSpacing:7 afterView:graph];
-    [self.rows setCustomSpacing:9 afterView:hint];
+    NSView *spacer = [NSView new];
+    [spacer setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *bandBar = [NSStackView stackViewWithViews:@[hint, spacer, self.equalizerReadout]];
+    bandBar.alignment = NSLayoutAttributeCenterY;
+    bandBar.distribution = NSStackViewDistributionFill;
+    [self.rows addArrangedSubview:bandBar];
+    [bandBar.widthAnchor constraintEqualToAnchor:self.rows.widthAnchor constant:-36].active = YES;
+    [self.rows setCustomSpacing:7 afterView:bandBar];
     [self.rows addArrangedSubview:tabs];
 }
 
@@ -618,6 +747,7 @@ static BOOL gainFilter(NSInteger type) {
     [self.controls removeAllObjects];
     [self.sliders removeAllObjects];
     self.equalizerGraph = nil;
+    self.equalizerReadout = nil;
     for (NSButton *button in self.navigation) {
         BOOL selected = !self.query.length && [button.title isEqual:self.group];
         button.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
@@ -659,10 +789,7 @@ static BOOL gainFilter(NSInteger type) {
             NSUInteger index = [item[@"values"] indexOfObject:self.draft[key]];
             BOOL groupChoice = labels.count <= 3 || [key isEqual:@"Profile"];
             if (groupChoice) {
-                NSSegmentedControl *choice = [NSSegmentedControl segmentedControlWithLabels:labels
-                    trackingMode:NSSegmentSwitchTrackingSelectOne target:nil action:NULL];
-                choice.segmentStyle = NSSegmentStyleSeparated;
-                choice.font = panelFont(13, NSFontWeightMedium);
+                PanelSegments *choice = [[PanelSegments alloc] initWithLabels:labels];
                 if (index != NSNotFound) choice.selectedSegment = index;
                 editor = choice;
             } else {
@@ -705,16 +832,18 @@ static BOOL gainFilter(NSInteger type) {
             BOOL integer = [item[@"integer"] boolValue];
             double minimum = [item[@"min"] doubleValue], maximum = [item[@"max"] doubleValue];
             if (integer && maximum-minimum <= 32) {
-                NSStepper *stepper = [NSStepper new];
-                stepper.minValue = minimum;
-                stepper.maxValue = maximum;
-                stepper.increment = 1;
-                stepper.valueWraps = NO;
-                stepper.doubleValue = field.doubleValue;
-                stepper.target = self;
-                stepper.action = @selector(stepChanged:);
-                stepper.accessibilityLabel = item[@"title"];
-                input = [NSStackView stackViewWithViews:@[field, stepper]];
+                PanelButton *minus = panelButton(@"−", self, @selector(stepChanged:));
+                PanelButton *plus = panelButton(@"+", self, @selector(stepChanged:));
+                for (PanelButton *button in @[minus, plus]) {
+                    button.setting = item;
+                    [button.widthAnchor constraintEqualToConstant:27].active = YES;
+                }
+                minus.step = -1;
+                plus.step = 1;
+                minus.accessibilityLabel = [NSString stringWithFormat:@"%@を1減らす", item[@"title"]];
+                plus.accessibilityLabel = [NSString stringWithFormat:@"%@を1増やす", item[@"title"]];
+                input = [NSStackView stackViewWithViews:@[minus, field, plus]];
+                ((NSStackView *)input).spacing = 3;
             } else {
                 SettingSlider *slider = [SettingSlider new];
                 slider.cell = [SettingSliderCell new];
@@ -749,7 +878,19 @@ static BOOL gainFilter(NSInteger type) {
         NSTextField *title = textLabel(item[@"title"], 13, NSFontWeightSemibold);
         title.toolTip = item[@"help"];
         NSView *space = [NSView new];
-        NSStackView *line = [NSStackView stackViewWithViews:input && !fir ? @[title, space, input] : @[title]];
+        NSMutableArray<NSView *> *lineViews = [NSMutableArray arrayWithArray:@[title, space]];
+        if (input && !fir) [lineViews addObject:input];
+        if (editor) {
+            PanelButton *restore = panelButton(@"↺", self, @selector(restoreItem:));
+            restore.setting = item;
+            NSString *label = [NSString stringWithFormat:@"%@を初期値に戻す", item[@"title"]];
+            restore.accessibilityLabel = label;
+            restore.toolTip = [NSString stringWithFormat:@"%@（%@）", label,
+                [item[@"default"] description].length ? item[@"default"] : @"空欄"];
+            [restore.widthAnchor constraintEqualToConstant:27].active = YES;
+            [lineViews addObject:restore];
+        }
+        NSStackView *line = [NSStackView stackViewWithViews:lineViews];
         line.alignment = NSLayoutAttributeCenterY;
         line.distribution = NSStackViewDistributionFill;
         [space setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -807,11 +948,39 @@ static BOOL gainFilter(NSInteger type) {
     [self markEdited:slider];
 }
 
-- (void)stepChanged:(NSStepper *)stepper {
-    NSStackView *pair = (NSStackView *)stepper.superview;
-    NSTextField *field = (NSTextField *)pair.arrangedSubviews.firstObject;
-    field.integerValue = stepper.integerValue;
-    [self markEdited:stepper];
+- (void)stepChanged:(PanelButton *)button {
+    NSTextField *field = (NSTextField *)self.controls[button.setting[@"key"]];
+    NSString *text = field.currentEditor ? field.currentEditor.string : field.stringValue;
+    NSScanner *scanner = [NSScanner scannerWithString:text];
+    NSInteger value;
+    if (![scanner scanInteger:&value] || !scanner.isAtEnd) value = [button.setting[@"default"] integerValue];
+    NSInteger low = [button.setting[@"min"] integerValue], high = [button.setting[@"max"] integerValue];
+    value = MIN(high, MAX(low, value));
+    [self.window makeFirstResponder:button];
+    field.integerValue = MIN(high, MAX(low, value + button.step));
+    [self markEdited:button];
+}
+
+- (void)restoreItem:(PanelButton *)button {
+    NSDictionary *item = button.setting;
+    NSView *editor = self.controls[item[@"key"]];
+    id value = item[@"default"];
+    NSInteger index = item[@"values"] ? [item[@"values"] indexOfObject:value] : NSNotFound;
+    [self.window makeFirstResponder:button];
+    if ([editor isKindOfClass:PanelSwitch.class]) {
+        [(PanelSwitch *)editor setState:[value boolValue] ? NSControlStateValueOn : NSControlStateValueOff];
+    } else if ([editor isKindOfClass:PanelSegments.class]) {
+        [(PanelSegments *)editor setSelectedSegment:index];
+    } else if ([editor isKindOfClass:NSPopUpButton.class]) {
+        [(NSPopUpButton *)editor selectItemAtIndex:index];
+    } else if ([editor isKindOfClass:NSTextView.class]) {
+        [(NSTextView *)editor setString:value];
+    } else if ([editor isKindOfClass:NSTextField.class]) {
+        NSTextField *field = (NSTextField *)editor;
+        field.stringValue = [value description];
+        [[self.sliders objectForKey:field] syncFromField];
+    }
+    [self markEdited:button];
 }
 
 - (BOOL)collect {
@@ -823,8 +992,8 @@ static BOOL gainFilter(NSInteger type) {
         if (!editor) continue;
         if ([editor isKindOfClass:PanelSwitch.class]) {
             updated[key] = @([(NSSwitch *)editor state] == NSControlStateValueOn ? 1 : 0);
-        } else if ([editor isKindOfClass:NSSegmentedControl.class]) {
-            NSInteger index = [(NSSegmentedControl *)editor selectedSegment];
+        } else if ([editor isKindOfClass:PanelSegments.class]) {
+            NSInteger index = [(PanelSegments *)editor selectedSegment];
             if (index >= 0) updated[key] = item[@"values"][index];
         } else if ([editor isKindOfClass:NSPopUpButton.class]) {
             NSInteger index = [(NSPopUpButton *)editor indexOfSelectedItem];
@@ -899,10 +1068,6 @@ static BOOL gainFilter(NSInteger type) {
     NSTextField *field = notification.object;
     if (field == self.search) return;
     [[self.sliders objectForKey:field] syncFromField];
-    if (![field.superview isKindOfClass:NSStackView.class]) return;
-    for (NSView *view in ((NSStackView *)field.superview).arrangedSubviews) {
-        if ([view isKindOfClass:NSStepper.class]) [(NSStepper *)view setDoubleValue:field.doubleValue];
-    }
 }
 
 - (void)loadDriver:(id)sender {
