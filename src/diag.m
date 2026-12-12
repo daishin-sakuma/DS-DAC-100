@@ -15,6 +15,18 @@
 #include "driver-settings.h"
 #include "diagnostic-events.h"
 
+// SDKs older than macOS 14 (Command Line Tools 14.x on Big Sur and Monterey)
+// lack the process object constants. The values match AudioHardware.h; every
+// use is guarded by @available(macOS 14.0, *).
+#if __MAC_OS_X_VERSION_MAX_ALLOWED < 140000
+enum {
+    kAudioHardwarePropertyProcessObjectList = 'prs#',
+    kAudioProcessPropertyPID = 'ppid',
+    kAudioProcessPropertyBundleID = 'pbid',
+    kAudioProcessPropertyIsRunningOutput = 'piro',
+};
+#endif
+
 static AudioObjectID driverObject(void) {
     CFStringRef bundle=CFSTR("local.dsdac100.driver");
     AudioObjectID object=kAudioObjectUnknown;

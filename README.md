@@ -32,6 +32,7 @@ KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対�
 | Apple シリコン・Golden Gate 27.2.1 | 実機を初期化し、システムのサウンド出力一覧に登録。インストール済みドライバで PCM の全 6 レートについて再生開始・I/O・停止を確認。48 kHz の左右同相信号で、直接再生と通常の Core Audio 再生の両方をヘッドホンでユーザーが聴取。 |
 | Golden Gate・DSF | DSD64 と DSD128 のステレオ無音 DSF 各 1 秒で、USB 転送と機器からのフィードバックを確認。音楽データの聴取・ビット精度は未検証。 |
 | Intel・Big Sur 11 / Monterey 12 | x86_64 スライスの最小 OS は 0.1.4 で 10.15。Rosetta 上の x86_64 診断ツールが実機を検出。対象 OS を搭載した Intel Mac でのインストール・聴取は未検証。 |
+| Intel・Monterey 12.7.6 | Command Line Tools 14.2（macOS 13.1 SDK）で 0.3.11 の `make package`、`make check`、`make check-studio` が成功（x86_64 スライスのみ実行）。実機でのインストール・聴取は未検証。 |
 
 0.1.1 では、USB 転送が期限に遅れた際に送信が終了する問題を修正。旧版は 44.1 kHz の実機試験で約 9.7 秒後に停止した。修正版で直接 USB 転送を 60 秒間、インストール済み Core Audio 経由の再生を 90 秒間確認した。再試験は `build/test-system --seconds 90`。
 
@@ -48,6 +49,10 @@ KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対�
 ## ビルドと診断
 
 プロジェクト直下に元の `AudioGate4_and_USBAudioDevice_Setup_r4.dmg` を置く。Xcode Command Line Tools と Git がある環境で、`make package` により診断・直接再生ツール、HAL バンドル、インストーラをビルドできる。初回は libASPL の固定リビジョンを取得する。公式インストーラをマウントして KORGUA の SHA-256 を照合し、内蔵ファームウェアを読み出す。デバイスの識別子は `0944:0207`、USB 製品文字列は `DS-DAC-10`。段階 1 で FX2 の RAM にローダーを転送し、段階 2 で FPGA とランタイムを設定し、段階 3 で FPGA 状態を照合する。旧カーネル拡張のインストールは不要。
+
+macOS 14 SDK（Command Line Tools 15 以降、Ventura 13.5 以降が必要）と macOS 13.1 SDK（Command Line Tools 14.2）でビルドを確認している。Big Sur と Monterey に入れられる Command Line Tools は 14.2 までで、この環境でも `make package`、`make check`、`make check-studio` はビルドできる。Audio Meter（`make monitor`）だけは macOS 14.2 以降の SDK が必要。
+
+GitHub から ZIP でダウンロードしたソースには隔離属性が付くが、ビルドスクリプトが署名前にバンドルから取り除くため、そのままビルドしてよい。
 
 `build/probe` は USB 記述子と起動段階を表示する。`make build/test-system` の後、`build/test-system` は既定の出力を変えずにインストール済みドライバを無音で試験する。`build/test-system --tone` は約 6 秒間、低い音と高い音を交互に送る。
 

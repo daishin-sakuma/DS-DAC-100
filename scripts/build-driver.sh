@@ -36,5 +36,8 @@ elif [[ -f "$d/Resources/Transfer.plist" ]]; then
     unlink "$d/Resources/Transfer.plist"
 fi
 cp "$lib"/LICENSE* "$d/Resources/"
+# Sources from a downloaded ZIP carry quarantine and other attributes; keep
+# them out of the bundle and the installer payload.
+xattr -cr build/DSDAC.driver
 codesign --force --sign - build/DSDAC.driver
 codesign --verify --strict --all-architectures build/DSDAC.driver

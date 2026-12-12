@@ -60,6 +60,7 @@ studio: build/dsdac-studio
 	cp src/Studio.plist "$(STUDIO)/Contents/Info.plist"
 	cp assets/FrontFace.png assets/StudioIcon.icns "$(STUDIO)/Contents/Resources/"
 	cp build/dsdac-studio "$(STUDIO)/Contents/MacOS/"
+	xattr -cr "$(STUDIO)"
 	codesign --force --sign - "$(STUDIO)"
 	codesign --verify --strict --all-architectures "$(STUDIO)"
 
@@ -84,6 +85,7 @@ monitor: build/vu-monitor
 	cp -R config/monitor/en.lproj config/monitor/ja.lproj "$(MONITOR)/Contents/Resources/"
 	cp src/settings.html "$(MONITOR)/Contents/Resources/"
 	cp build/vu-monitor "$(MONITOR)/Contents/MacOS/"
+	xattr -cr "$(MONITOR)"
 	codesign --force --sign - "$(MONITOR)"
 	codesign --verify --strict --all-architectures "$(MONITOR)"
 
@@ -124,6 +126,7 @@ driver-panel: build/dsdac-settings
 	ditto assets/NotoSansJP "$(PANEL)/Contents/Resources/NotoSansJP"
 	ditto assets/Heroicons "$(PANEL)/Contents/Resources/Heroicons"
 	cp build/dsdac-settings "$(PANEL)/Contents/MacOS/"
+	xattr -cr "$(PANEL)"
 	codesign --force --sign - "$(PANEL)"
 	codesign --verify --strict --all-architectures "$(PANEL)"
 	ditto -c -k --sequesterRsrc --keepParent "$(PANEL)" dist/DS-DAC-100-Settings.zip
