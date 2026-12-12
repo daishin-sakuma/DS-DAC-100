@@ -14,9 +14,100 @@ KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対�
 
 バイナリの最小 OS は Intel が 10.15、Apple シリコンが 11.0。上表の未確認環境では、HAL ドライバの読み込みから USB 再生までの実機試験が残っている。
 
+## ビルド
+
+インストーラ（`dist/DS-DAC-100.pkg`）はリポジトリに含まれていない。KORG のファームウェアを再配布しないため、手元の Mac で KORG の公式配布ファイルからビルドする。ビルドする Mac と使う Mac は別でもよい。
+
+### 必要なもの
+
+| もの | 入手方法 |
+| --- | --- |
+| Xcode Command Line Tools | ターミナルで `xcode-select --install` を実行する。Xcode 本体は不要。 |
+| Git | Command Line Tools に含まれる。 |
+| KORG の公式インストーラ | [KORG の DS-DAC-100 ダウンロードページ](https://www.korg.com/jp/support/download/product/0/276/)から、AudioGate 4 と USB オーディオデバイスのセットアップをまとめた macOS 版インストーラ `AudioGate4_and_USBAudioDevice_Setup_r4.dmg` を入手する。ファイル名と中身（ファームウェアの SHA-256）を照合するため、名前は変えない。 |
+| インターネット接続 | 初回のビルドで [libASPL](https://github.com/gavv/libASPL) の固定リビジョンを取得する。 |
+
+Command Line Tools の版で、使える SDK が決まる。
+
+| ビルドする Mac の macOS | 入れられる Command Line Tools（SDK） | ビルドできるもの |
+| --- | --- | --- |
+| Ventura 13.5 以降 | 15 以降（macOS 14 以降の SDK） | すべて |
+| Big Sur 11、Monterey 12 | 14.2 まで（macOS 13.1 SDK） | ドライバ、インストーラ、Studio、設定パネル、診断ツール。Audio Meter（`make monitor`）だけは macOS 14.2 以降の SDK が必要 |
+
+どの SDK でビルドしても、できあがるドライバは Intel（10.15 以降）と Apple シリコン（11.0 以降）の両方で動く共通バイナリになる。
+
+### 手順
+
+1. ソースを取得する。
+
+   ```sh
+   git clone https://github.com/daishin-sakuma/DS-DAC-100.git
+   cd DS-DAC-100
+   ```
+
+   GitHub の「Code」→「Download ZIP」で取得してもよい。ZIP から展開したファイルには macOS の隔離属性が付くが、ビルド時に署名の直前で取り除くので、そのままビルドしてよい。
+
+2. 入手した `AudioGate4_and_USBAudioDevice_Setup_r4.dmg` を、`Makefile` と同じフォルダ（プロジェクト直下）に置く。DMG を開いたりインストールしたりする必要はない。
+
+3. ビルドする。
+
+   ```sh
+   make package
+   ```
+
+   数分かかる。ビルド中に DMG を読み取り専用でマウントし、ファームウェアの SHA-256 を照合して取り出す。旧カーネル拡張はインストールしない。成功すると次のファイルができる。
+
+   | ファイル | 内容 |
+   | --- | --- |
+   | `dist/DS-DAC-100.pkg` | ドライバのインストーラ（Intel・Apple シリコン共通） |
+   | `dist/DS-DAC-100 Settings.app`、`dist/DS-DAC-100-Settings.zip` | ドライバの設定パネル |
+   | `dist/DSDAC Studio.app` | 直接再生プレーヤー |
+   | `dist/DSF/` | DSF の直接再生ツール |
+   | `dist/dsdac-diag` | 再生の診断ツール |
+
+4. 必要なら試験を実行する。
+
+   ```sh
+   make check          # ドライバのクロック、再生、再接続、DSP の模擬試験
+   make check-studio   # Studio の SRC、EQ、IR、VU メーター
+   ```
+
+   実機をつながなくても実行できる。Intel の Mac では x86_64 版だけを試験する。
+
+5. [インストールと再生](#インストールと再生)の手順で `dist/DS-DAC-100.pkg` をインストールする。
+
+### よくあるつまずき
+
+| 症状 | 対処 |
+| --- | --- |
+| `xcrun: error: invalid active developer path` | Command Line Tools が入っていない。`xcode-select --install` を実行する。 |
+| `hdiutil: attach failed` や `Required firmware image missing in DMG` | DMG がプロジェクト直下にないか、名前や中身が違う。KORG から入手した `AudioGate4_and_USBAudioDevice_Setup_r4.dmg` をそのまま置く。 |
+| libASPL の取得に失敗する | インターネット接続を確認し、`build/libASPL` を削除してから再実行する。 |
+| `CoreAudio/CATapDescription.h` が見つからない | `make monitor` に macOS 14.2 以降の SDK が必要。ドライバのビルドには関係しない。 |
+| 途中で失敗した後のやり直し | `rm -rf build dist/DS-DAC-100.pkg` で中間ファイルを消して `make package` を実行する。`dist/DSF/` の中身は消さない。 |
+
+### make のターゲット
+
+| コマンド | 作るもの |
+| --- | --- |
+| `make package` | インストーラ、設定パネル、Studio、診断ツール一式 |
+| `make check` | `make package` に加えてドライバの試験 |
+| `make studio`／`make check-studio` | DSDAC Studio とその試験 |
+| `make driver-panel` | 設定パネルと配布用 ZIP |
+| `make app-zips` | Studio と Audio Meter の配布用 ZIP（macOS 14.2 以降の SDK が必要） |
+| `make monitor`／`make check-monitor` | Audio Meter とその試験（macOS 14.2 以降の SDK が必要） |
+
+### 診断ツール
+
+`build/probe` は USB 記述子と起動段階を表示する。デバイスの識別子は `0944:0207`、USB 製品文字列は `DS-DAC-10`。起動は 3 段階で、段階 1 で FX2 の RAM にローダーを転送し、段階 2 で FPGA とランタイムを設定し、段階 3 で FPGA 状態を照合する。
+
+`make build/test-system` の後、`build/test-system` は既定の出力を変えずにインストール済みドライバを無音で試験する。`build/test-system --tone` は約 6 秒間、低い音と高い音を交互に送る。
+
+[公式ダウンロード](https://www.korg.com/jp/support/download/product/0/276/) · [libASPL](https://github.com/gavv/libASPL) · [Sony DSF 仕様](https://dsd-guide.com/sonys-dsf-file-format-spec)
+
 ## インストールと再生
 
-1. 対象の Mac で `dist/DS-DAC-100.pkg` を開き、インストーラの指示に従う。Apple シリコン用と Intel 用を両方含む。パッケージはローカル作成の未署名版。ドライバ本体にはアドホック署名がある。
+1. [ビルド](#ビルド)で作った `dist/DS-DAC-100.pkg` を対象の Mac で開き、インストーラの指示に従う。Apple シリコン用と Intel 用を両方含む。パッケージはローカル作成の未署名版。ドライバ本体にはアドホック署名がある。
 2. USB で本体をつなぐ。サウンド出力の一覧に表示されるまで数秒待つ。初回のインストール後に表示されない場合は、開いている作業を保存して Mac を再起動する。
 3. Golden Gate は「システム設定」、Big Sur・Monterey は「システム環境設定」から「サウンド」→「出力」→「DS-DAC-100」を選ぶ。音量は本体前面のつまみで調節する。アプリ側に出力先設定がある場合はアプリ内でも選択できる。
 4. PCM のレートを指定するには「Audio MIDI 設定」で「DS-DAC-100」のフォーマットを変更する。
@@ -45,18 +136,6 @@ KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対�
 ## 取り外し
 
 ほかのサウンド出力に切り替える。Finder の「移動」→「フォルダへ移動」で `/Library/Audio/Plug-Ins/HAL/` を開き、`DSDAC.driver` だけをゴミ箱に移動して Mac を再起動する。
-
-## ビルドと診断
-
-プロジェクト直下に元の `AudioGate4_and_USBAudioDevice_Setup_r4.dmg` を置く。Xcode Command Line Tools と Git がある環境で、`make package` により診断・直接再生ツール、HAL バンドル、インストーラをビルドできる。初回は libASPL の固定リビジョンを取得する。公式インストーラをマウントして KORGUA の SHA-256 を照合し、内蔵ファームウェアを読み出す。デバイスの識別子は `0944:0207`、USB 製品文字列は `DS-DAC-10`。段階 1 で FX2 の RAM にローダーを転送し、段階 2 で FPGA とランタイムを設定し、段階 3 で FPGA 状態を照合する。旧カーネル拡張のインストールは不要。
-
-macOS 14 SDK（Command Line Tools 15 以降、Ventura 13.5 以降が必要）と macOS 13.1 SDK（Command Line Tools 14.2）でビルドを確認している。Big Sur と Monterey に入れられる Command Line Tools は 14.2 までで、この環境でも `make package`、`make check`、`make check-studio` はビルドできる。Audio Meter（`make monitor`）だけは macOS 14.2 以降の SDK が必要。
-
-GitHub から ZIP でダウンロードしたソースには隔離属性が付くが、ビルドスクリプトが署名前にバンドルから取り除くため、そのままビルドしてよい。
-
-`build/probe` は USB 記述子と起動段階を表示する。`make build/test-system` の後、`build/test-system` は既定の出力を変えずにインストール済みドライバを無音で試験する。`build/test-system --tone` は約 6 秒間、低い音と高い音を交互に送る。
-
-[公式ダウンロード](https://www.korg.com/jp/support/download/product/0/276/) · [libASPL](https://github.com/gavv/libASPL) · [Sony DSF 仕様](https://dsd-guide.com/sonys-dsf-file-format-spec)
 
 ## 0.2.0 の USB 転送設定
 
