@@ -19,6 +19,7 @@ extern "C" {
 #include <condition_variable>
 #include <chrono>
 #include <thread>
+#include <pthread/qos.h>
 #include <cmath>
 #include <deque>
 #include <map>
@@ -100,6 +101,17 @@ class Output final : public aspl::ControlRequestHandler, public aspl::IORequestH
 public:
     Output(std::shared_ptr<aspl::Device> device,std::string firmware,bool (*isPresent)()=present)
         : device_(device), firmware_(std::move(firmware)),isPresent_(isPresent) {
+        // Meter analysis (VU, RMS, PPM, R128, true peak) costs over a
+        // millisecond per 8 ms batch at 192 kHz. It must not run on the
+        // real-time USB worker: that pushed the worker past its time budget
+        // and let other work stall it for 50 ms at a time.
+        meterThread_=std::thread([this] {
+            pthread_set_qos_class_self_np(QOS_CLASS_UTILITY,0);
+            while (!meterStop_.load(std::memory_order_relaxed)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                @autoreleasepool { analyseMeter(); }
+            }
+        });
         publisher_=std::thread([this] {
             std::unique_lock lock(publisherMutex_);
             while (!publisherStop_) {
@@ -112,6 +124,8 @@ public:
     }
     ~Output() override {
         OnStopIO();
+        meterStop_=true;
+        if (meterThread_.joinable()) meterThread_.join();
         {
             std::lock_guard guard(publisherMutex_);
             publisherStop_=true;
@@ -296,11 +310,9 @@ public:
             if (!srcKernel_) return kAudioHardwareUnspecifiedError;
         }
         driverDSPInit(&dsp_,signalSettings(settings),rate);
-        monitor_={};
-        monitor_.rate=rate;
-        monitor_.calibration=vuCalibration(rate);
+        meterRate_=rate;
+        meterResetRequested_=true;
         monitorReading_=monitorDynamics_=monitorProgramme_=0;
-        monitoring_=false;
         clips_=0;
         peak_=0;
         truePeak_=0;
@@ -334,7 +346,7 @@ public:
                 if (!(result && active_ && reconnect_)) break;
                 ++reconnects_;
                 journal_.post(DSDACEventReconnect,++attempt,result,0);
-                resetMonitor();
+                meterResetRequested_=true;
                 {
                     std::lock_guard guard(mutex_);
                     if (ready_<=0) break;
@@ -478,32 +490,55 @@ private:
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
     }
+    // Meter thread only.
     void resetMonitor() {
-        unsigned rate=monitor_.rate;
-        VUCalibration calibration=monitor_.calibration;
+        const unsigned rate=meterRate_.load(std::memory_order_relaxed);
         monitor_={};
         monitor_.rate=rate;
-        monitor_.calibration=calibration;
+        monitor_.calibration=vuCalibration(rate ? rate : 48000);
         monitorReading_=monitorDynamics_=monitorProgramme_=0;
         monitoring_=false;
     }
+    // USB worker: hand the sent PCM to the meter thread. Copying only.
     void measure(const float *samples,unsigned frames) {
         if (monitorRequestedUntil_.load(std::memory_order_relaxed)<monitorClock()) {
-            if (monitoring_) resetMonitor();
+            meterWanted_.store(false,std::memory_order_relaxed);
             return;
         }
+        meterWanted_.store(true,std::memory_order_relaxed);
+        const unsigned head=meterHead_.load(std::memory_order_relaxed);
+        const unsigned tail=meterTail_.load(std::memory_order_acquire);
+        const unsigned count=std::min(frames,meterCapacity-(head-tail));
+        for (unsigned i=0;i<count;++i)
+            std::memcpy(&meterRing_[2*((head+i)%meterCapacity)],samples+2*i,2*sizeof(float));
+        meterHead_.store(head+count,std::memory_order_release);
+    }
+    // Meter thread: analyse whatever the worker queued since the last pass.
+    void analyseMeter() {
+        if (meterResetRequested_.exchange(false)) {
+            resetMonitor();
+            meterTail_.store(meterHead_.load(std::memory_order_acquire),std::memory_order_release);
+        }
+        if (!meterWanted_.load(std::memory_order_relaxed)) {
+            if (monitoring_) resetMonitor();
+            meterTail_.store(meterHead_.load(std::memory_order_acquire),std::memory_order_release);
+            return;
+        }
+        const unsigned head=meterHead_.load(std::memory_order_acquire);
+        unsigned tail=meterTail_.load(std::memory_order_relaxed);
+        if (head==tail) return;
         monitoring_=true;
         if (resetLoudnessRequested_.exchange(false)) monitorResetLoudness(&monitor_);
-        // The transport renders a microframe at a time. Chunk defensively for other callers.
         MonitorReading reading{};
-        while (frames) {
+        while (tail!=head) {
             float packed[64];
-            unsigned count=std::min(frames,32u);
-            for (unsigned i=0;i<2*count;++i) packed[i]=pcm24Sample(samples[i])/8388608.0f;
+            const unsigned count=std::min(head-tail,32u);
+            for (unsigned i=0;i<2*count;++i)
+                packed[i]=pcm24Sample(meterRing_[(2*((tail+i/2)%meterCapacity))+(i&1)])/8388608.0f;
             reading=monitorMeasure(&monitor_,packed,packed+1,count,2,0,VUReferenceDBFS,true);
-            frames-=count;
-            samples+=2*count;
+            tail+=count;
         }
+        meterTail_.store(tail,std::memory_order_release);
         auto level=[this](unsigned channel) {
             return uint64_t(32768+std::clamp(int(lround(10*vuReading(&monitor_.meters[channel]))),-32767,32767));
         };
@@ -549,6 +584,18 @@ private:
                 if (srcKernel_) srcIndex_+=skip; else tail+=skip;
                 lag-=skip;
             }
+        }
+        // After the USB worker lost time (a stall made it reschedule ahead),
+        // the read position trails far behind. Jump back to the target at
+        // once, behind a short fade, instead of slowing the clock for half a
+        // minute; the stall has already interrupted the sound.
+        if (timeline && !prefilling_ && lag>target+inputRate_.load(std::memory_order_relaxed)*.012 && available>1) {
+            const unsigned skip=std::min<unsigned>((unsigned)(lag-target),available-1);
+            journal_.post(DSDACEventAlign,skip,llround(lag),target);
+            if (srcKernel_) srcIndex_+=skip; else tail+=skip;
+            lag-=skip;
+            fadeIn_=fadeLength_;
+            clock_.pause();
         }
         unsigned count=0;
         if (!prefilling_ && !srcKernel_) {
@@ -810,6 +857,11 @@ private:
     std::atomic<uint64_t> monitorReading_{0},monitorDynamics_{0},monitorProgramme_{0};
     std::atomic<bool> resetLoudnessRequested_{false};
     bool monitoring_=false;
+    static constexpr unsigned meterCapacity=32768;
+    std::array<float,meterCapacity*2> meterRing_{};
+    std::atomic<unsigned> meterHead_{0},meterTail_{0},meterRate_{0};
+    std::atomic<bool> meterWanted_{false},meterResetRequested_{true},meterStop_{false};
+    std::thread meterThread_;
     float *srcKernel_=nullptr;
     unsigned srcIndex_=0,srcOrigin_=0,srcTaps_=0,limit_=capacity,prefill_=0;
     int srcAnchor_=0;

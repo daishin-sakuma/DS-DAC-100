@@ -17,6 +17,7 @@
 | プチッと一瞬途切れる | リングが空になった | `underrun` → `recovered`、`FloorMs` の上昇、毎秒統計の `MinLevelMs` |
 | 同上 | Core Audio が IO 周期を飛ばした | `hal-gap`（足りない分を無音で補う）、`hal-overlap`、`hal-resync` |
 | 同上 | USB 送信スレッドが動けなかった | `worker-stall`、`transport-late`、毎秒統計の `MaxLoopGapMs` |
+| 一時的に何度も途切れる（CPU 負荷が高いとき） | USB 送信スレッドの処理が時間枠を超え、実行が遅れた（0.3.10 で確認：Audio Meter の DS-DAC-100 出力解析が 8 ms あたり 1.4〜3 ms） | `worker-stall`、`transport-late`、毎秒統計の `MaxRenderMs`（1 ms を超えたら要注意）と `MaxLoopGapMs`、その後の `align` |
 | 0.2〜0.5 秒止まる | USB 転送が失敗し、DAC を初期化し直した | `frame-error` / `enqueue-error` → `errors-persisted` → `transport-stop (FAILED)` → `reconnect` → `stream-restart` |
 | 1 秒前後止まる | USB の応答が返らない | `timeout`、`clock-lost` |
 | 歪む・割れる | フルスケールを超えた | `ClipCandidates`、`Peak`（途切れとは別） |

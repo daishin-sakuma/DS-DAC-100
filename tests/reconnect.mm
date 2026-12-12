@@ -148,6 +148,9 @@ int main() { @autoreleasepool {
             for (unsigned done=0;done<batch;done+=microframe) manualRender(manualContext,sink.data(),microframe);
             readClock+=batch;
         }
+        // At 65 s the USB worker loses 45 ms: it reschedules ahead, so those
+        // frames are never read and the read position falls behind.
+        if (fakeTicks==44100ull*65) readClock+=44100*45/1000;
         if (fakeTicks==settle) {
             NSDictionary *d=CFBridgingRelease(output.copyDiagnostics(false));
             settledRecoveries=[d[@"BufferRecoveries"] unsignedIntValue];
@@ -160,6 +163,9 @@ int main() { @autoreleasepool {
         assert(switchRecoveries==0 && [timeline[@"HALGapFrames"] intValue]==0);
         const double lagMs=[timeline[@"LagMs"] doubleValue];
         assert(lagMs>4 && lagMs<30);
+        bool aligned=false;
+        for (NSDictionary *e in timeline[@"Events"]) aligned|=[e[@"Name"] isEqual:@"align"] && [e[@"A"] intValue]>44100*30/1000;
+        assert(aligned);   // the stall was skipped at once, not drained by the clock
     }
     output.OnStopIO();
     output.setHostClock(mach_absolute_time);

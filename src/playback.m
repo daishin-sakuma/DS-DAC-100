@@ -255,12 +255,14 @@ static void requestRealtime(unsigned batchMs) {
     const double ticksPerMs=1e6*timebase.denom/timebase.numer;
     thread_time_constraint_policy_data_t policy={
         .period=(uint32_t)(batchMs*ticksPerMs),
-        .computation=(uint32_t)(ticksPerMs*(batchMs>4 ? 2 : 1)),
+        // Half a batch: rendering takes well under that, and a tight budget
+        // lets the kernel demote the thread when the CPU runs slowly.
+        .computation=(uint32_t)(ticksPerMs*batchMs/2),
         .constraint=(uint32_t)(batchMs*ticksPerMs),
         .preemptible=TRUE};
     kern_return_t status=thread_policy_set(pthread_mach_thread_np(pthread_self()),THREAD_TIME_CONSTRAINT_POLICY,
                                            (thread_policy_t)&policy,THREAD_TIME_CONSTRAINT_POLICY_COUNT);
-    dacEvent(DSDACEventRealtime,status,batchMs*1000,batchMs>4 ? 2000 : 1000);
+    dacEvent(DSDACEventRealtime,status,batchMs*1000,batchMs*500);
     if (status!=KERN_SUCCESS) transportError("Real-time scheduling unavailable: %d",status);
 }
 
