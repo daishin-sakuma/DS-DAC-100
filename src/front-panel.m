@@ -678,26 +678,32 @@ static void monitorDisplayWell(NSRect rect) {
     [well stroke];
 }
 
-static void monitorReadout(NSString *fontName,NSString *value,NSRect rect) {
-    monitorDisplayWell(rect);
+static void monitorReadoutText(NSString *fontName,NSString *value,NSRect rect,CGFloat fontSize) {
     if (!value.length) return;
 
-    NSFont *font=panelFont(fontName,9,YES);
+    NSFont *font=panelFont(fontName,fontSize,YES);
     NSMutableAttributedString *label=[[NSMutableAttributedString alloc] initWithString:value
         attributes:@{NSFontAttributeName:font,NSForegroundColorAttributeName:rgb(0xd3dbc7)}];
     CTLineRef letters=CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)label);
     CGRect ink=CTLineGetBoundsWithOptions(letters,kCTLineBoundsUseGlyphPathBounds);
-    NSRect content=NSInsetRect(rect,4,2);
+    NSRect content=NSInsetRect(rect,4,1);
     CGFloat scale=MIN(NSWidth(content)/MAX(1,CGRectGetWidth(ink)),NSHeight(content)/MAX(1,CGRectGetHeight(ink)));
     if (scale<1) {
         CFRelease(letters);
-        [label addAttribute:NSFontAttributeName value:panelFont(fontName,9*scale,YES)
+        [label addAttribute:NSFontAttributeName value:panelFont(fontName,fontSize*scale,YES)
                       range:NSMakeRange(0,label.length)];
         letters=CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)label);
         ink=CTLineGetBoundsWithOptions(letters,kCTLineBoundsUseGlyphPathBounds);
     }
     drawPanelLine(letters,NSMakePoint(NSMidX(rect)-CGRectGetMidX(ink),NSMidY(rect)-CGRectGetMidY(ink)));
     CFRelease(letters);
+}
+
+static NSString *monitorFormat(unsigned rate,unsigned bits,BOOL floating) {
+    if (!rate) return @"—";
+    NSString *frequency=[NSString stringWithFormat:@"%.6g kHz",rate/1000.0];
+    if (!bits) return [frequency stringByAppendingString:@" / — bit"];
+    return [frequency stringByAppendingFormat:@" / %u-bit%@",bits,floating ? @" float" : @""];
 }
 
 static void monitorLevelBar(NSString *fontName,NSRect rect,NSString *channel,double level,MonitorDisplayMode mode) {
@@ -729,7 +735,9 @@ static void monitorLevelBar(NSString *fontName,NSRect rect,NSString *channel,dou
     }
 }
 
-@implementation MonitorPanel
+@implementation MonitorPanel {
+    MonitorResizeHandle *_resizeHandle;
+}
 - (void)setDisplayFontName:(NSString *)name {
     _displayFontName=[name copy];
     self.needsDisplay=YES;
@@ -739,8 +747,8 @@ static void monitorLevelBar(NSString *fontName,NSRect rect,NSString *channel,dou
     if ((self=[super initWithFrame:frame])) {
         self.autoresizesSubviews=NO;
         self.bounds=NSMakeRect(0,0,MonitorPanelWidth,MonitorPanelHeight);
-        MonitorResizeHandle *resize=[[MonitorResizeHandle alloc] initWithFrame:NSMakeRect(MonitorPanelWidth-28,0,28,27)];
-        [self addSubview:resize];
+        _resizeHandle=[[MonitorResizeHandle alloc] initWithFrame:NSMakeRect(MonitorPanelWidth-28,0,28,27)];
+        [self addSubview:_resizeHandle];
         _leftVU=_rightVU=_leftLevel=_rightLevel=-60;
         _status=@"待機中";
         _displayMode=MonitorDisplayPeak;
@@ -748,8 +756,9 @@ static void monitorLevelBar(NSString *fontName,NSRect rect,NSString *channel,dou
         _leftNeedle=_rightNeedle=-100;
         _integratedLevel=-100;
         CGFloat selectorCenter=NSMidX(monitorReadoutRect(1));
-        _needleSelector=[[MeterSelector alloc] initWithFrame:NSMakeRect(selectorCenter-110,52,110,112)];
-        _barSelector=[[MeterSelector alloc] initWithFrame:NSMakeRect(selectorCenter,52,110,112)];
+        NSRect selectorFrame=NSMakeRect(selectorCenter-110,68,110,108);
+        _needleSelector=[[MeterSelector alloc] initWithFrame:selectorFrame];
+        _barSelector=[[MeterSelector alloc] initWithFrame:NSOffsetRect(selectorFrame,NSWidth(selectorFrame),0)];
         _needleSelector.integerValue=_needleMode;
         _barSelector.integerValue=_displayMode;
         _needleSelector.accessibilityLabel=@"上段の針メーターの方式";
@@ -784,6 +793,7 @@ static void monitorLevelBar(NSString *fontName,NSRect rect,NSString *channel,dou
     [self setBoundsSize:NSMakeSize(MonitorPanelWidth,MonitorPanelHeight)];
     self.needsDisplay=YES;
 }
+- (void)setResizeHandleVisible:(BOOL)visible { _resizeHandle.hidden=!visible; }
 - (void)resizeToWidth:(CGFloat)width {
     NSWindow *window=self.window;
     if (!window || !isfinite(width)) return;
@@ -855,16 +865,33 @@ static void monitorLevelBar(NSString *fontName,NSRect rect,NSString *channel,dou
         monitorLevelBar(self.displayFontName,monitorBarRect(c),self.displayMode==MonitorDisplayR128 ? (c ? @"S" : @"M") : (c ? @"R" : @"L"),
             c ? self.rightLevel : self.leftLevel,self.displayMode);
     }
-    text(self.displayFontName,@"NEEDLE",NSMakeRect(NSMinX(self.needleSelector.frame),161,NSWidth(self.needleSelector.frame),15),9,0x383831,YES,NSTextAlignmentCenter);
-    text(self.displayFontName,@"BAR",NSMakeRect(NSMinX(self.barSelector.frame),161,NSWidth(self.barSelector.frame),15),9,0x383831,YES,NSTextAlignmentCenter);
-    NSString *readout=self.sampleRate ?
-        [NSString stringWithFormat:@"%.6g kHz",self.sampleRate/1000.0] : @"STANDBY";
-    if (self.needleMode==MonitorDisplayR128 || self.displayMode==MonitorDisplayR128) {
-        readout=self.integratedLevel<=-100 ? @"I  — LUFS" :
+    const CGFloat headingY=178,headingHeight=15;
+    text(self.displayFontName,@"NEEDLE",NSMakeRect(NSMinX(self.needleSelector.frame),headingY,
+        NSWidth(self.needleSelector.frame),headingHeight),9,0x383831,YES,NSTextAlignmentCenter);
+    text(self.displayFontName,@"BAR",NSMakeRect(NSMinX(self.barSelector.frame),headingY,
+        NSWidth(self.barSelector.frame),headingHeight),9,0x383831,YES,NSTextAlignmentCenter);
+    NSRect formatWindow=monitorReadoutRect(1);
+    monitorDisplayWell(formatWindow);
+    NSString *device=[@"DEVICE  " stringByAppendingString:monitorFormat(self.deviceRate,self.deviceBits,self.deviceFloat)];
+    NSString *stream=[self.measuresUSB ? @"USB     " : @"CAPTURE "
+        stringByAppendingString:self.sampleRate ? monitorFormat(self.sampleRate,self.sampleBits,!self.measuresUSB) : @"STANDBY"];
+    BOOL showsLoudness=self.needleMode==MonitorDisplayR128 || self.displayMode==MonitorDisplayR128;
+    CGFloat rowHeight=showsLoudness ? 7 : 9;
+    CGFloat fontSize=showsLoudness ? 6.5 : 7.5;
+    NSUInteger rowCount=showsLoudness ? 3 : 2;
+    CGFloat top=NSMidY(formatWindow)+rowCount*rowHeight/2;
+    NSRect row=NSMakeRect(NSMinX(formatWindow),top-rowHeight,NSWidth(formatWindow),rowHeight);
+    monitorReadoutText(self.displayFontName,device,row,fontSize);
+    row.origin.y-=rowHeight;
+    monitorReadoutText(self.displayFontName,stream,row,fontSize);
+    if (showsLoudness) {
+        NSString *integrated=self.integratedLevel<=-100 ? @"I  — LUFS" :
             [NSString stringWithFormat:@"I  %.1f LUFS",self.integratedLevel];
+        row.origin.y-=rowHeight;
+        monitorReadoutText(self.displayFontName,integrated,row,fontSize);
     }
-    monitorReadout(self.displayFontName,readout,monitorReadoutRect(1));
-    text(self.displayFontName,@"INPUT TRIM / dB",NSMakeRect(NSMidX(self.trimKnob.frame)-61,178,122,13),8,0x393a33,YES,NSTextAlignmentCenter);
+    text(self.displayFontName,@"INPUT TRIM / dB",NSMakeRect(NSMidX(self.trimKnob.frame)-61,headingY,
+        122,headingHeight),9,0x383831,YES,NSTextAlignmentCenter);
     NSPoint trimCenter=NSMakePoint(NSMidX(self.trimKnob.frame),NSMidY(self.trimKnob.frame));
     for (int db=VUTrimMinDB;db<=VUTrimMaxDB;db+=3) {
         double angle=trimDialAngle(db);
@@ -880,7 +907,9 @@ static void monitorLevelBar(NSString *fontName,NSRect rect,NSString *channel,dou
     }
     double reference=self.referenceMode.state==NSControlStateValueOn ? VUAlternateReferenceDBFS : VUReferenceDBFS;
     NSString *calibration=[NSString stringWithFormat:@"0 VU = %+.1f dBFS",reference-self.trimKnob.decibels];
-    monitorReadout(self.displayFontName,calibration,monitorReadoutRect(0));
+    NSRect calibrationWindow=monitorReadoutRect(0);
+    monitorDisplayWell(calibrationWindow);
+    monitorReadoutText(self.displayFontName,calibration,calibrationWindow,9);
     [NSGraphicsContext restoreGraphicsState];
 }
 @end

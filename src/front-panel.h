@@ -39,6 +39,7 @@ NSString *monitorDisplayModeName(MonitorDisplayMode mode);
 
 @interface MonitorPanel : NSView
 - (void)resizeToWidth:(CGFloat)width;
+- (void)setResizeHandleVisible:(BOOL)visible;
 @property(readonly) VUTrimKnob *trimKnob;
 @property(readonly) PanelToggle *peakMode,*referenceMode;
 @property(copy, nonatomic) NSString *displayFontName;
@@ -46,5 +47,6 @@ NSString *monitorDisplayModeName(MonitorDisplayMode mode);
 @property double leftVU,rightVU,leftNeedle,rightNeedle,leftLevel,rightLevel,integratedLevel;
 @property(nonatomic) MonitorDisplayMode displayMode,needleMode;
 @property(readonly) NSControl *needleSelector,*barSelector;
-@property unsigned peakMask,clipMask,overMask,sampleRate;
+@property unsigned peakMask,clipMask,overMask,sampleRate,sampleBits,deviceRate,deviceBits;
+@property BOOL deviceFloat,measuresUSB;
 @end

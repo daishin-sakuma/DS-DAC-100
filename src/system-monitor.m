@@ -90,6 +90,40 @@ static AudioObjectID loopbackDevice(void) {
     return error ? kAudioObjectUnknown : device;
 }
 
+static AudioObjectID monitorOutputDevice(BOOL driver) {
+    AudioObjectID device=kAudioObjectUnknown;
+    UInt32 size=sizeof device;
+    AudioObjectPropertyAddress address={driver ? kAudioHardwarePropertyTranslateUIDToDevice :
+        kAudioHardwarePropertyDefaultOutputDevice,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+    CFStringRef uid=CFSTR("local.dsdac100.output");
+    AudioObjectGetPropertyData(kAudioObjectSystemObject,&address,driver ? sizeof uid : 0,
+                               driver ? &uid : NULL,&size,&device);
+    return device;
+}
+
+static AudioStreamBasicDescription monitorDeviceFormat(AudioObjectID device,AudioObjectPropertyScope scope) {
+    AudioStreamBasicDescription format={0};
+    if (!device) return format;
+
+    AudioObjectPropertyAddress streams={kAudioDevicePropertyStreams,scope,kAudioObjectPropertyElementMain};
+    UInt32 bytes=0;
+    if (!AudioObjectGetPropertyDataSize(device,&streams,0,NULL,&bytes) && bytes>=sizeof(AudioStreamID)) {
+        NSMutableData *ids=[NSMutableData dataWithLength:bytes];
+        if (!AudioObjectGetPropertyData(device,&streams,0,NULL,&bytes,ids.mutableBytes) && bytes>=sizeof(AudioStreamID)) {
+            AudioObjectPropertyAddress physical={kAudioStreamPropertyPhysicalFormat,kAudioObjectPropertyScopeGlobal,
+                                                 kAudioObjectPropertyElementMain};
+            UInt32 size=sizeof format;
+            AudioObjectGetPropertyData(*(const AudioStreamID *)ids.bytes,&physical,0,NULL,&size,&format);
+        }
+    }
+    AudioObjectPropertyAddress nominal={kAudioDevicePropertyNominalSampleRate,kAudioObjectPropertyScopeGlobal,
+                                        kAudioObjectPropertyElementMain};
+    Float64 rate=0;
+    UInt32 size=sizeof rate;
+    if (!AudioObjectGetPropertyData(device,&nominal,0,NULL,&size,&rate)) format.mSampleRate=rate;
+    return format;
+}
+
 static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const AudioTimeStamp *time,
                            UInt32 bus,UInt32 frames,AudioBufferList *ignored) {
     (void)bus; (void)ignored;
@@ -255,16 +289,35 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
 @end
 
 @interface MeterWindow : NSWindow
+@property(copy) dispatch_block_t escapeAction,focusAction;
 @end
 @implementation MeterWindow
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return YES; }
+- (void)sendEvent:(NSEvent *)event {
+    if (self.escapeAction && event.type==NSEventTypeKeyDown && event.keyCode==53) {
+        self.escapeAction();
+        return;
+    }
+    NSEventModifierFlags modifiers=event.modifierFlags & (NSEventModifierFlagCommand |
+        NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift);
+    if (self.focusAction && event.type==NSEventTypeKeyDown && !modifiers &&
+        [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"f"]) {
+        if (!event.isARepeat) self.focusAction();
+        return;
+    }
+    [super sendEvent:event];
+}
 @end
 
 static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
 
 @interface MonitorApp : NSObject<NSApplicationDelegate>
 @property MeterWindow *window;
+@property NSView *focusBackdrop;
+@property NSRect regularFrame;
+@property NSInteger regularWindowLevel;
+@property NSApplicationPresentationOptions regularPresentation;
 @property MonitorPanel *panel;
 @property SystemTap *tap;
 @property NSTimer *timer;
@@ -274,7 +327,7 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
 @property NSTimeInterval nextMeterLookup;
 @property NSMenuItem *tapItem,*loopbackItem,*driverItem;
 @property unsigned lastCallbacks;
-@property NSTimeInterval lastCallbackTime,lastFormatCheck;
+@property NSTimeInterval lastCallbackTime,lastFormatCheck,nextDeviceFormatCheck;
 @end
 
 @implementation MonitorApp
@@ -301,6 +354,8 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     }
     self.window=[[MeterWindow alloc] initWithContentRect:self.panel.frame styleMask:NSWindowStyleMaskBorderless
                     backing:NSBackingStoreBuffered defer:NO];
+    __weak MonitorApp *weakSelf=self;
+    self.window.focusAction=^{ [weakSelf toggleFocusMode:nil]; };
     self.window.title=@"Audio Meter";
     self.window.opaque=NO;
     self.window.backgroundColor=NSColor.clearColor;
@@ -320,7 +375,6 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     }
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-    __weak MonitorApp *weakSelf=self;
     self.timer=[NSTimer scheduledTimerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *timer) {
         MonitorApp *app=weakSelf;
         if (app) [app refresh]; else [timer invalidate];
@@ -357,6 +411,10 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     [main addItem:viewRoot];
     NSMenu *view=[[NSMenu alloc] initWithTitle:@"表示"];
     viewRoot.submenu=view;
+    NSMenuItem *focus=[view addItemWithTitle:@"鑑賞モード" action:@selector(toggleFocusMode:) keyEquivalent:@"f"];
+    focus.keyEquivalentModifierMask=0;
+    focus.target=self;
+    [view addItem:NSMenuItem.separatorItem];
     NSArray *titles=@[@"拡大",@"縮小",@"元のサイズ"];
     NSArray *keys=@[@"=",@"-",@"0"];
     for (NSUInteger index=0;index<titles.count;++index) {
@@ -411,6 +469,59 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     NSFont *font=[NSFont fontWithName:DefaultDisplayFontName size:13];
     [NSFontManager.sharedFontManager setSelectedFont:font ?: [NSFont systemFontOfSize:13 weight:NSFontWeightMedium] isMultiple:NO];
 }
+- (void)layoutFocusOnScreen:(NSScreen *)screen {
+    if (!screen) return;
+    [self.window setFrame:screen.frame display:NO];
+    NSRect area=self.focusBackdrop.bounds;
+    CGFloat ratio=(CGFloat)MonitorPanelWidth/MonitorPanelHeight;
+    CGFloat width=MIN(NSWidth(area)*.92,NSHeight(area)*.86*ratio);
+    CGFloat height=width/ratio;
+    self.panel.frame=NSMakeRect(NSMidX(area)-width/2,NSMidY(area)-height/2,width,height);
+    [self.window displayIfNeeded];
+}
+- (void)toggleFocusMode:(id)sender {
+    NSEvent *event=NSApp.currentEvent;
+    if (sender && event.type==NSEventTypeKeyDown && event.isARepeat) return;
+    if (self.focusBackdrop) {
+        self.window.escapeAction=nil;
+        [self.panel removeFromSuperview];
+        self.focusBackdrop=nil;
+        self.window.contentView=self.panel;
+        self.window.opaque=NO;
+        self.window.backgroundColor=NSColor.clearColor;
+        self.window.hasShadow=YES;
+        self.window.movableByWindowBackground=YES;
+        self.window.level=self.regularWindowLevel;
+        NSApp.presentationOptions=self.regularPresentation;
+        [self.panel setResizeHandleVisible:YES];
+        [self.window setFrame:self.regularFrame display:YES];
+        return;
+    }
+
+    NSScreen *screen=self.window.screen ?: NSScreen.mainScreen;
+    if (!screen) return;
+    self.regularFrame=self.window.frame;
+    self.regularWindowLevel=self.window.level;
+    self.regularPresentation=NSApp.presentationOptions;
+    self.focusBackdrop=[[NSView alloc] initWithFrame:self.panel.frame];
+    self.window.contentView=self.focusBackdrop;
+    [self.focusBackdrop addSubview:self.panel];
+    [self.panel setResizeHandleVisible:NO];
+    self.window.opaque=YES;
+    self.window.backgroundColor=NSColor.blackColor;
+    self.window.hasShadow=NO;
+    self.window.movableByWindowBackground=NO;
+    self.window.level=NSNormalWindowLevel;
+    NSApp.presentationOptions=NSApplicationPresentationAutoHideDock|NSApplicationPresentationAutoHideMenuBar;
+    __weak MonitorApp *weakSelf=self;
+    self.window.escapeAction=^{ [weakSelf toggleFocusMode:nil]; };
+    [self layoutFocusOnScreen:screen];
+    [self.window makeKeyAndOrderFront:nil];
+}
+- (void)applicationDidChangeScreenParameters:(NSNotification *)notification {
+    (void)notification;
+    if (self.focusBackdrop) [self layoutFocusOnScreen:self.window.screen ?: NSScreen.mainScreen];
+}
 - (void)resizeMonitor:(NSMenuItem *)item {
     CGFloat width=NSWidth(self.window.frame);
     [self.panel resizeToWidth:item.tag==0 ? width*1.2 : item.tag==1 ? width/1.2 : MonitorPanelWidth];
@@ -449,6 +560,10 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     }
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action==@selector(toggleFocusMode:))
+        item.state=self.focusBackdrop ? NSControlStateValueOn : NSControlStateValueOff;
+    if (item.action==@selector(resizeMonitor:) || item.action==@selector(toggleFloating:))
+        return self.focusBackdrop==nil;
     if (item.action==@selector(selectMeterMode:))
         item.state=item.tag==10+self.panel.needleMode || item.tag==self.panel.displayMode;
     if (item.action==@selector(resetLoudness:)) return self.driverMode ? self.meterObject!=0 : self.ready;
@@ -496,6 +611,8 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
 - (void)startCapture:(id)sender {
     (void)sender;
     if (self.terminating || (self.tap && !self.ready)) return;
+    self.nextDeviceFormatCheck=0;
+    self.panel.measuresUSB=self.driverMode;
     SystemTap *previous=self.tap;
     if (self.driverMode) {
         self.tap=nil;
@@ -511,7 +628,7 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     self.ready=NO;
     BOOL legacy=self.loopback;
     self.panel.status=legacy ? @"BlackHole 2chに接続中…" : @"Core Audioに接続中…";
-    self.panel.sampleRate=0;
+    self.panel.sampleRate=self.panel.sampleBits=0;
     self.panel.leftVU=self.panel.rightVU=-60;
     self.panel.leftNeedle=self.panel.rightNeedle=self.panel.leftLevel=self.panel.rightLevel=-100;
     self.panel.peakMask=self.panel.clipMask=self.panel.overMask=0;
@@ -557,7 +674,26 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
         [self.panel setNeedsDisplay:YES];
     });
 }
+- (void)refreshDeviceFormat {
+    NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    if (now<self.nextDeviceFormatCheck) return;
+    self.nextDeviceFormatCheck=now+1;
+    BOOL loopback=!self.driverMode && self.loopback;
+    AudioObjectID device=loopback ? loopbackDevice() : monitorOutputDevice(self.driverMode);
+    AudioStreamBasicDescription format=monitorDeviceFormat(device,loopback ? kAudioDevicePropertyScopeInput :
+                                                           kAudioDevicePropertyScopeOutput);
+    unsigned rate=isfinite(format.mSampleRate) && format.mSampleRate>0 && format.mSampleRate<=UINT_MAX ?
+        (unsigned)lround(format.mSampleRate) : 0;
+    unsigned bits=format.mFormatID==kAudioFormatLinearPCM ? format.mBitsPerChannel : 0;
+    BOOL floating=bits && (format.mFormatFlags&kAudioFormatFlagIsFloat);
+    if (self.panel.deviceRate==rate && self.panel.deviceBits==bits && self.panel.deviceFloat==floating) return;
+    self.panel.deviceRate=rate;
+    self.panel.deviceBits=bits;
+    self.panel.deviceFloat=floating;
+    self.panel.needsDisplay=YES;
+}
 - (void)refresh {
+    [self refreshDeviceFormat];
     if (self.driverMode) { [self refreshDriver]; return; }
     if (!self.ready || !self.tap) return;
     TapAnalysis *analysis=&self.tap->analysis;
@@ -589,7 +725,7 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
                 levels[mode][c]=atomic_load_explicit(&sources[mode][c],memory_order_relaxed)/10.0;
     }
     double integrated=atomic_load_explicit(&analysis->loudness[2],memory_order_relaxed)/10.0;
-    [self displayStatus:status rate:self.tap.rate levels:levels integrated:integrated peak:peak clip:clip over:over];
+    [self displayStatus:status rate:flowing ? self.tap.rate : 0 bits:flowing ? 32 : 0 levels:levels integrated:integrated peak:peak clip:clip over:over];
 }
 - (void)refreshDriver {
     NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
@@ -626,20 +762,21 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
         }
     }
     double integrated=meter[@"Integrated"] ? [meter[@"Integrated"] doubleValue]/10 : -100;
-    [self displayStatus:status rate:running ? [meter[@"Rate"] unsignedIntValue] : 0
+    [self displayStatus:status rate:running ? [meter[@"Rate"] unsignedIntValue] : 0 bits:running ? 24 : 0
                     levels:levels integrated:integrated peak:peak clip:clip over:over];
 }
-- (void)displayStatus:(NSString *)status rate:(unsigned)rate levels:(const double (*)[2])levels integrated:(double)integrated
+- (void)displayStatus:(NSString *)status rate:(unsigned)rate bits:(unsigned)bits levels:(const double (*)[2])levels integrated:(double)integrated
                  peak:(unsigned)peak clip:(unsigned)clip over:(unsigned)over {
     const double *vu=levels[MonitorDisplayVU];
     const double *needle=levels[self.panel.needleMode];
     const double *bar=levels[self.panel.displayMode];
-    if (rate==self.panel.sampleRate && vu[0]==self.panel.leftVU && vu[1]==self.panel.rightVU &&
+    if (rate==self.panel.sampleRate && bits==self.panel.sampleBits && vu[0]==self.panel.leftVU && vu[1]==self.panel.rightVU &&
         needle[0]==self.panel.leftNeedle && needle[1]==self.panel.rightNeedle &&
         bar[0]==self.panel.leftLevel && bar[1]==self.panel.rightLevel &&
         integrated==self.panel.integratedLevel && peak==self.panel.peakMask &&
         clip==self.panel.clipMask && over==self.panel.overMask && [status isEqualToString:self.panel.status]) return;
     self.panel.sampleRate=rate;
+    self.panel.sampleBits=bits;
     self.panel.leftVU=vu[0];
     self.panel.rightVU=vu[1];
     self.panel.leftNeedle=needle[0];
