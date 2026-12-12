@@ -261,6 +261,8 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
 - (BOOL)canBecomeMainWindow { return YES; }
 @end
 
+static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
+
 @interface MonitorApp : NSObject<NSApplicationDelegate>
 @property MeterWindow *window;
 @property MonitorPanel *panel;
@@ -281,10 +283,15 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     self.captureQueue=dispatch_queue_create("local.dsdac100.meter.capture",DISPATCH_QUEUE_SERIAL);
     self.panel=[[MonitorPanel alloc] initWithFrame:NSMakeRect(0,0,MonitorPanelWidth,MonitorPanelHeight)];
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    self.panel.displayFontName=[defaults stringForKey:@"DisplayFontName"] ?: DefaultDisplayFontName;
     NSInteger savedMode=[defaults objectForKey:@"MeterDisplayMode"] ? [defaults integerForKey:@"MeterDisplayMode"] : MonitorDisplayPeak;
     self.panel.displayMode=MIN(MonitorDisplayPPM,MAX(MonitorDisplayVU,savedMode));
-    self.panel.meterSelector.target=self;
-    self.panel.meterSelector.action=@selector(selectMeterMode:);
+    NSInteger savedNeedleMode=[defaults integerForKey:@"NeedleDisplayMode"];
+    self.panel.needleMode=MIN(MonitorDisplayPPM,MAX(MonitorDisplayVU,savedNeedleMode));
+    for (NSControl *selector in @[self.panel.needleSelector,self.panel.barSelector]) {
+        selector.target=self;
+        selector.action=@selector(selectMeterMode:);
+    }
     self.panel.trimKnob.decibels=[defaults doubleForKey:@"InputTrimDB"];
     self.panel.peakMode.state=[defaults boolForKey:@"TruePeak"] ? NSControlStateValueOn : NSControlStateValueOff;
     self.panel.referenceMode.state=[defaults boolForKey:@"Reference20"] ? NSControlStateValueOn : NSControlStateValueOff;
@@ -358,15 +365,51 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
         item.tag=index;
     }
     [view addItem:NSMenuItem.separatorItem];
-    for (NSInteger mode=MonitorDisplayVU;mode<=MonitorDisplayPPM;++mode) {
-        NSMenuItem *item=[view addItemWithTitle:monitorDisplayModeName(mode) action:@selector(selectMeterMode:) keyEquivalent:@""];
-        item.target=self;
-        item.tag=mode;
+    NSMenuItem *font=[view addItemWithTitle:@"フォントを選択…" action:@selector(showDisplayFonts:) keyEquivalent:@"t"];
+    font.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagControl;
+    font.target=self;
+    NSMenuItem *restore=[view addItemWithTitle:@"標準フォントに戻す" action:@selector(resetDisplayFont:) keyEquivalent:@""];
+    restore.target=self;
+    [view addItem:NSMenuItem.separatorItem];
+    NSArray<NSString *> *rows=@[@"上段の針",@"下段のバー"];
+    for (NSUInteger row=0;row<rows.count;++row) {
+        NSMenuItem *root=[view addItemWithTitle:rows[row] action:NULL keyEquivalent:@""];
+        NSMenu *modes=[[NSMenu alloc] initWithTitle:rows[row]];
+        root.submenu=modes;
+        for (NSInteger mode=MonitorDisplayVU;mode<=MonitorDisplayPPM;++mode) {
+            NSMenuItem *item=[modes addItemWithTitle:monitorDisplayModeName(mode) action:@selector(selectMeterMode:) keyEquivalent:@""];
+            item.target=self;
+            item.tag=row==0 ? 10+mode : mode;
+        }
     }
     [view addItem:NSMenuItem.separatorItem];
     NSMenuItem *reset=[view addItemWithTitle:@"積算ラウドネスをリセット" action:@selector(resetLoudness:) keyEquivalent:@""];
     reset.target=self;
     NSApp.mainMenu=main;
+}
+- (void)showDisplayFonts:(id)sender {
+    (void)sender;
+    NSFontManager *manager=NSFontManager.sharedFontManager;
+    manager.target=self;
+    NSFont *font=self.panel.displayFontName.length ? [NSFont fontWithName:self.panel.displayFontName size:13] : nil;
+    [manager setSelectedFont:font ?: [NSFont systemFontOfSize:13 weight:NSFontWeightMedium] isMultiple:NO];
+    [manager orderFrontFontPanel:self];
+}
+- (void)changeFont:(NSFontManager *)manager {
+    NSFont *selected=manager.selectedFont;
+    if (!selected) return;
+    NSFont *font=[manager convertFont:selected];
+    if ([font.fontName isEqualToString:selected.fontName]) return;
+    self.panel.displayFontName=font.fontName;
+    [NSUserDefaults.standardUserDefaults setObject:font.fontName forKey:@"DisplayFontName"];
+    [manager setSelectedFont:font isMultiple:NO];
+}
+- (void)resetDisplayFont:(id)sender {
+    (void)sender;
+    self.panel.displayFontName=DefaultDisplayFontName;
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"DisplayFontName"];
+    NSFont *font=[NSFont fontWithName:DefaultDisplayFontName size:13];
+    [NSFontManager.sharedFontManager setSelectedFont:font ?: [NSFont systemFontOfSize:13 weight:NSFontWeightMedium] isMultiple:NO];
 }
 - (void)resizeMonitor:(NSMenuItem *)item {
     CGFloat width=NSWidth(self.window.frame);
@@ -374,10 +417,24 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     [NSUserDefaults.standardUserDefaults setDouble:NSWidth(self.window.frame) forKey:@"MonitorWidth"];
 }
 - (void)selectMeterMode:(id)sender {
-    NSInteger mode=sender==self.panel.meterSelector ? self.panel.meterSelector.integerValue : [sender tag];
-    self.panel.displayMode=mode;
-    self.panel.leftLevel=self.panel.rightLevel=-100;
-    [NSUserDefaults.standardUserDefaults setInteger:mode forKey:@"MeterDisplayMode"];
+    BOOL needle=sender==self.panel.needleSelector;
+    MonitorDisplayMode mode;
+    if (needle || sender==self.panel.barSelector) {
+        mode=[sender integerValue];
+    } else {
+        NSInteger tag=[sender tag];
+        needle=tag>=10;
+        mode=tag%10;
+    }
+    if (mode<MonitorDisplayVU || mode>MonitorDisplayPPM) return;
+    if (needle) {
+        self.panel.needleMode=mode;
+        self.panel.leftNeedle=self.panel.rightNeedle=-100;
+    } else {
+        self.panel.displayMode=mode;
+        self.panel.leftLevel=self.panel.rightLevel=-100;
+    }
+    [NSUserDefaults.standardUserDefaults setInteger:mode forKey:needle ? @"NeedleDisplayMode" : @"MeterDisplayMode"];
     [self refresh];
 }
 - (void)resetLoudness:(id)sender {
@@ -392,7 +449,8 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     }
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
-    if (item.action==@selector(selectMeterMode:)) item.state=item.tag==self.panel.displayMode;
+    if (item.action==@selector(selectMeterMode:))
+        item.state=item.tag==10+self.panel.needleMode || item.tag==self.panel.displayMode;
     if (item.action==@selector(resetLoudness:)) return self.driverMode ? self.meterObject!=0 : self.ready;
     if (item.action==@selector(selectSource:) || item.action==@selector(startCapture:))
         return !self.terminating && (!self.tap || self.ready);
@@ -453,7 +511,9 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     self.ready=NO;
     BOOL legacy=self.loopback;
     self.panel.status=legacy ? @"BlackHole 2chに接続中…" : @"Core Audioに接続中…";
-    self.panel.leftVU=self.panel.rightVU=self.panel.leftLevel=self.panel.rightLevel=-60;
+    self.panel.sampleRate=0;
+    self.panel.leftVU=self.panel.rightVU=-60;
+    self.panel.leftNeedle=self.panel.rightNeedle=self.panel.leftLevel=self.panel.rightLevel=-100;
     self.panel.peakMask=self.panel.clipMask=self.panel.overMask=0;
     [self settingsChanged:nil];
     dispatch_async(self.captureQueue,^{
@@ -521,19 +581,15 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     NSString *state=signal ? @"信号あり" : flowing ? @"無音" : @"入力待ち";
     NSString *status=[NSString stringWithFormat:@"%@    %.1f kHz / STEREO    %@",
         self.loopback ? @"BLACKHOLE 2CH" : @"CORE AUDIO",self.tap.rate/1000.0,state];
-    double levels[3]={-100,-100,-100};
-    MonitorDisplayMode mode=self.panel.displayMode;
-    if (mode==MonitorDisplayR128) levels[2]=atomic_load_explicit(&analysis->loudness[2],memory_order_relaxed)/10.0;
+    double levels[][2]={{left,right},{-100,-100},{-100,-100},{-100,-100},{-100,-100}};
+    atomic_int *sources[]={NULL,analysis->level,analysis->rms,analysis->loudness,analysis->ppm};
     if (flowing) {
-        if (mode==MonitorDisplayVU) {levels[0]=left;levels[1]=right;}
-        else {
-            atomic_int *values=mode==MonitorDisplayR128 ? analysis->loudness :
-                mode==MonitorDisplayRMS ? analysis->rms : mode==MonitorDisplayPPM ? analysis->ppm : analysis->level;
-            for (unsigned i=0;i<(mode==MonitorDisplayR128 ? 3u : 2u);++i)
-                levels[i]=atomic_load_explicit(values+i,memory_order_relaxed)/10.0;
-        }
+        for (NSInteger mode=MonitorDisplayPeak;mode<=MonitorDisplayPPM;++mode)
+            for (unsigned c=0;c<2;++c)
+                levels[mode][c]=atomic_load_explicit(&sources[mode][c],memory_order_relaxed)/10.0;
     }
-    [self displayStatus:status left:left right:right levels:levels peak:peak clip:clip over:over];
+    double integrated=atomic_load_explicit(&analysis->loudness[2],memory_order_relaxed)/10.0;
+    [self displayStatus:status rate:self.tap.rate levels:levels integrated:integrated peak:peak clip:clip over:over];
 }
 - (void)refreshDriver {
     NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
@@ -556,33 +612,40 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
     else if (!running) status=@"DS-DAC-100    PCM出力待ち";
     else status=[NSString stringWithFormat:@"DS-DAC-100    %.1f kHz / PCM    %@",
         [meter[@"Rate"] doubleValue]/1000,[meter[@"Signal"] boolValue] ? @"信号あり" : @"無音"];
-    double levels[3]={-100,-100,-100};
-    if (self.panel.displayMode==MonitorDisplayR128 && meter[@"Integrated"])
-        levels[2]=[meter[@"Integrated"] doubleValue]/10;
+    double levels[][2]={{left,right},{-100,-100},{-100,-100},{-100,-100},{-100,-100}};
     if (running) {
-        NSArray<NSString *> *keys=nil;
-        switch (self.panel.displayMode) {
-            case MonitorDisplayVU: levels[0]=left; levels[1]=right; break;
-            case MonitorDisplayPeak: keys=@[@"LevelLeft",@"LevelRight"]; break;
-            case MonitorDisplayRMS: keys=@[@"RMSLeft",@"RMSRight"]; break;
-            case MonitorDisplayPPM: keys=@[@"PPMLeft",@"PPMRight"]; break;
-            case MonitorDisplayR128: keys=@[@"Momentary",@"ShortTerm",@"Integrated"]; break;
+        NSString * const keys[][2]={
+            {nil,nil},{@"LevelLeft",@"LevelRight"},{@"RMSLeft",@"RMSRight"},
+            {@"Momentary",@"ShortTerm"},{@"PPMLeft",@"PPMRight"}
+        };
+        for (NSInteger mode=MonitorDisplayPeak;mode<=MonitorDisplayPPM;++mode) {
+            for (unsigned c=0;c<2;++c) {
+                NSNumber *value=meter[keys[mode][c]];
+                if (value) levels[mode][c]=value.doubleValue/10;
+            }
         }
-        for (NSUInteger i=0;i<keys.count;++i)
-            if (meter[keys[i]]) levels[i]=[meter[keys[i]] doubleValue]/10;
     }
-    [self displayStatus:status left:left right:right levels:levels peak:peak clip:clip over:over];
+    double integrated=meter[@"Integrated"] ? [meter[@"Integrated"] doubleValue]/10 : -100;
+    [self displayStatus:status rate:running ? [meter[@"Rate"] unsignedIntValue] : 0
+                    levels:levels integrated:integrated peak:peak clip:clip over:over];
 }
-- (void)displayStatus:(NSString *)status left:(double)left right:(double)right
-               levels:(const double *)levels peak:(unsigned)peak clip:(unsigned)clip over:(unsigned)over {
-    double leftLevel=levels[0],rightLevel=levels[1],integrated=levels[2];
-    if (left==self.panel.leftVU && right==self.panel.rightVU && leftLevel==self.panel.leftLevel &&
-        rightLevel==self.panel.rightLevel && integrated==self.panel.integratedLevel && peak==self.panel.peakMask &&
+- (void)displayStatus:(NSString *)status rate:(unsigned)rate levels:(const double (*)[2])levels integrated:(double)integrated
+                 peak:(unsigned)peak clip:(unsigned)clip over:(unsigned)over {
+    const double *vu=levels[MonitorDisplayVU];
+    const double *needle=levels[self.panel.needleMode];
+    const double *bar=levels[self.panel.displayMode];
+    if (rate==self.panel.sampleRate && vu[0]==self.panel.leftVU && vu[1]==self.panel.rightVU &&
+        needle[0]==self.panel.leftNeedle && needle[1]==self.panel.rightNeedle &&
+        bar[0]==self.panel.leftLevel && bar[1]==self.panel.rightLevel &&
+        integrated==self.panel.integratedLevel && peak==self.panel.peakMask &&
         clip==self.panel.clipMask && over==self.panel.overMask && [status isEqualToString:self.panel.status]) return;
-    self.panel.leftVU=left;
-    self.panel.rightVU=right;
-    self.panel.leftLevel=leftLevel;
-    self.panel.rightLevel=rightLevel;
+    self.panel.sampleRate=rate;
+    self.panel.leftVU=vu[0];
+    self.panel.rightVU=vu[1];
+    self.panel.leftNeedle=needle[0];
+    self.panel.rightNeedle=needle[1];
+    self.panel.leftLevel=bar[0];
+    self.panel.rightLevel=bar[1];
     self.panel.integratedLevel=integrated;
     self.panel.peakMask=peak;
     self.panel.clipMask=clip;

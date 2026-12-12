@@ -29,7 +29,7 @@
 @property unsigned peakMask,clipMask,overMask;
 @end
 
-enum { MonitorPanelWidth=890, MonitorPanelHeight=217 };
+enum { MonitorPanelWidth=1016, MonitorPanelHeight=217 };
 
 // Read-only rack display. The host supplies analysis results, not audio output.
 typedef NS_ENUM(NSInteger, MonitorDisplayMode) {
@@ -41,9 +41,10 @@ NSString *monitorDisplayModeName(MonitorDisplayMode mode);
 - (void)resizeToWidth:(CGFloat)width;
 @property(readonly) VUTrimKnob *trimKnob;
 @property(readonly) PanelToggle *peakMode,*referenceMode;
+@property(copy, nonatomic) NSString *displayFontName;
 @property(copy) NSString *status;
-@property double leftVU,rightVU,leftLevel,rightLevel,integratedLevel;
-@property(nonatomic) MonitorDisplayMode displayMode;
-@property(readonly) NSControl *meterSelector;
-@property unsigned peakMask,clipMask,overMask;
+@property double leftVU,rightVU,leftNeedle,rightNeedle,leftLevel,rightLevel,integratedLevel;
+@property(nonatomic) MonitorDisplayMode displayMode,needleMode;
+@property(readonly) NSControl *needleSelector,*barSelector;
+@property unsigned peakMask,clipMask,overMask,sampleRate;
 @end

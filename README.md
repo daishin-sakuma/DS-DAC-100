@@ -72,11 +72,13 @@ cp config/Transfer.plist ./Transfer.local.plist
 DSDAC_TRANSFER_SETTINGS="$PWD/Transfer.local.plist" make package
 ```
 
-生成された `dist/DS-DAC-100.pkg` をインストールして Mac を再起動すると反映される。同じ版の別設定へ切り替える場合もパッケージを入れ直す。診断ログには USB 期限超過、予約やり直し、使用設定と、リングバッファから破棄・無音補完したフレーム数が出る。無音補完にはストリーム開始時にアプリから音声がまだ届いていない区間も含まれる。
+生成された `dist/DS-DAC-100.pkg` をインストールして Mac を再起動すると反映される。同じ版の別設定へ切り替える場合もパッケージを入れ直す。診断ログには USB 期限超過、予約やり直し、使用設定と、リングバッファから破棄・無音補完したフレーム数が出る。0.3.8以降の無音補完は、再生開始後にバッファが不足したフレームを数えます。起動時と復帰時の先読み待ちは除きます。
 
 ```sh
 log show --last 10m --style compact --predicate 'sender == "DSDAC" AND eventMessage BEGINSWITH "DS-DAC"'
 ```
+
+0.3.8では、リングの蓄積量を見ながらCore Audioへ報告するクロックを補正します。設定の「再生開始の先読み」が0の場合は、24 msを目安に蓄えます。再生中に供給が途切れた場合は再度蓄えてから再開し、設定パネルの「バッファ復帰」に回数を記録します。
 
 ## DSDAC Studio
 
@@ -158,7 +160,9 @@ Intel 版の最小 OS と新 API の弱リンクをビルド成果物で確認�
 Audio Meterのメニューで「音源：DS-DAC-100出力」を選ぶと、ドライバ0.3.6がUSBに送信するPCMのVU・瞬時サンプルピーク・PEAK・CLIPを表示します。下段のバーは各チャンネルのサンプルピークをdBFSで表示します。20 msの各区間でPCMサンプル絶対値の最大を求め、次の区間では新しい値に切り替えます。ピーク保持や戻りの平滑化は行わず、表示は毎秒60回更新を試みます。VUトリム、0 VU校正、TP切替は下段の値に作用しません。方式の参照は [Ardourのデジタルピークメーター資料](https://manual.ardour.org/meters/) と [Microsoftのチャンネル別ピークメーター仕様](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-iaudiometerinformation-getchannelspeakvalues) です。設定パネルのDSPと24ビットパック処理を経た、アナログ変換前の値です。Core AudioタップやBlackHoleの入力は開きません。DSFの直接再生や他の出力機器を監視するときは、用途に合う別の音源を選択してください。
 
 
-Audio Meter 0.3.7 の **METER SELECT** または「表示」メニューで下段を切り替えられます。DS-DAC-100出力のRMS・EBU R128・PPMにはドライバ0.3.7以降が必要です。
+Audio Meter の **NEEDLE**（上段）と **BAR**（下段）の各ロータリーセレクターで、対応する段の方式を直接切り替えられます。「表示」メニューからも各段を選べます。初期設定は上段がVU、下段がPEAKで、選んだ方式は段ごとに保存されます。DS-DAC-100出力のRMS・EBU R128・PPMにはドライバ0.3.7以降が必要です。
+
+「表示」→「フォントを選択…」を開くと、Macにインストール済みの書体をメーターの文字盤や操作ラベルにその場で適用できます。標準書体は Courier New です。選んだ書体は次回起動時にも引き継がれ、「標準フォントに戻す」で Courier New に戻せます。
 
 - **VU** は上段の針と同じ校正済みの値を表示します。
 - **PEAK** は20 msごとのサンプルピークです。

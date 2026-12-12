@@ -4,6 +4,12 @@
 
 static OSStatus changed(AudioServerPlugInHostRef h, AudioObjectID obj, UInt32 n,
                         const AudioObjectPropertyAddress *addr) { return noErr; }
+static OSStatus copySetting(AudioServerPlugInHostRef host,CFStringRef key,CFPropertyListRef *data) {
+    (void)host;
+    (void)key;
+    *data=NULL;
+    return noErr;
+}
 static AudioObjectID child(AudioServerPlugInDriverRef driver, AudioObjectID obj,
                            UInt32 selector,UInt32 scope) {
     UInt32 bytes=0;
@@ -24,7 +30,7 @@ int main(int argc,char **argv) {
         if (!cf) return 1;
         void *(*factory)(CFAllocatorRef,CFUUIDRef)=CFBundleGetFunctionPointerForName(cf,CFSTR("DSDACFactory"));
         AudioServerPlugInDriverRef driver=factory ? factory(NULL,kAudioServerPlugInTypeUUID) : NULL;
-        static AudioServerPlugInHostInterface host={.PropertiesChanged=changed};
+        static AudioServerPlugInHostInterface host={.PropertiesChanged=changed,.CopyFromStorage=copySetting};
         if (!driver || (*driver)->Initialize(driver,&host)) return 1;
         AudioObjectID device=0;
         for (int i=0;i<50 && !device;++i) {
@@ -37,7 +43,19 @@ int main(int argc,char **argv) {
         if (status) {fprintf(stderr,"HAL StartIO: %d\n",(int)status);return 1;}
         float samples[960]={0};
         AudioServerPlugInIOCycleInfo cycle={0};
+        Float64 lastSample=0;
+        UInt64 lastHost=0;
         for (int i=0;i<100 && !status;++i) {
+            Float64 sample=0;
+            UInt64 hostTime=0,seed=0;
+            status=(*driver)->GetZeroTimeStamp(driver,device,1,&sample,&hostTime,&seed);
+            if (status || sample<lastSample || hostTime<lastHost || !seed) {
+                fprintf(stderr,"HAL timestamp failed: %d\n",(int)status);
+                status=kAudioHardwareUnspecifiedError;
+                break;
+            }
+            lastSample=sample;
+            lastHost=hostTime;
             cycle.mOutputTime.mSampleTime=i*480;
             status=(*driver)->DoIOOperation(driver,device,stream,1,kAudioServerPlugInIOOperationWriteMix,
                                            480,&cycle,samples,NULL);

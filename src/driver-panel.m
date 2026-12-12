@@ -1319,6 +1319,9 @@ static BOOL gainFilter(NSInteger type) {
         [stats[@"Running"] boolValue] ? @"再生中" : @"待機",
         stats[@"InputRate"], stats[@"OutputRate"], peak > 0 ? [NSString stringWithFormat:@"%.1f", 20*log10(peak)] : @"−∞",
         stats[@"ClipCandidates"], stats[@"SilenceFrames"], stats[@"DiscardedFrames"]];
+    if (stats[@"BufferRecoveries"]) {
+        self.diagnostics.stringValue = [self.diagnostics.stringValue stringByAppendingFormat:@"  ·  バッファ復帰 %@",stats[@"BufferRecoveries"]];
+    }
     if ([stats[@"TruePeakEnabled"] boolValue]) {
         double truePeak = [stats[@"TruePeak"] doubleValue];
         NSString *level = truePeak > 0 ? [NSString stringWithFormat:@"%.1f",20*log10(truePeak)] : @"−∞";

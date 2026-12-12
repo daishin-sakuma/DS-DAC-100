@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #include <os/log.h>
+#include <mach/mach_time.h>
+#include "driver-clock.h"
 #include <aspl/Driver.hpp>
 #include "playback.h"
 #include "driver-settings.h"
@@ -97,7 +99,7 @@ public:
     CFPropertyListRef copyDiagnostics() const {
         return CFBridgingRetain(@{@"Running":@(active_.load()),@"InputRate":@(inputRate_.load()),
           @"OutputRate":@(outputRate_.load()),@"DiscardedFrames":@(overrunFrames_.load()),
-          @"SilenceFrames":@(underrunFrames_.load()),@"ClipCandidates":@(clips_.load()),@"Peak":@(peak_.load()),@"TruePeakEnabled":@(truePeakEnabled_.load()),@"TruePeak":@(truePeak_.load())});
+          @"SilenceFrames":@(underrunFrames_.load()),@"BufferRecoveries":@(bufferRecoveries_.load()),@"ClipCandidates":@(clips_.load()),@"Peak":@(peak_.load()),@"TruePeakEnabled":@(truePeakEnabled_.load()),@"TruePeak":@(truePeak_.load())});
     }
     CFPropertyListRef copyMeter() {
         monitorRequestedUntil_=monitorClock()+500;
@@ -131,9 +133,11 @@ public:
         if (policy==3) rate=192000;
         inputRate_=inRate; outputRate_=rate;
         limit_=settings ? (unsigned)number(settings,@"RingFrames") : capacity;
-        prefill_=(unsigned)(inRate*number(settings,@"PrefillMs")/1000);
-        prefill_=std::min(prefill_,limit_/2);
-        prefilling_=prefill_!=0;
+        unsigned prefillMs=(unsigned)number(settings,@"PrefillMs");
+        prefill_=std::min(inRate*(prefillMs ? prefillMs : 24)/1000,limit_/2);
+        prefilling_=true;
+        clock_.reset();
+        clockRate_=1;
         reconnect_=!settings || number(settings,@"Reconnect")!=0;
         unsigned retry=settings ? (unsigned)number(settings,@"RetryMs") : 250;
         free(srcKernel_);
@@ -163,7 +167,7 @@ public:
         truePeakEnabled_=dsp_.settings.truePeak;
         head_=tail_=0;
         ready_=0;
-        overrunFrames_=underrunFrames_=0;
+        overrunFrames_=underrunFrames_=bufferRecoveries_=0;
         active_=true;
         worker_=std::thread([this,rate,retry,settings] {
             auto play=[&] {
@@ -199,10 +203,12 @@ public:
         readyChanged_.notify_all();
         if (worker_.joinable()) {
             worker_.join();
-            os_log(OS_LOG_DEFAULT,"DS-DAC ring: discarded=%llu silence=%llu frames",
-                   (unsigned long long)overrunFrames_.load(),(unsigned long long)underrunFrames_.load());
+            os_log(OS_LOG_DEFAULT,"DS-DAC ring: discarded=%llu silence=%llu frames recoveries=%llu clock=%{public}.1f ppm",
+                   (unsigned long long)overrunFrames_.load(),(unsigned long long)underrunFrames_.load(),
+                   (unsigned long long)bufferRecoveries_.load(),(clockRate()-1)*1e6);
         }
     }
+    double clockRate() const { return clockRate_.load(std::memory_order_relaxed); }
     void OnWriteMixedOutput(const std::shared_ptr<aspl::Stream>&,Float64,Float64,
                             const void *data,UInt32 bytes) override {
         if (!active_) return;
@@ -225,7 +231,8 @@ private:
                 self->tail_.store(head,std::memory_order_release);
                 self->srcIndex_=self->srcOrigin_=head;
                 self->fraction_=0;
-                self->prefilling_=self->prefill_!=0;
+                self->prefilling_=true;
+                self->clock_.pause();
             }
             return;
         }
@@ -287,7 +294,8 @@ private:
     void read(float *samples,unsigned frames) {
         unsigned tail=tail_.load(std::memory_order_relaxed);
         unsigned head=head_.load(std::memory_order_acquire);
-        if (prefilling_ && head-tail>=prefill_) prefilling_=false;
+        const unsigned available=head-(srcKernel_ ? srcIndex_ : tail);
+        if (prefilling_ && available>=prefill_) prefilling_=false;
         unsigned count=0;
         if (!prefilling_ && !srcKernel_) {
             count=std::min(frames,head-tail);
@@ -318,7 +326,17 @@ private:
             }
             if (srcIndex_-tail>srcTaps_) tail=srcIndex_-srcTaps_;
         }
-        underrunFrames_.fetch_add(frames-count,std::memory_order_relaxed);
+        if (!prefilling_) {
+            if (count<frames) {
+                underrunFrames_.fetch_add(frames-count,std::memory_order_relaxed);
+                bufferRecoveries_.fetch_add(1,std::memory_order_relaxed);
+                prefilling_=true;
+                clock_.pause();
+            } else {
+                double error=(double(available)-prefill_)/inputRate_.load(std::memory_order_relaxed);
+                clockRate_.store(clock_.observe(frames,outputRate_.load(std::memory_order_relaxed),error),std::memory_order_relaxed);
+            }
+        }
         std::fill(samples+2*count,samples+2*frames,0.0f);
         tail_.store(tail,std::memory_order_release);
     }
@@ -349,6 +367,9 @@ private:
     int ready_=0;
     std::atomic<bool> active_{false};
     std::array<float,capacity*2> ring_{};
+    DriverClock clock_;
+    std::atomic<double> clockRate_{1};
+    std::atomic<uint64_t> bufferRecoveries_{0};
     std::atomic<uint64_t> overrunFrames_{0};
     std::atomic<uint64_t> underrunFrames_{0};
     std::atomic<unsigned> head_{0},tail_{0};
@@ -363,6 +384,45 @@ public:
         for (double rate:sampleRates) result.push_back({rate,rate});
         return result;
     }
+protected:
+    OSStatus StartIOImpl(UInt32 client,UInt32 startCount) override {
+        OSStatus status=aspl::Device::StartIOImpl(client,startCount);
+        if (!status && startCount==0) {
+            mach_timebase_info_data_t timebase{};
+            mach_timebase_info(&timebase);
+            ticksPerSecond_=1e9*timebase.denom/timebase.numer;
+            stampHost_=mach_absolute_time();
+            stampSample_=0;
+            periodTicks_=nominalPeriodTicks();
+        }
+        return status;
+    }
+    OSStatus GetZeroTimeStampImpl(UInt32 client,Float64 *sample,UInt64 *host,UInt64 *seed) override {
+        if (periodTicks_<=0 || !GetIsRunning())
+            return aspl::Device::GetZeroTimeStampImpl(client,sample,host,seed);
+
+        const UInt64 now=mach_absolute_time();
+        const UInt64 periods=now>=stampHost_ ? UInt64((now-stampHost_)/periodTicks_) : 0;
+        if (periods) {
+            // Advance with the old slope before applying the new one. The clock
+            // correction must never retime a timestamp already handed to HAL.
+            stampHost_+=UInt64(periods*periodTicks_+.5);
+            stampSample_+=double(periods)*GetZeroTimeStampPeriod();
+            const auto *output=static_cast<const Output *>(GetControlHandler());
+            periodTicks_=nominalPeriodTicks()/output->clockRate();
+        }
+        *sample=stampSample_;
+        *host=stampHost_;
+        *seed=1;
+        return noErr;
+    }
+private:
+    double nominalPeriodTicks() const {
+        return ticksPerSecond_*GetZeroTimeStampPeriod()/GetNominalSampleRate();
+    }
+    UInt64 stampHost_=0;
+    double stampSample_=0,ticksPerSecond_=0,periodTicks_=0;
+
 };
 
 class Stream final : public aspl::Stream {
@@ -446,6 +506,7 @@ std::shared_ptr<aspl::Driver> createDriver() {
     p.SampleRate=48000;
     p.ChannelCount=2;
     p.EnableMixing=true;
+    p.ClockIsStable=false;
     auto device=std::make_shared<Device>(context,p);
     aspl::StreamParameters sp;
     sp.Direction=aspl::Direction::Output;

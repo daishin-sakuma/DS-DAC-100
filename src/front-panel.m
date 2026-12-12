@@ -27,12 +27,29 @@ static NSColor *rgb(unsigned hex) {
     return [NSColor colorWithSRGBRed:((hex>>16)&255)/255.0 green:((hex>>8)&255)/255.0
                                 blue:(hex&255)/255.0 alpha:1];
 }
-static void text(NSString *value,NSRect rect,CGFloat size,unsigned color,BOOL mono,NSTextAlignment alignment) {
+static NSString *monitorFontName(NSView *view) {
+    NSView *parent=view.superview;
+    return [parent isKindOfClass:MonitorPanel.class] ? ((MonitorPanel *)parent).displayFontName : nil;
+}
+
+static NSFont *panelFont(NSString *name,CGFloat size,BOOL mono) {
+    NSFont *font=name.length ? [NSFont fontWithName:name size:size] : nil;
+    if (font) return font;
+    return mono ? [NSFont monospacedDigitSystemFontOfSize:size weight:NSFontWeightMedium] :
+        [NSFont systemFontOfSize:size weight:NSFontWeightMedium];
+}
+
+static void text(NSString *fontName,NSString *value,NSRect rect,CGFloat size,unsigned color,BOOL mono,NSTextAlignment alignment) {
     NSMutableParagraphStyle *style=[NSMutableParagraphStyle new];
     style.alignment=alignment;
     style.lineBreakMode=NSLineBreakByTruncatingMiddle;
-    NSFont *font=mono ? [NSFont monospacedDigitSystemFontOfSize:size weight:NSFontWeightMedium] :
-        [NSFont systemFontOfSize:size weight:NSFontWeightMedium];
+    NSFont *font=panelFont(fontName,size,mono);
+    if (fontName.length && value.length) {
+        CGFloat width=[value sizeWithAttributes:@{NSFontAttributeName:font}].width;
+        CGFloat height=font.ascender-font.descender+MAX(0,font.leading);
+        CGFloat scale=MIN(1,MIN(NSWidth(rect)/MAX(1,width),NSHeight(rect)/MAX(1,height)));
+        if (scale<1) font=panelFont(fontName,size*scale,mono);
+    }
     [value drawInRect:rect withAttributes:@{NSFontAttributeName:font,
         NSForegroundColorAttributeName:rgb(color),NSParagraphStyleAttributeName:style}];
 }
@@ -53,6 +70,8 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 - (double)maximumDB { return 0; }
 - (double)defaultDB { return -24; }
 - (BOOL)resetsOnDoubleClick { return NO; }
+- (double)pointerSensitivity { return 1; }
+- (double)scrollDirection { return 1; }
 - (BOOL)acceptsFirstResponder { return self.enabled; }
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self=[super initWithFrame:frame])) {
@@ -89,10 +108,12 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     _dragValue=self.decibels;
 }
 - (void)mouseDragged:(NSEvent *)event {
-    if (self.enabled) [self adjust:_dragValue+(event.locationInWindow.y-_dragY)*0.35];
+    if (self.enabled) [self adjust:_dragValue+(event.locationInWindow.y-_dragY)*0.35*self.pointerSensitivity];
 }
 - (void)scrollWheel:(NSEvent *)event {
-    if (self.enabled) [self adjust:self.decibels+event.scrollingDeltaY*(event.hasPreciseScrollingDeltas ? .15 : 1)];
+    if (!self.enabled) return;
+    double sensitivity=(event.hasPreciseScrollingDeltas ? .15 : 1)*self.pointerSensitivity;
+    [self adjust:self.decibels+event.scrollingDeltaY*sensitivity*self.scrollDirection];
 }
 - (void)keyDown:(NSEvent *)event {
     switch (event.keyCode) {
@@ -111,7 +132,33 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
 }
 @end
 
+static void drawMachinedCap(NSRect cap) {
+    [NSGraphicsContext saveGraphicsState];
+    [[NSBezierPath bezierPathWithOvalInRect:cap] addClip];
+    NSImage *image=faceplate();
+    NSSize size=image.size;
+    // Fit the luminance gradients around the turning marks to their shared center.
+    // The measured point is (1775.55, 357.70) from the top of the source image.
+    NSPoint textureCenter=NSMakePoint(size.width*1775.55/2172,size.height*(724-357.70)/724);
+    NSSize crop=NSMakeSize(size.width*216/2172,size.height*216/724);
+    NSRect source=NSMakeRect(textureCenter.x-crop.width/2,textureCenter.y-crop.height/2,
+                             crop.width,crop.height);
+    [image drawInRect:cap fromRect:source operation:NSCompositingOperationSourceOver
+             fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+static double trimDialAngle(double decibels) {
+    return 225-270*(decibels-VUTrimMinDB)/(VUTrimMaxDB-VUTrimMinDB);
+}
+
 @implementation VUTrimKnob
+- (double)scrollDirection {
+    return [self.superview isKindOfClass:MonitorPanel.class] ? -1 : [super scrollDirection];
+}
+- (double)pointerSensitivity {
+    return [self.superview isKindOfClass:MonitorPanel.class] ? .7 : [super pointerSensitivity];
+}
 - (double)minimumDB { return VUTrimMinDB; }
 - (double)maximumDB { return VUTrimMaxDB; }
 - (double)defaultDB { return 0; }
@@ -129,19 +176,14 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     NSPoint center=NSMakePoint(NSMidX(cap),NSMidY(cap));
     NSBezierPath *rim=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(cap,-1,-1)];
     [rgb(0x5c5a54) setFill]; [rim fill];
-    [NSGraphicsContext saveGraphicsState];
-    [[NSBezierPath bezierPathWithOvalInRect:cap] addClip];
-    NSImage *image=faceplate();
-    NSSize size=image.size;
-    NSRect source=NSMakeRect(size.width*1658/2172,size.height*255/724,
-                             size.width*220/2172,size.height*220/724);
-    [image drawInRect:cap fromRect:source operation:NSCompositingOperationSourceOver
-             fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
-    [NSGraphicsContext restoreGraphicsState];
-    double angle=-270*(self.decibels-self.defaultDB)/(self.maximumDB-self.minimumDB);
+    drawMachinedCap(cap);
+    BOOL hasDial=[self.superview isKindOfClass:MonitorPanel.class];
+    double indexAngle=trimDialAngle(self.decibels);
+    double holeAngle=hasDial ? indexAngle-90 :
+        -270*(self.decibels-self.defaultDB)/(self.maximumDB-self.minimumDB);
     double radius=NSWidth(cap)/2;
     for (unsigned i=0;i<2;++i) {
-        NSPoint hole=polar(center,radius*.43,angle+i*180);
+        NSPoint hole=polar(center,radius*.43,holeAngle+i*180);
         NSRect recess=NSMakeRect(hole.x-3.1,hole.y-3.1,6.2,6.2);
         NSBezierPath *lip=[NSBezierPath bezierPathWithOvalInRect:recess];
         [[[NSGradient alloc] initWithStartingColor:rgb(0x383631) endingColor:rgb(0xd0ccc0)]
@@ -149,6 +191,9 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
         NSBezierPath *bore=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(recess,.75,.75)];
         [[[NSGradient alloc] initWithStartingColor:rgb(0x151412) endingColor:rgb(0x47443c)]
             drawInBezierPath:bore angle:-90];
+    }
+    if (hasDial) {
+        line(polar(center,radius-4,indexAngle),polar(center,radius-1.5,indexAngle),0x38342b,1.15);
     }
 }
 @end
@@ -165,8 +210,8 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
     BOOL pressed=self.cell.highlighted;
     [[[NSGradient alloc] initWithStartingColor:rgb(pressed ? 0x4c4b46 : 0x676761)
                                    endingColor:rgb(0x35352f)] drawInBezierPath:key angle:90];
-    text(self.engraving,NSOffsetRect(cap,0,1),8,self.enabled ? 0xe6e4d8 : 0x92918b,YES,NSTextAlignmentCenter);
-    text(self.title,NSMakeRect(0,0,NSWidth(b),10),7,0x31312c,NO,NSTextAlignmentCenter);
+    text(nil,self.engraving,NSOffsetRect(cap,0,1),8,self.enabled ? 0xe6e4d8 : 0x92918b,YES,NSTextAlignmentCenter);
+    text(nil,self.title,NSMakeRect(0,0,NSWidth(b),10),7,0x31312c,NO,NSTextAlignmentCenter);
 }
 - (void)setTitle:(NSString *)title {
     [super setTitle:title];
@@ -263,74 +308,110 @@ static NSPoint polar(NSPoint center,double radius,double degrees) {
         outline.lineWidth=.7;
         [outline stroke];
     }
-    text(self.title,NSMakeRect(0,0,width,10),8,ink,YES,NSTextAlignmentCenter);
-    text(self.onLabel,NSMakeRect(0,10,width,10),8,ink,YES,NSTextAlignmentCenter);
-    text(self.offLabel,NSMakeRect(0,52,width,10),8,ink,YES,NSTextAlignmentCenter);
+    text(monitorFontName(self),self.title,NSMakeRect(0,0,width,10),8,ink,YES,NSTextAlignmentCenter);
+    text(monitorFontName(self),self.onLabel,NSMakeRect(0,10,width,10),8,ink,YES,NSTextAlignmentCenter);
+    text(monitorFontName(self),self.offLabel,NSMakeRect(0,52,width,10),8,ink,YES,NSTextAlignmentCenter);
 }
 @end
 
-static double meterAngle(double vu) {
-    return 145-106*vuDeflection(fmin(3,vu))/vuDeflection(3);
+static const double dialLeftAngle=133,dialRightAngle=47;
+
+static double dialAngle(double value,MonitorDisplayMode mode) {
+    double travel;
+    if (mode==MonitorDisplayVU) {
+        travel=vuDeflection(fmin(3,value))/vuDeflection(3);
+    } else {
+        double low=mode==MonitorDisplayPPM ? -40 : -60;
+        double high=mode==MonitorDisplayRMS ? 3 : 0;
+        travel=fmin(1,fmax(0,(value-low)/(high-low)));
+    }
+    return dialLeftAngle-(dialLeftAngle-dialRightAngle)*travel;
 }
-static void meter(NSRect face,NSString *channel,double level,BOOL active) {
+
+static void meter(NSString *fontName,NSRect face,NSString *channel,double level,BOOL active,MonitorDisplayMode mode) {
     [NSGraphicsContext saveGraphicsState];
     NSRectClip(face);
-    NSPoint center=NSMakePoint(NSMidX(face),NSMinY(face)+2);
-    double radius=fmin(NSWidth(face)*.44,NSHeight(face)*.77);
+    // Place the pivot behind the lower frame. The face clip hides the
+    // part of the pointer between the pivot and the bottom of the window.
+    double pivotDepth=NSHeight(face)*.17;
+    NSPoint center=NSMakePoint(NSMidX(face),NSMinY(face)-pivotDepth);
+    double radius=fmin(NSWidth(face)*.46,NSHeight(face)*.77+pivotDepth);
     NSBezierPath *arc=[NSBezierPath bezierPath];
-    [arc appendBezierPathWithArcWithCenter:center radius:radius startAngle:39 endAngle:142];
+    [arc appendBezierPathWithArcWithCenter:center radius:radius startAngle:dialRightAngle endAngle:dialLeftAngle];
     [arc setLineWidth:.45]; [rgb(0x443a2b) setStroke]; [arc stroke];
-    const int marks[]={-20,-10,-7,-5,-3,0,3};
-    for (unsigned i=0;i<sizeof marks/sizeof marks[0];++i) {
+    const int vuMarks[]={-20,-10,-7,-5,-3,0,3};
+    const int peakMarks[]={-60,-50,-40,-30,-20,-10,0};
+    const int rmsMarks[]={-60,-50,-40,-30,-20,-10,3};
+    const int loudnessMarks[]={-60,-50,-40,-30,-23,-10,0};
+    const int ppmMarks[]={-40,-30,-20,-15,-10,-5,0};
+    const int *marks=mode==MonitorDisplayVU ? vuMarks : mode==MonitorDisplayR128 ? loudnessMarks :
+        mode==MonitorDisplayRMS ? rmsMarks : mode==MonitorDisplayPPM ? ppmMarks : peakMarks;
+    for (unsigned i=0;i<7;++i) {
         int mark=marks[i];
-        double a=meterAngle(mark);
-        unsigned color=mark>0 ? 0x75422e : 0x3c382c;
+        double a=dialAngle(mark,mode);
+        unsigned color=(mark>0 || (mode==MonitorDisplayR128 && mark==-23)) ? 0x75422e : 0x3c382c;
         line(polar(center,radius-4,a),polar(center,radius+1,a),color,.55);
         NSPoint label=polar(center,radius+8,a);
-        text([NSString stringWithFormat:mark>0 ? @"+%d" : @"%d",mark],
+        text(fontName,[NSString stringWithFormat:mark>0 ? @"+%d" : @"%d",mark],
              NSMakeRect(label.x-9,label.y-4,18,10),7,color,YES,NSTextAlignmentCenter);
     }
-    for (int i=-19;i<3;++i) {
-        double a=meterAngle(i);
-        line(polar(center,radius-2,a),polar(center,radius,a),0x625746,0.45);
+    if (mode==MonitorDisplayVU) {
+        for (int i=-19;i<3;++i) {
+            double a=dialAngle(i,mode);
+            line(polar(center,radius-2,a),polar(center,radius,a),0x625746,.45);
+        }
+        const unsigned percentages[]={20,40,60,80,100};
+        for (unsigned i=0;i<5;++i) {
+            double a=dialAngle(20*log10(percentages[i]/100.0),mode);
+            NSPoint label=polar(center,radius-15,a);
+            text(fontName,[NSString stringWithFormat:@"%u",percentages[i]],
+                 NSMakeRect(label.x-7,label.y-3,14,8),5.5,0x6e614d,YES,NSTextAlignmentCenter);
+        }
+    } else {
+        for (unsigned i=1;i<7;++i) {
+            double a=dialAngle((marks[i-1]+marks[i])*.5,mode);
+            line(polar(center,radius-2,a),polar(center,radius,a),0x625746,.45);
+        }
     }
-    const unsigned percentages[]={20,40,60,80,100};
-    for (unsigned i=0;i<sizeof percentages/sizeof percentages[0];++i) {
-        double a=meterAngle(20*log10(percentages[i]/100.0));
-        NSPoint label=polar(center,radius-15,a);
-        text([NSString stringWithFormat:@"%u",percentages[i]],
-             NSMakeRect(label.x-7,label.y-3,14,8),5.5,0x6e614d,YES,NSTextAlignmentCenter);
+    if (mode==MonitorDisplayRMS) {
+        double a=dialAngle(0,mode);
+        line(polar(center,radius-4,a),polar(center,radius+1,a),0x3c382c,.55);
     }
-    text(channel,NSMakeRect(NSMinX(face)+5,NSMinY(face)+2,26,12),8,0x4a4132,YES,NSTextAlignmentLeft);
-    text(@"VU",NSMakeRect(NSMidX(face)-12,NSMinY(face)+11,24,12),8,0x4a4132,YES,NSTextAlignmentCenter);
+    text(fontName,channel,NSMakeRect(NSMinX(face)+5,NSMinY(face)+2,26,12),8,0x4a4132,YES,NSTextAlignmentLeft);
+    NSString *unit=mode==MonitorDisplayVU ? @"VU" : mode==MonitorDisplayR128 ? @"LUFS" : @"dBFS";
+    NSString *label=mode==MonitorDisplayVU ? unit : [NSString stringWithFormat:@"%@  ·  %@",monitorDisplayModeName(mode),unit];
+    text(fontName,label,NSMakeRect(NSMidX(face)-50,NSMinY(face)+11,100,12),8,0x4a4132,YES,NSTextAlignmentCenter);
     if (active) {
-        NSPoint tip=polar(center,radius-1,meterAngle(level));
-        line(NSMakePoint(center.x+1,center.y),NSMakePoint(tip.x+1,tip.y),0x887858,.85);
+        NSPoint tip=polar(center,radius-1,dialAngle(level,mode));
         line(center,tip,0x3a3024,.85);
     }
     [NSGraphicsContext restoreGraphicsState];
 }
 
-static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active,BOOL rightCorner) {
-    NSRect lens=NSMakeRect(position.x,position.y+3,5,5);
+static void drawPanelLine(CTLineRef letters,NSPoint origin) {
+    CGContextRef context=NSGraphicsContext.currentContext.CGContext;
+    CGContextSaveGState(context);
+    CGContextSetTextMatrix(context,CGAffineTransformIdentity);
+    CGContextSetTextPosition(context,origin.x,origin.y);
+    CTLineDraw(letters,context);
+    CGContextRestoreGState(context);
+}
+
+static void lamp(NSString *fontName,NSString *name,NSPoint position,unsigned color,BOOL active,BOOL rightCorner) {
+    NSRect lens=NSInsetRect(NSMakeRect(position.x,position.y+3,5,5),.4,.4);
     [rgb(0x5c5850) setFill];
-    [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(lens,-.7,-.7)] fill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(lens,-.5,-.5)] fill];
     [rgb(active ? color : 0x665d51) setFill];
     [[NSBezierPath bezierPathWithOvalInRect:lens] fill];
-    NSFont *font=[NSFont monospacedDigitSystemFontOfSize:7.5 weight:NSFontWeightMedium];
+    NSFont *font=panelFont(fontName,5,YES);
     NSAttributedString *label=[[NSAttributedString alloc] initWithString:name
         attributes:@{NSFontAttributeName:font,NSForegroundColorAttributeName:rgb(0x3b3831)}];
     CTLineRef letters=CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)label);
     CGRect ink=CTLineGetBoundsWithOptions(letters,kCTLineBoundsUseGlyphPathBounds);
-    CGFloat x=rightCorner ? NSMinX(lens)-4-CGRectGetMaxX(ink) : NSMaxX(lens)+4-CGRectGetMinX(ink);
+    CGFloat x=rightCorner ? NSMinX(lens)-3.5-CGRectGetMaxX(ink) : NSMaxX(lens)+3.5-CGRectGetMinX(ink);
     // Align the visible capital letters with the lens, rather than the font's line box.
     CGFloat y=NSMidY(lens)-CGRectGetMidY(ink);
-    CGContextRef context=NSGraphicsContext.currentContext.CGContext;
-    CGContextSaveGState(context);
-    CGContextSetTextMatrix(context,CGAffineTransformIdentity);
-    CGContextSetTextPosition(context,x,y);
-    CTLineDraw(letters,context);
-    CGContextRestoreGState(context);
+    drawPanelLine(letters,NSMakePoint(x,y));
     CFRelease(letters);
 }
 
@@ -366,34 +447,34 @@ static void lamp(NSString *name,NSPoint position,unsigned color,BOOL active,BOOL
     const NSRect windows[]={{{70,97},{168,73}},{{267,97},{165,73}}};
     for (unsigned c=0;c<2;++c) {
         NSRect window=windows[c];
-        meter(window,c ? @"R" : @"L",c ? self.rightVU : self.leftVU,!self.nativeDSD);
+        meter(nil,window,c ? @"R" : @"L",c ? self.rightVU : self.leftVU,!self.nativeDSD,MonitorDisplayVU);
         if (self.nativeDSD) continue;
         unsigned bit=1u<<c;
         CGFloat top=NSMaxY(window)-13;
         BOOL over=self.truePeak && (self.overMask&bit);
-        lamp(@"CLIP",NSMakePoint(NSMinX(window)+5,top),0xf3584b,(self.clipMask&bit)!=0,NO);
-        lamp(self.truePeak ? @"TP" : @"PEAK",NSMakePoint(NSMaxX(window)-10,top),over ? 0xf36b50 : 0xe7aa45,
+        lamp(nil,@"CLIP",NSMakePoint(NSMinX(window)+5,top),0xf3584b,(self.clipMask&bit)!=0,NO);
+        lamp(nil,self.truePeak ? @"TRUE PEAK" : @"PEAK",NSMakePoint(NSMaxX(window)-10,top),over ? 0xf36b50 : 0xe7aa45,
              over || (self.peakMask&bit),YES);
     }
-    text(self.track,NSMakeRect(76,55,351,13),11,0xd0d4c7,NO,NSTextAlignmentLeft);
-    text(self.format,NSMakeRect(76,44,155,10),8,0xb1beaf,YES,NSTextAlignmentLeft);
-    text(self.transport,NSMakeRect(245,44,181,10),8,0xb1beaf,YES,NSTextAlignmentRight);
+    text(nil,self.track,NSMakeRect(76,55,351,13),11,0xd0d4c7,NO,NSTextAlignmentLeft);
+    text(nil,self.format,NSMakeRect(76,44,155,10),8,0xb1beaf,YES,NSTextAlignmentLeft);
+    text(nil,self.transport,NSMakeRect(245,44,181,10),8,0xb1beaf,YES,NSTextAlignmentRight);
     NSRect rail=NSMakeRect(76,43,350,1);
     [rgb(0x444c43) setFill]; NSRectFill(rail);
     rail.size.width*=fmax(0,fmin(1,self.progress));
     [rgb(0xaebdab) setFill]; NSRectFill(rail);
-    text(@"DSDAC STUDIO",NSMakeRect(476,180,132,14),10,0x373831,NO,NSTextAlignmentCenter);
-    text(@"VOLUME",NSMakeRect(634,179,68,13),8,0x393a33,YES,NSTextAlignmentCenter);
+    text(nil,@"DSDAC STUDIO",NSMakeRect(476,180,132,14),10,0x373831,NO,NSTextAlignmentCenter);
+    text(nil,@"VOLUME",NSMakeRect(634,179,68,13),8,0x393a33,YES,NSTextAlignmentCenter);
     NSString *level=self.volume.enabled ? [NSString stringWithFormat:@"%+.1f dB",self.volume.decibels] : @"DIRECT";
-    text(level,NSMakeRect(621,53,94,13),9,0x34332d,YES,NSTextAlignmentCenter);
-    text(@"VU TRIM",NSMakeRect(499,150,86,12),8,0x393a33,YES,NSTextAlignmentCenter);
+    text(nil,level,NSMakeRect(621,53,94,13),9,0x34332d,YES,NSTextAlignmentCenter);
+    text(nil,@"VU TRIM",NSMakeRect(499,150,86,12),8,0x393a33,YES,NSTextAlignmentCenter);
     double trim=self.trimKnob.decibels;
     NSString *trimLevel=self.trimKnob.enabled ? [NSString stringWithFormat:@"%+.1f dB",trim] : @"DIRECT";
-    text(trimLevel,NSMakeRect(499,92,86,12),8,0x393a33,YES,NSTextAlignmentCenter);
+    text(nil,trimLevel,NSMakeRect(499,92,86,12),8,0x393a33,YES,NSTextAlignmentCenter);
     NSString *calibration=[NSString stringWithFormat:@"0 VU = %+.1f dBFS   ·   %@",
         self.referenceDBFS-trim,self.postFader ? @"POST" : @"PRE"];
     NSString *caption=self.notice.length ? self.notice : (self.nativeDSD ? @"DSD DIRECT" : calibration);
-    text(caption,NSMakeRect(70,23,365,11),8,0x393a33,NO,NSTextAlignmentLeft);
+    text(nil,caption,NSMakeRect(70,23,365,11),8,0x393a33,NO,NSTextAlignmentLeft);
     [NSGraphicsContext restoreGraphicsState];
 }
 @end
@@ -446,11 +527,40 @@ NSString *monitorDisplayModeName(MonitorDisplayMode mode) {
     }
 }
 
+static void drawMeterSelectorCap(NSPoint center,NSInteger position) {
+    const CGFloat radius=25.5;
+    NSRect cap=NSMakeRect(center.x-radius,center.y-radius,2*radius,2*radius);
+    NSRect sidewall=NSInsetRect(NSOffsetRect(cap,0,-1.15),-1.25,-1.25);
+    NSBezierPath *body=[NSBezierPath bezierPathWithOvalInRect:sidewall];
+    [NSGraphicsContext saveGraphicsState];
+    NSShadow *shadow=[NSShadow new];
+    shadow.shadowOffset=NSMakeSize(.55,-1.1);
+    shadow.shadowBlurRadius=1.7;
+    shadow.shadowColor=[NSColor colorWithWhite:0 alpha:.32];
+    [shadow set];
+    [rgb(0x5c5a54) setFill];
+    [body fill];
+    [NSGraphicsContext restoreGraphicsState];
+
+    [[[NSGradient alloc] initWithStartingColor:rgb(0xbcb9af) endingColor:rgb(0x5d5a52)]
+        drawInBezierPath:body angle:-65];
+    NSBezierPath *rim=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(cap,-.65,-.65)];
+    [rgb(0x5c5a54) setFill];
+    [rim fill];
+    drawMachinedCap(cap);
+    double angle=160-position*35;
+    line(polar(center,radius-6,angle),polar(center,radius-2,angle),0x38342b,1.25);
+}
+
 @interface MeterSelector : NSControl
 @end
 
 @implementation MeterSelector {
     NSInteger _position;
+    NSPoint _pressPoint;
+    CGFloat _dragAnchorY,_scrollTravel;
+    NSTimeInterval _lastScrollTime;
+    BOOL _dragging;
 }
 - (NSInteger)integerValue { return _position; }
 - (void)setIntegerValue:(NSInteger)value {
@@ -461,13 +571,32 @@ NSString *monitorDisplayModeName(MonitorDisplayMode mode) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 - (void)select:(NSInteger)position {
-    self.integerValue=position;
+    NSInteger bounded=MAX(MonitorDisplayVU,MIN(MonitorDisplayPPM,position));
+    if (bounded==_position) return;
+    self.integerValue=bounded;
     [self sendAction:self.action to:self.target];
 }
 - (void)mouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self];
-    NSPoint p=[self convertPoint:event.locationInWindow fromView:nil];
-    double x=p.x-NSMidX(self.bounds), y=p.y-40;
+    _pressPoint=[self convertPoint:event.locationInWindow fromView:nil];
+    _dragAnchorY=_pressPoint.y;
+    _dragging=NO;
+}
+- (void)mouseDragged:(NSEvent *)event {
+    NSPoint point=[self convertPoint:event.locationInWindow fromView:nil];
+    if (hypot(point.x-_pressPoint.x,point.y-_pressPoint.y)>=5) _dragging=YES;
+    if (!_dragging) return;
+
+    const CGFloat pointsPerStep=24;
+    NSInteger steps=(NSInteger)((point.y-_dragAnchorY)/pointsPerStep);
+    if (!steps) return;
+    _dragAnchorY+=steps*pointsPerStep;
+    [self select:_position+steps];
+}
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    if (_dragging) return;
+    double x=_pressPoint.x-NSMidX(self.bounds),y=_pressPoint.y-40;
     if (hypot(x,y)<23) { [self select:(_position+1)%5]; return; }
     double angle=atan2(y,x)*180/M_PI;
     if (angle>=0 && hypot(x,y)<67) [self select:lround((160-angle)/35)];
@@ -481,7 +610,22 @@ NSString *monitorDisplayModeName(MonitorDisplayMode mode) {
     }
 }
 - (void)scrollWheel:(NSEvent *)event {
-    if (fabs(event.scrollingDeltaY)>=1) [self select:_position+(event.scrollingDeltaY>0 ? 1 : -1)];
+    if (event.momentumPhase!=NSEventPhaseNone) return;
+    if (event.phase==NSEventPhaseCancelled || event.phase==NSEventPhaseEnded) {
+        _scrollTravel=0;
+        return;
+    }
+    CGFloat delta=-event.scrollingDeltaY;
+    if (!delta) return;
+    if (event.phase==NSEventPhaseBegan || event.timestamp-_lastScrollTime>.35 || delta*_scrollTravel<0)
+        _scrollTravel=0;
+    _lastScrollTime=event.timestamp;
+    _scrollTravel+=event.hasPreciseScrollingDeltas ? delta : copysign(13,delta);
+    const CGFloat pointsPerStep=26;
+    if (fabs(_scrollTravel)>=pointsPerStep) {
+        [self select:_position+(_scrollTravel>0 ? 1 : -1)];
+        _scrollTravel=0;
+    }
 }
 - (NSString *)accessibilityValueDescription { return monitorDisplayModeName(_position); }
 - (void)drawRect:(NSRect)dirty {
@@ -494,42 +638,73 @@ NSString *monitorDisplayModeName(MonitorDisplayMode mode) {
         NSPoint label=NSMakePoint(center.x+47*cos(angle),center.y+52*sin(angle));
         [rgb(i==_position ? 0x403a2c : 0x76746b) setFill];
         [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(mark.x-1,mark.y-1,2,2)] fill];
-        text(names[i],NSMakeRect(label.x-22,label.y-5,44,12),i==_position ? 8 : 7,
+        text(monitorFontName(self),names[i],NSMakeRect(label.x-22,label.y-5,44,12),i==_position ? 8 : 7,
              i==_position ? 0x24231d : 0x59564e,YES,NSTextAlignmentCenter);
     }
-    static NSImage *knob;
-    static dispatch_once_t once;
-    dispatch_once(&once,^{
-        NSURL *url=[NSBundle.mainBundle URLForResource:@"MeterSelector" withExtension:@"png"];
-        if (url) knob=[[NSImage alloc] initWithContentsOfURL:url];
-    });
-    [NSGraphicsContext saveGraphicsState];
-    NSAffineTransform *turn=[NSAffineTransform transform];
-    [turn translateXBy:center.x yBy:center.y];
-    [turn rotateByDegrees:70-_position*35];
-    [turn concat];
-    NSRect disk=NSMakeRect(-28,-28,56,56);
-    if (knob) [knob drawInRect:disk];
-    else {
-        [rgb(0x85847b) setFill];
-        [[NSBezierPath bezierPathWithOvalInRect:disk] fill];
-        line(NSMakePoint(0,15),NSMakePoint(0,25),0x36332e,2);
-    }
-    [NSGraphicsContext restoreGraphicsState];
+    drawMeterSelectorCap(center,_position);
 }
 @end
 
-static void monitorLevelBar(NSRect rect,NSString *channel,double level,MonitorDisplayMode mode) {
+static NSRect monitorDisplayRect(CGFloat x,CGFloat width) {
+    return NSMakeRect(x,21,width,25);
+}
+
+static const CGFloat monitorMeterScale=1.6;
+static const CGFloat monitorMeterX[]={21,319};
+static const NSRect monitorMeterGlass[]={{{64,90},{180,86}},{{261,90},{177,86}}};
+
+static NSRect monitorBarRect(unsigned channel) {
+    // The two photo crops have different amounts of aluminum outside the bezel.
+    const CGFloat insetLeft[]={2.1,1.2},insetRight[]={3.1,1.65};
+    return monitorDisplayRect(monitorMeterX[channel]+insetLeft[channel],
+        NSWidth(monitorMeterGlass[channel])*monitorMeterScale-insetLeft[channel]-insetRight[channel]);
+}
+
+static NSRect monitorReadoutRect(unsigned index) {
+    NSRect left=monitorBarRect(0),right=monitorBarRect(1);
+    CGFloat gap=NSMinX(right)-NSMaxX(left);
+    CGFloat nearEdge=NSMaxX(right)+gap;
+    CGFloat farEdge=MonitorPanelWidth-NSMinX(left);
+    CGFloat width=(farEdge-nearEdge-gap)/2;
+    return monitorDisplayRect(nearEdge+index*(width+gap),width);
+}
+
+static void monitorDisplayWell(NSRect rect) {
     NSBezierPath *well=[NSBezierPath bezierPathWithRoundedRect:rect xRadius:3 yRadius:3];
     [[[NSGradient alloc] initWithStartingColor:rgb(0x1b1d19) endingColor:rgb(0x30332d)]
         drawInBezierPath:well angle:-90];
     [rgb(0x53544b) setStroke];
     well.lineWidth=.55;
     [well stroke];
+}
 
-    text(channel,NSMakeRect(NSMinX(rect)+6,NSMinY(rect)+9,11,11),8,0xcbcdc0,YES,NSTextAlignmentCenter);
+static void monitorReadout(NSString *fontName,NSString *value,NSRect rect) {
+    monitorDisplayWell(rect);
+    if (!value.length) return;
+
+    NSFont *font=panelFont(fontName,9,YES);
+    NSMutableAttributedString *label=[[NSMutableAttributedString alloc] initWithString:value
+        attributes:@{NSFontAttributeName:font,NSForegroundColorAttributeName:rgb(0xd3dbc7)}];
+    CTLineRef letters=CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)label);
+    CGRect ink=CTLineGetBoundsWithOptions(letters,kCTLineBoundsUseGlyphPathBounds);
+    NSRect content=NSInsetRect(rect,4,2);
+    CGFloat scale=MIN(NSWidth(content)/MAX(1,CGRectGetWidth(ink)),NSHeight(content)/MAX(1,CGRectGetHeight(ink)));
+    if (scale<1) {
+        CFRelease(letters);
+        [label addAttribute:NSFontAttributeName value:panelFont(fontName,9*scale,YES)
+                      range:NSMakeRange(0,label.length)];
+        letters=CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)label);
+        ink=CTLineGetBoundsWithOptions(letters,kCTLineBoundsUseGlyphPathBounds);
+    }
+    drawPanelLine(letters,NSMakePoint(NSMidX(rect)-CGRectGetMidX(ink),NSMidY(rect)-CGRectGetMidY(ink)));
+    CFRelease(letters);
+}
+
+static void monitorLevelBar(NSString *fontName,NSRect rect,NSString *channel,double level,MonitorDisplayMode mode) {
+    monitorDisplayWell(rect);
+    text(fontName,channel,NSMakeRect(NSMinX(rect)+6,NSMinY(rect)+9,11,11),8,0xcbcdc0,YES,NSTextAlignmentCenter);
     NSString *unit=mode==MonitorDisplayR128 ? @"LUFS" : mode==MonitorDisplayVU ? @"VU" : @"dBFS";
-    text(unit,NSMakeRect(NSMinX(rect)+3,NSMinY(rect)+1,17,10),5.5,0xa0a297,YES,NSTextAlignmentCenter);
+    text(fontName,unit,NSMakeRect(NSMinX(rect)+3,NSMinY(rect)+1,17,10),5.5,0xa0a297,YES,NSTextAlignmentCenter);
     double minimum=mode==MonitorDisplayVU || mode==MonitorDisplayPPM ? -40 : -60;
     double maximum=mode==MonitorDisplayVU || mode==MonitorDisplayRMS ? 3 : 0;
     NSRect track=NSMakeRect(NSMinX(rect)+29,NSMinY(rect)+12,NSWidth(rect)-40,7);
@@ -550,11 +725,16 @@ static void monitorLevelBar(NSRect rect,NSString *channel,double level,MonitorDi
         int mark=marks[index];
         CGFloat x=NSMinX(track)+NSWidth(track)*(mark-minimum)/(maximum-minimum);
         NSString *label=mark>0 ? [NSString stringWithFormat:@"+%d",mark] : [NSString stringWithFormat:@"%d",mark];
-        text(label,NSMakeRect(x-8,NSMinY(rect)+1,16,10),6,0xa0a297,YES,NSTextAlignmentCenter);
+        text(fontName,label,NSMakeRect(x-8,NSMinY(rect)+1,16,10),6,0xa0a297,YES,NSTextAlignmentCenter);
     }
 }
 
 @implementation MonitorPanel
+- (void)setDisplayFontName:(NSString *)name {
+    _displayFontName=[name copy];
+    self.needsDisplay=YES;
+    for (NSView *view in self.subviews) view.needsDisplay=YES;
+}
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self=[super initWithFrame:frame])) {
         self.autoresizesSubviews=NO;
@@ -564,16 +744,25 @@ static void monitorLevelBar(NSRect rect,NSString *channel,double level,MonitorDi
         _leftVU=_rightVU=_leftLevel=_rightLevel=-60;
         _status=@"待機中";
         _displayMode=MonitorDisplayPeak;
+        _needleMode=MonitorDisplayVU;
+        _leftNeedle=_rightNeedle=-100;
         _integratedLevel=-100;
-        _meterSelector=[[MeterSelector alloc] initWithFrame:NSMakeRect(760,52,126,114)];
-        _meterSelector.integerValue=_displayMode;
-        _meterSelector.accessibilityLabel=@"下段メーターの方式";
-        _meterSelector.toolTip=@"VU、PEAK、RMS、EBU R128、PPMを切り替える";
-        [self addSubview:_meterSelector];
-        _trimKnob=[[VUTrimKnob alloc] initWithFrame:NSMakeRect(665,112,52,52)];
+        CGFloat selectorCenter=NSMidX(monitorReadoutRect(1));
+        _needleSelector=[[MeterSelector alloc] initWithFrame:NSMakeRect(selectorCenter-110,52,110,112)];
+        _barSelector=[[MeterSelector alloc] initWithFrame:NSMakeRect(selectorCenter,52,110,112)];
+        _needleSelector.integerValue=_needleMode;
+        _barSelector.integerValue=_displayMode;
+        _needleSelector.accessibilityLabel=@"上段の針メーターの方式";
+        _barSelector.accessibilityLabel=@"下段のバーメーターの方式";
+        [self addSubview:_needleSelector];
+        [self addSubview:_barSelector];
+        CGFloat calibrationCenter=NSMidX(monitorReadoutRect(0));
+        _trimKnob=[[VUTrimKnob alloc] initWithFrame:NSMakeRect(calibrationCenter-26,117,52,52)];
+        _trimKnob.toolTip=nil;
+        _trimKnob.accessibilityHelp=@"VU表示のみ調整します。ダブルクリックで0 dBに戻ります。";
         [self addSubview:_trimKnob];
-        _peakMode=[[PanelToggle alloc] initWithFrame:NSMakeRect(635,31,55,63)];
-        _referenceMode=[[PanelToggle alloc] initWithFrame:NSMakeRect(692,31,55,63)];
+        _peakMode=[[PanelToggle alloc] initWithFrame:NSMakeRect(calibrationCenter-56,50,55,63)];
+        _referenceMode=[[PanelToggle alloc] initWithFrame:NSMakeRect(calibrationCenter+1,50,55,63)];
         for (PanelToggle *toggle in @[_peakMode,_referenceMode]) {
             [toggle setButtonType:NSButtonTypeSwitch];
             toggle.bordered=NO;
@@ -611,9 +800,14 @@ static void monitorLevelBar(NSRect rect,NSString *channel,double level,MonitorDi
     frame.origin.y=MIN(NSMaxY(visible)-NSHeight(frame),MAX(NSMinY(visible),NSMinY(frame)));
     [window setFrame:frame display:YES];
 }
+- (void)setNeedleMode:(MonitorDisplayMode)mode {
+    _needleMode=mode;
+    self.needleSelector.integerValue=mode;
+    self.needsDisplay=YES;
+}
 - (void)setDisplayMode:(MonitorDisplayMode)mode {
     _displayMode=mode;
-    self.meterSelector.integerValue=mode;
+    self.barSelector.integerValue=mode;
     self.needsDisplay=YES;
 }
 - (NSString *)accessibilityLabel { return @"Audio Meter"; }
@@ -636,47 +830,57 @@ static void monitorLevelBar(NSRect rect,NSString *channel,double level,MonitorDi
     line(NSMakePoint(4,NSMaxY(bounds)-2),NSMakePoint(NSMaxX(bounds)-4,NSMaxY(bounds)-2),0xddd9d0,1.2);
     line(NSMakePoint(4,2),NSMakePoint(NSMaxX(bounds)-4,2),0x68655f,1.1);
     for (unsigned c=0;c<2;++c) {
-        CGFloat windowX=21+c*298;
+        NSRect glass=monitorMeterGlass[c];
         [NSGraphicsContext saveGraphicsState];
         NSAffineTransform *transform=[NSAffineTransform transform];
-        [transform translateXBy:windowX yBy:59];
-        [transform scaleBy:1.6];
-        [transform translateXBy:-(c ? 261 : 64) yBy:-90];
+        [transform translateXBy:monitorMeterX[c] yBy:59];
+        [transform scaleBy:monitorMeterScale];
+        [transform translateXBy:-NSMinX(glass) yBy:-NSMinY(glass)];
         [transform concat];
-        NSRect glass=c ? NSMakeRect(261,90,177,86) : NSMakeRect(64,90,180,86);
         NSRect source=NSMakeRect(glass.origin.x*size.width/820,(43+glass.origin.y*564/213.0)*size.height/724,
                                 NSWidth(glass)*size.width/820,(NSHeight(glass)*564/213.0)*size.height/724);
         [image drawInRect:glass fromRect:source operation:NSCompositingOperationSourceOver
                  fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation:@(NSImageInterpolationHigh)}];
         NSRect instrument=c ? NSMakeRect(267,97,165,73) : NSMakeRect(70,97,168,73);
-        meter(instrument,c ? @"R" : @"L",c ? self.rightVU : self.leftVU,YES);
+        NSString *needleChannel=self.needleMode==MonitorDisplayR128 ? (c ? @"S" : @"M") : (c ? @"R" : @"L");
+        double needle=self.needleMode==MonitorDisplayVU ? (c ? self.rightVU : self.leftVU) : (c ? self.rightNeedle : self.leftNeedle);
+        meter(self.displayFontName,instrument,needleChannel,needle,YES,self.needleMode);
         unsigned bit=1u<<c;
         BOOL tp=self.peakMode.state==NSControlStateValueOn;
         BOOL over=tp && (self.overMask&bit);
-        lamp(@"CLIP",NSMakePoint(NSMinX(instrument)+5,157),0xf3584b,(self.clipMask&bit)!=0,NO);
-        lamp(tp ? @"TP" : @"PEAK",NSMakePoint(NSMaxX(instrument)-10,157),
+        lamp(self.displayFontName,@"CLIP",NSMakePoint(NSMinX(instrument)+5,157),0xf3584b,(self.clipMask&bit)!=0,NO);
+        lamp(self.displayFontName,tp ? @"TRUE PEAK" : @"PEAK",NSMakePoint(NSMaxX(instrument)-10,157),
              over ? 0xf36b50 : 0xe7aa45,over || (self.peakMask&bit),YES);
         [NSGraphicsContext restoreGraphicsState];
-        // The photo crops include different amounts of aluminum around the two bezels.
-        const CGFloat bezelInsetLeft[]={2.1,1.2}, bezelInsetRight[]={3.1,1.65};
-        CGFloat barX=windowX+bezelInsetLeft[c];
-        CGFloat barWidth=NSWidth(glass)*1.6-bezelInsetLeft[c]-bezelInsetRight[c];
-        monitorLevelBar(NSMakeRect(barX,21,barWidth,25),self.displayMode==MonitorDisplayR128 ? (c ? @"S" : @"M") : (c ? @"R" : @"L"),
+        monitorLevelBar(self.displayFontName,monitorBarRect(c),self.displayMode==MonitorDisplayR128 ? (c ? @"S" : @"M") : (c ? @"R" : @"L"),
             c ? self.rightLevel : self.leftLevel,self.displayMode);
     }
-    text(@"AUDIO METER",NSMakeRect(624,181,134,20),14,0x383831,YES,NSTextAlignmentCenter);
-    text(@"METER SELECT",NSMakeRect(760,181,126,20),11,0x383831,YES,NSTextAlignmentCenter);
-    NSString *modeLabel=monitorDisplayModeName(self.displayMode);
-    if (self.displayMode==MonitorDisplayR128)
-        modeLabel=self.integratedLevel<=-100 ? @"I  — LUFS" :
+    text(self.displayFontName,@"NEEDLE",NSMakeRect(NSMinX(self.needleSelector.frame),161,NSWidth(self.needleSelector.frame),15),9,0x383831,YES,NSTextAlignmentCenter);
+    text(self.displayFontName,@"BAR",NSMakeRect(NSMinX(self.barSelector.frame),161,NSWidth(self.barSelector.frame),15),9,0x383831,YES,NSTextAlignmentCenter);
+    NSString *readout=self.sampleRate ?
+        [NSString stringWithFormat:@"%.6g kHz",self.sampleRate/1000.0] : @"STANDBY";
+    if (self.needleMode==MonitorDisplayR128 || self.displayMode==MonitorDisplayR128) {
+        readout=self.integratedLevel<=-100 ? @"I  — LUFS" :
             [NSString stringWithFormat:@"I  %.1f LUFS",self.integratedLevel];
-    text(modeLabel,NSMakeRect(760,36,126,16),9,0x383831,YES,NSTextAlignmentCenter);
-    text(@"INPUT TRIM",NSMakeRect(630,164,122,13),8,0x393a33,YES,NSTextAlignmentCenter);
-    text([NSString stringWithFormat:@"%+.1f dB",self.trimKnob.decibels],NSMakeRect(630,100,122,14),
-         10,0x393a33,YES,NSTextAlignmentCenter);
+    }
+    monitorReadout(self.displayFontName,readout,monitorReadoutRect(1));
+    text(self.displayFontName,@"INPUT TRIM / dB",NSMakeRect(NSMidX(self.trimKnob.frame)-61,178,122,13),8,0x393a33,YES,NSTextAlignmentCenter);
+    NSPoint trimCenter=NSMakePoint(NSMidX(self.trimKnob.frame),NSMidY(self.trimKnob.frame));
+    for (int db=VUTrimMinDB;db<=VUTrimMaxDB;db+=3) {
+        double angle=trimDialAngle(db);
+        BOOL major=db%6==0;
+        line(polar(trimCenter,21,angle),polar(trimCenter,major ? 25 : 23,angle),
+             0x555247,major ? .70 : .45);
+        if (major) {
+            NSPoint label=polar(trimCenter,31,angle);
+            NSString *value=[NSString stringWithFormat:db>0 ? @"+%d" : @"%d",db];
+            text(self.displayFontName,value,NSMakeRect(label.x-9,label.y-4,18,8),
+                 6.5,0x393a33,YES,NSTextAlignmentCenter);
+        }
+    }
     double reference=self.referenceMode.state==NSControlStateValueOn ? VUAlternateReferenceDBFS : VUReferenceDBFS;
-    text([NSString stringWithFormat:@"0 VU = %+.1f dBFS",reference-self.trimKnob.decibels],
-         NSMakeRect(621,20,140,13),9,0x393a33,YES,NSTextAlignmentCenter);
+    NSString *calibration=[NSString stringWithFormat:@"0 VU = %+.1f dBFS",reference-self.trimKnob.decibels];
+    monitorReadout(self.displayFontName,calibration,monitorReadoutRect(0));
     [NSGraphicsContext restoreGraphicsState];
 }
 @end

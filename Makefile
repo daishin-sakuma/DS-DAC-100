@@ -38,6 +38,8 @@ package: all studio driver-panel
 
 .PHONY: check
 check: package
+	xcrun clang++ -std=c++17 -O2 -Wall -Wextra -Werror tests/driver-clock.cpp -o build/test-driver-clock
+	build/test-driver-clock
 	$(OBJC) $(USB) tests/playback.m src/usb.m -o build/test-playback
 	xcrun clang++ -std=c++17 -fobjc-arc $(ARCHS) -Ibuild/libASPL/include tests/reconnect.mm $(filter-out build/obj/dac_entry.o build/obj/playback.o build/obj/usb.o,$(wildcard build/obj/*.o)) $(USB) -framework CoreAudio -framework Accelerate -o build/test-reconnect
 	build/test-playback
@@ -72,7 +74,7 @@ MONITOR_ARCHS = -arch arm64 -arch x86_64 -mmacosx-version-min=11.0
 monitor: build/vu-monitor
 	mkdir -p "$(MONITOR)/Contents/MacOS" "$(MONITOR)/Contents/Resources"
 	cp src/Monitor.plist "$(MONITOR)/Contents/Info.plist"
-	cp assets/FrontFace.png assets/SwitchLevers.png assets/MonitorIcon.icns assets/MeterSelector.png "$(MONITOR)/Contents/Resources/"
+	cp assets/FrontFace.png assets/SwitchLevers.png assets/MonitorIcon.icns "$(MONITOR)/Contents/Resources/"
 	cp build/vu-monitor "$(MONITOR)/Contents/MacOS/"
 	codesign --force --sign - "$(MONITOR)"
 	codesign --verify --strict --all-architectures "$(MONITOR)"
