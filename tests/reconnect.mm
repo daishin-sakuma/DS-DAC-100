@@ -40,6 +40,9 @@ extern "C" int playDACWithSettings(const char *firmware,unsigned rate,DACRender 
     return playDAC(firmware,rate,render,running,started,context);
 }
 extern "C" void dacSetEventHandler(DACEventHandler,void *) {}
+static uint64_t fakeTicks=0;
+static bool timelineTest=true;
+static uint64_t fakeClock() { return fakeTicks; }
 template<class Predicate> static void await(Predicate predicate) {
     auto end=std::chrono::steady_clock::now()+3s;
     while (!predicate() && std::chrono::steady_clock::now()<end) std::this_thread::sleep_for(5ms);
@@ -117,5 +120,48 @@ int main() { @autoreleasepool {
     }
     assert(writes>=5 && reads>=401);  // history also holds the earlier sessions
     output.OnStopIO();
+
+    // A client with a small IO buffer joins and leaves. HAL then delivers
+    // each sample later or earlier, so the ring level jumps by the change in
+    // buffer size, but samples still arrive before their time. Reading
+    // against the HAL timeline must ride through without running dry.
+    output.setHostClock(fakeClock);
+    assert(output.OnStartIO()==noErr);
+    // HAL's clock follows the driver's rate correction, as it does through
+    // the zero timestamps. The reader runs on the DAC clock (host ticks).
+    double halTime=0, nextSample=0;
+    unsigned readClock=0, settledRecoveries=0;
+    std::vector<float> chunk(2*4096,.25f), sink(2*64);
+    const unsigned batch=352, microframe=22;  // 8 ms at 44.1 kHz in 16 reads
+    const uint64_t settle=44100ull*40, end=44100ull*70;
+    for (fakeTicks=0;fakeTicks<end;++fakeTicks) {
+        const double ratio=output.clockRate();
+        halTime+=ratio;
+        if (timelineTest) output.publishAnchor(fakeTicks,halTime,1/ratio);
+        // Steady 4096-frame cycles, then a small-buffer client every 3 s.
+        const unsigned cycle=fakeTicks<settle || (fakeTicks-settle)/(44100*3)%2 ? 4096 : 512;
+        while (nextSample<=halTime+cycle) {   // one cycle ahead of HAL's now
+            output.OnWriteMixedOutput({},0,nextSample,chunk.data(),cycle*8);
+            nextSample+=cycle;
+        }
+        if (fakeTicks>=readClock) {
+            for (unsigned done=0;done<batch;done+=microframe) manualRender(manualContext,sink.data(),microframe);
+            readClock+=batch;
+        }
+        if (fakeTicks==settle) {
+            NSDictionary *d=CFBridgingRelease(output.copyDiagnostics(false));
+            settledRecoveries=[d[@"BufferRecoveries"] unsignedIntValue];
+        }
+    }
+    NSDictionary *timeline=CFBridgingRelease(output.copyDiagnostics(true));
+    const unsigned switchRecoveries=[timeline[@"BufferRecoveries"] unsignedIntValue]-settledRecoveries;
+    std::printf("buffer-size switches: %u underruns (%s)\n",switchRecoveries,timelineTest ? "timeline" : "ring level");
+    if (timelineTest) {
+        assert(switchRecoveries==0 && [timeline[@"HALGapFrames"] intValue]==0);
+        const double lagMs=[timeline[@"LagMs"] doubleValue];
+        assert(lagMs>4 && lagMs<30);
+    }
+    output.OnStopIO();
+    output.setHostClock(mach_absolute_time);
     manualTest=false;
 } }

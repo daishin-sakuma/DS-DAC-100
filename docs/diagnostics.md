@@ -13,6 +13,7 @@
 
 | 症状 | 主な原因 | 記録されるもの |
 | --- | --- | --- |
+| 通知音やほかのアプリの再生開始・終了でプチッ | IO バッファの小さいクライアントが加わり、Core Audio の書き込みが 1 周期分遅れた（0.3.9 初版で確認） | 毎秒統計の `MinWrite`/`MaxWrite` の変化（4096 → 512 など）、`MinWriteLeadMs` の低下、直前の `client-add` |
 | プチッと一瞬途切れる | リングが空になった | `underrun` → `recovered`、`FloorMs` の上昇、毎秒統計の `MinLevelMs` |
 | 同上 | Core Audio が IO 周期を飛ばした | `hal-gap`（足りない分を無音で補う）、`hal-overlap`、`hal-resync` |
 | 同上 | USB 送信スレッドが動けなかった | `worker-stall`、`transport-late`、毎秒統計の `MaxLoopGapMs` |
@@ -94,7 +95,8 @@ zsh では `log` が組み込みコマンドと重なるので、`/usr/bin/log` 
 | `DriverVersion`, `DiagnosticsVersion` | ドライバの版と診断形式の版（現在 2） |
 | `SessionStart`, `Now` | ストリームの開始時刻と現在時刻（UNIX 秒） |
 | `InputRate`, `OutputRate` | Core Audio 側のレートと DAC へ送るレート |
-| `LevelMs` | 現在のリング残量 |
+| `LagMs` | 読み出し位置が Core Audio の現在時刻からどれだけ遅れているか。制御の対象 |
+| `LevelMs` | 現在のリング残量。Core Audio の書き込みの先行分を含むため、IO バッファの大きさで変わる |
 | `FloorMs` | 安全余裕。残量の最小値をこの値以上に保つ |
 | `RefillTargetMs` | 途切れから再開するまでに蓄える量 |
 | `MaxWriteFrames` | このストリームで Core Audio が一度に書いた最大のフレーム数 |
@@ -117,7 +119,10 @@ zsh では `log` が組み込みコマンドと重なるので、`/usr/bin/log` 
 
 | キー | 意味 | 目安 |
 | --- | --- | --- |
-| `MinLevelMs` / `MaxLevelMs` | 読み出し後のリング残量の最小値と、書き込み後の最大値 | 最小値が 2 ms を切ったら危険 |
+| `MinLagMs` / `MaxLagMs` | 読み出し位置の遅れの最小値と最大値 | 安全余裕（`FloorMs`）付近が正常。0 に近いと危険 |
+| `MinWriteLeadMs` | Core Audio が書いたサンプルが、その再生時刻より最小で何 ms 早く届いたか | IO バッファの長さに近い値。負なら Core Audio が遅れている |
+| `TimelineValid` | Core Audio の時刻で制御できたか | 偽なら残量の最小値で制御している（予備の方式） |
+| `MinLevelMs` / `MaxLevelMs` | 読み出し後のリング残量の最小値と、書き込み後の最大値 | 参考値 |
 | `Writes`, `WriteFrames`, `MinWrite`, `MaxWrite` | Core Audio の書き込み回数、フレーム数、1 回あたりの最小・最大 | 192 kHz・512 フレームなら毎秒約 375 回 |
 | `MaxWriteGapMs` | 書き込みの最大間隔 | IO 周期（512 / 192 kHz = 2.7 ms）を大きく超えたら、Core Audio 側の遅れ |
 | `Reads`, `ReadFrames`, `MaxReadGapMs` | USB 側の読み出し回数、フレーム数、最大間隔 | |
@@ -131,6 +136,13 @@ zsh では `log` が組み込みコマンドと重なるので、`/usr/bin/log` 
 
 ## 途切れへの対策（0.3.9）
 
+0. **Core Audio の時刻に合わせて読み出す**（0.3.9 の再修正）: 0.3.9 初版を実機に入れて通知音を鳴らすと、次のことが記録された。
+   - Amazon Music 再生中、Core Audio は 4,096 フレーム（192 kHz で 21 ms）ずつ書いていた。通知音のクライアントが加わると 512 フレームずつに変わった。
+   - Core Audio は 1 IO 周期先の音を書くので、周期が短くなると同じサンプルが約 18 ms 遅れて届く。サンプルの欠落はないが、リング残量はその分だけ急に減り、8 ms の安全余裕を超えて空になった。
+   - クライアントが去ると逆に残量が 18 ms 増え、補正が −1,300 ppm まで振れた。
+   - Core Audio はバッファの大きさに関係なく、時刻 T のサンプルを T より前に書く。そこでドライバは、零時刻印から求めた Core Audio の現在時刻と、読み出すサンプルの時刻との差（遅れ）を制御する。この遅れは IO 周期が変わっても動かない。
+   - 時刻が得られない間は、残量の最小値で制御する。
+   - `tests/reconnect.mm` では、補正に追従する模擬 Core Audio を 40 秒安定させてから、4,096 ↔ 512 フレームを 3 秒ごとに切り替える。残量で制御すると 1 回途切れ、時刻で制御すると 0 回になることを確かめた。
 1. **残量の最小値で時計を補正する**: 0.3.8 は残量の平均を 24 ms に保っていた。Core Audio は IO 周期ごとにまとめて書き、USB 側は 8 ms 分ずつまとめて読むので、残量はのこぎり波になる。書き込みの単位が大きいアプリや、一時的な遅れがあると谷が 0 に届いた。
    - 0.3.9 は谷（読み出し直後の最小値）を安全余裕以上に保つ。
    - 補正の効きを強め、学習した時計のずれを保存して、次のストリームや Core Audio の再起動後に引き継ぐ。

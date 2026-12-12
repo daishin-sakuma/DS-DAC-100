@@ -94,11 +94,15 @@ struct DiagnosticWindow {
     std::atomic<uint64_t> maxReadGap{0};           // host ticks between render calls
     std::atomic<uint64_t> maxLoopGap{0}, maxRender{0};
     std::atomic<uint32_t> faults{0};
+    // Core Audio timeline: how far behind "now" the reader plays (lag) and how
+    // far ahead of "now" HAL delivers (lead). Frames, may be negative.
+    std::atomic<int64_t> minLag{std::numeric_limits<int64_t>::max()}, maxLag{std::numeric_limits<int64_t>::min()};
+    std::atomic<int64_t> minLead{std::numeric_limits<int64_t>::max()};
 
     struct Snapshot {
         uint32_t writes, writeFrames, maxWrite, minWrite, reads, readFrames, faults;
         uint64_t maxWriteGap, maxReadGap, maxLoopGap, maxRender;
-        int64_t maxLevel, minLevel;
+        int64_t maxLevel, minLevel, minLag, maxLag, minLead;
     };
     Snapshot take() {
         Snapshot s;
@@ -115,6 +119,9 @@ struct DiagnosticWindow {
         s.maxLoopGap = maxLoopGap.exchange(0);
         s.maxRender = maxRender.exchange(0);
         s.faults = faults.exchange(0);
+        s.minLag = minLag.exchange(std::numeric_limits<int64_t>::max());
+        s.maxLag = maxLag.exchange(std::numeric_limits<int64_t>::min());
+        s.minLead = minLead.exchange(std::numeric_limits<int64_t>::max());
         return s;
     }
 };

@@ -157,7 +157,7 @@ public:
             @"TransportErrors":@(transportErrors_.load()),@"WorkerStalls":@(workerStalls_.load()),
             @"Reconnects":@(reconnects_.load()),@"LostEvents":@(lostEvents_),
             @"FloorMs":@(floorMicros_.load()/1000.0),@"RefillTargetMs":@(prefillPublished_.load()*1000.0/in),
-            @"LevelMs":@(double(head_.load()-tail_.load())*1000.0/in),
+            @"LevelMs":@(double(head_.load()-tail_.load())*1000.0/in),@"LagMs":@(lagPublished_.load()*1000.0/in),
             @"MaxWriteFrames":@(maxWriteSeen_.load()),@"ClockPPM":@((clockRate()-1)*1e6),
             @"RingLimitFrames":@(limit_)}];
         std::lock_guard guard(historyMutex_);
@@ -259,12 +259,15 @@ public:
         floorMicros_=llround(floor_.value*1e6);
         maxWriteSeen_=512;
         nextSample_=-1;
+        publishAnchor(0,0,0);
+        headSeq_.store(0,std::memory_order_release);
+        lagPublished_=0;
         lastWrite_=lastRead_=0;
         fadeIn_=0;
         fadeLength_=std::max(32u,rate/1000);
         refillWait_=0;
         refillKind_=0;
-        prefill_=refillTarget();
+        prefill_=refillTarget(false);
         prefilling_=true;
         // Keep the learned host/DAC drift: within this process from the last
         // stream, otherwise from storage written when a stream stopped.
@@ -376,8 +379,10 @@ public:
     void OnWriteMixedOutput(const std::shared_ptr<aspl::Stream>&,Float64,Float64 sampleTime,
                             const void *data,UInt32 bytes) override {
         if (!active_) return;
-        const uint64_t now=mach_absolute_time();
+        const uint64_t now=hostNow_();
         if (lastWrite_) atomicMax(window_.maxWriteGap,now-lastWrite_);
+        double halNow;
+        if (timelineNow(now,halNow)) atomicMin(window_.minLead,(int64_t)llround(sampleTime-halNow));
         lastWrite_=now;
         unsigned frames=bytes/8;
         const float *samples=static_cast<const float *>(data);
@@ -419,6 +424,7 @@ public:
             }
         }
         nextSample_=sampleTime+bytes/8;
+        const double firstSample=sampleTime+(bytes/8-frames);
         const unsigned count=std::min(frames,room);
         if (count<frames) {
             overrunFrames_.fetch_add(frames-count,std::memory_order_relaxed);
@@ -428,6 +434,7 @@ public:
         for (unsigned i=0;i<count;++i)
             std::memcpy(&ring_[2*((head+i)%capacity)],samples+2*i,2*sizeof(float));
         head_.store(head+count,std::memory_order_release);
+        publishWriteHead(head+count,firstSample+count);
         atomicMax(window_.maxLevel,(int64_t)(head+count-tail_.load(std::memory_order_relaxed)));
     }
 private:
@@ -443,7 +450,7 @@ private:
                 self->journal_.post(DSDACEventStreamRestart,stale,self->reconnects_.load(),0);
                 self->refillKind_=2;
                 self->refillWait_=0;
-                self->prefill_=self->refillTarget();
+                self->prefill_=self->refillTarget(false);
                 self->tail_.store(head,std::memory_order_release);
                 self->srcIndex_=self->srcOrigin_=head;
                 self->fraction_=0;
@@ -457,7 +464,7 @@ private:
     }
     static void render(void *ctx,float *samples,unsigned frames) {
         auto *self=static_cast<Output *>(ctx);
-        const uint64_t now=mach_absolute_time();
+        const uint64_t now=self->hostNow_();
         if (self->lastRead_) atomicMax(self->window_.maxReadGap,now-self->lastRead_);
         self->lastRead_=now;
         self->read(samples,frames);
@@ -514,11 +521,34 @@ private:
         unsigned tail=tail_.load(std::memory_order_relaxed);
         unsigned head=head_.load(std::memory_order_acquire);
         const unsigned available=head-(srcKernel_ ? srcIndex_ : tail);
-        if (prefilling_ && available>=prefill_) {
+        // Lag: how far the read position trails Core Audio's "now". HAL
+        // delivers sample T before time T whatever its IO buffer size, so the
+        // lag does not jump when a client with a different buffer size starts
+        // or stops. The ring level does: it includes HAL's one-cycle lead.
+        double lag=0;
+        bool timeline=false;
+        auto measureLag=[&](unsigned readIndex) {
+            double halNow, headSample;
+            unsigned stampHead;
+            timeline=timelineNow(hostNow_(),halNow) && writeHead(stampHead,headSample);
+            if (timeline) lag=halNow-(headSample-double(int(stampHead-readIndex)));
+        };
+        measureLag(srcKernel_ ? srcIndex_ : tail);
+        // The level target is fixed when the fill starts; the lag target
+        // follows the floor.
+        const unsigned target=timeline ? refillTarget(true) : prefill_;
+        if (prefilling_ && (timeline ? available>0 && lag>=target : available>=target)) {
             prefilling_=false;
             fadeIn_=fadeLength_;
-            journal_.post(refillKind_==1 ? DSDACEventRecovered : DSDACEventInitialFill,refillWait_,available,prefill_);
+            journal_.post(refillKind_==1 ? DSDACEventRecovered : DSDACEventInitialFill,refillWait_,available,target);
             refillWait_=0;
+            // Old audio from before the fill would only add latency.
+            if (timeline && lag>target+inputRate_.load(std::memory_order_relaxed)*.004) {
+                const unsigned skip=std::min<unsigned>((unsigned)(lag-target),available-1);
+                journal_.post(DSDACEventAlign,skip,llround(lag),target);
+                if (srcKernel_) srcIndex_+=skip; else tail+=skip;
+                lag-=skip;
+            }
         }
         unsigned count=0;
         if (!prefilling_ && !srcKernel_) {
@@ -551,12 +581,18 @@ private:
             if (srcIndex_-tail>srcTaps_) tail=srcIndex_-srcTaps_;
         }
         const unsigned level=head-(srcKernel_ ? srcIndex_ : tail);
+        measureLag(srcKernel_ ? srcIndex_ : tail);   // after this read and any skip
         const double inRate=inputRate_.load(std::memory_order_relaxed);
         const unsigned outRate=outputRate_.load(std::memory_order_relaxed);
         window_.reads.fetch_add(1,std::memory_order_relaxed);
         window_.readFrames.fetch_add(frames,std::memory_order_relaxed);
         if (!prefilling_) {
             atomicMin(window_.minLevel,(int64_t)level);
+            if (timeline) {
+                atomicMin(window_.minLag,(int64_t)llround(lag));
+                atomicMax(window_.maxLag,(int64_t)llround(lag));
+                lagPublished_.store(lag,std::memory_order_relaxed);
+            }
             if (count<frames) {
                 // Ran dry. Ramp the last delivered frames down rather than
                 // cutting mid-waveform, then refill to a higher floor.
@@ -572,19 +608,19 @@ private:
                 journal_.post(DSDACEventUnderrun,frames,count,available);
                 if (floor_.underrun()) {
                     floorMicros_=llround(floor_.value*1e6);
-                    journal_.post(DSDACEventFloorChanged,floorMicros_.load(),1,refillTarget());
+                    journal_.post(DSDACEventFloorChanged,floorMicros_.load(),1,refillTarget(timeline));
                 }
-                prefill_=refillTarget();
+                prefill_=refillTarget(timeline);
                 refillKind_=1;
                 refillWait_=frames-count;
                 refillFrames_.fetch_add(frames-count,std::memory_order_relaxed);
                 prefilling_=true;
                 clock_.pause();
             } else {
-                clockRate_.store(clock_.observe(frames,outRate,level/inRate,floor_.value),std::memory_order_relaxed);
+                clockRate_.store(clock_.observe(frames,outRate,(timeline ? lag : level)/inRate,floor_.value),std::memory_order_relaxed);
                 if (floor_.elapse(double(frames)/outRate)) {
                     floorMicros_=llround(floor_.value*1e6);
-                    journal_.post(DSDACEventFloorChanged,floorMicros_.load(),2,refillTarget());
+                    journal_.post(DSDACEventFloorChanged,floorMicros_.load(),2,refillTarget(timeline));
                 }
             }
             for (unsigned i=0;i<count && fadeIn_;++i,--fadeIn_) {
@@ -596,18 +632,74 @@ private:
             refillWait_+=frames;
             if (refillKind_==1) refillFrames_.fetch_add(frames,std::memory_order_relaxed);
         }
-        prefillPublished_.store(prefill_,std::memory_order_relaxed);
+        prefillPublished_.store(target,std::memory_order_relaxed);
         std::fill(samples+2*count,samples+2*frames,0.0f);
         tail_.store(tail,std::memory_order_release);
     }
-    // Frames to hold before audio resumes: the adaptive floor, one USB batch
-    // burst and the largest HAL write seen, but never less than PrefillMs.
-    unsigned refillTarget() const {
+    // Where audio resumes: the adaptive floor plus one USB batch burst, but
+    // never less than PrefillMs. With the Core Audio timeline this is a lag;
+    // without it, a ring level that must also cover HAL's largest write.
+    unsigned refillTarget(bool timeline=true) const {
         const double in=inputRate_.load(std::memory_order_relaxed);
-        unsigned frames=(unsigned)lround((floor_.value+.008)*in)+maxWriteSeen_.load(std::memory_order_relaxed);
+        unsigned frames=(unsigned)lround((floor_.value+.008)*in)+(timeline ? 0 : maxWriteSeen_.load(std::memory_order_relaxed));
         frames=std::max(frames,prefillSetting_);
         return std::min(frames,limit_/2);
     }
+public:
+    // Core Audio timeline, from Device::GetZeroTimeStampImpl. Single writer.
+    void publishAnchor(uint64_t host,double sample,double ticksPerFrame) const {
+        const uint32_t seq=anchorSeq_.load(std::memory_order_relaxed);
+        anchorSeq_.store(seq+1,std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        anchorHost_.store(host,std::memory_order_relaxed);
+        anchorSample_.store(sample,std::memory_order_relaxed);
+        anchorTicks_.store(ticksPerFrame,std::memory_order_relaxed);
+        anchorSeq_.store(seq+2,std::memory_order_release);
+    }
+    bool timelineNow(uint64_t host,double &sample) const {
+        for (int attempt=0;attempt<4;++attempt) {
+            const uint32_t seq=anchorSeq_.load(std::memory_order_acquire);
+            if (seq&1) continue;
+            const uint64_t anchor=anchorHost_.load(std::memory_order_relaxed);
+            const double base=anchorSample_.load(std::memory_order_relaxed);
+            const double ticks=anchorTicks_.load(std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (anchorSeq_.load(std::memory_order_relaxed)!=seq) continue;
+            if (ticks<=0) return false;
+            sample=base+(double(host)-double(anchor))/ticks;
+            return true;
+        }
+        return false;
+    }
+    void setHostClock(uint64_t (*clock)()) { hostNow_=clock; }
+private:
+    // Ring index of the next frame to write and its HAL sample time.
+    void publishWriteHead(unsigned head,double sample) {
+        const uint32_t seq=headSeq_.load(std::memory_order_relaxed);
+        headSeq_.store(seq+1,std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        headIndex_.store(head,std::memory_order_relaxed);
+        headSample_.store(sample,std::memory_order_relaxed);
+        headSeq_.store(seq+2,std::memory_order_release);
+    }
+    bool writeHead(unsigned &head,double &sample) const {
+        for (int attempt=0;attempt<4;++attempt) {
+            const uint32_t seq=headSeq_.load(std::memory_order_acquire);
+            if (seq&1 || seq==0) { if (seq==0) return false; continue; }
+            head=headIndex_.load(std::memory_order_relaxed);
+            sample=headSample_.load(std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (headSeq_.load(std::memory_order_relaxed)==seq) return true;
+        }
+        return false;
+    }
+    mutable std::atomic<uint32_t> anchorSeq_{0};
+    mutable std::atomic<uint64_t> anchorHost_{0};
+    mutable std::atomic<double> anchorSample_{0}, anchorTicks_{0};
+    std::atomic<uint32_t> headSeq_{0};
+    std::atomic<unsigned> headIndex_{0};
+    std::atomic<double> headSample_{0}, lagPublished_{0};
+    uint64_t (*hostNow_)()=mach_absolute_time;
     static void transportEvent(void *ctx,unsigned type,int64_t a,int64_t b,int64_t c) {
         auto *self=static_cast<Output *>(ctx);
         switch (type) {
@@ -656,11 +748,18 @@ private:
                 @"MaxReadGapMs":@(ticksToMs(w.maxReadGap)),@"MaxLoopGapMs":@(ticksToMs(w.maxLoopGap)),
                 @"MaxRenderMs":@(ticksToMs(w.maxRender)),@"Faults":@(w.faults),
                 @"FloorMs":@(floorMicros_.load()/1000.0),@"ClockPPM":@((clockRate()-1)*1e6),
-                @"Recoveries":@(bufferRecoveries_.load())};
+                @"Recoveries":@(bufferRecoveries_.load()),
+                @"MinLagMs":@(w.minLag==std::numeric_limits<int64_t>::max() ? -1 : ms(w.minLag)),
+                @"MaxLagMs":@(w.maxLag==std::numeric_limits<int64_t>::min() ? -1 : ms(w.maxLag)),
+                @"MinWriteLeadMs":@(w.minLead==std::numeric_limits<int64_t>::max() ? 0 : ms(w.minLead)),
+                @"TimelineValid":@(w.minLead!=std::numeric_limits<int64_t>::max())};
             // One line every ten seconds, and every second that had a fault.
             if (w.faults || ++quietSeconds_>=10) {
                 quietSeconds_=0;
-                os_log(diagnosticsLog(),"DS-DAC stats writes=%u frames=%u chunk=%u-%u write-gap=%.2f ms level=%.2f-%.2f ms read-gap=%.2f ms loop-gap=%.2f ms render=%.3f ms faults=%u floor=%.1f ms clock=%.1f ppm recoveries=%llu",
+                os_log(diagnosticsLog(),"DS-DAC stats lag=%.2f-%.2f ms lead=%.2f ms writes=%u frames=%u chunk=%u-%u write-gap=%.2f ms level=%.2f-%.2f ms read-gap=%.2f ms loop-gap=%.2f ms render=%.3f ms faults=%u floor=%.1f ms clock=%.1f ppm recoveries=%llu",
+                       w.minLag==std::numeric_limits<int64_t>::max() ? -1 : ms(w.minLag),
+                       w.maxLag==std::numeric_limits<int64_t>::min() ? -1 : ms(w.maxLag),
+                       w.minLead==std::numeric_limits<int64_t>::max() ? 0 : ms(w.minLead),
                        w.writes,w.writeFrames,w.writes ? w.minWrite : 0,w.maxWrite,ticksToMs(w.maxWriteGap),
                        w.minLevel==std::numeric_limits<int64_t>::max() ? -1 : ms(w.minLevel),ms(w.maxLevel),
                        ticksToMs(w.maxReadGap),ticksToMs(w.maxLoopGap),ticksToMs(w.maxRender),w.faults,
@@ -768,6 +867,7 @@ protected:
             stampHost_=mach_absolute_time();
             stampSample_=0;
             periodTicks_=nominalPeriodTicks();
+            publishAnchor();
         }
         return status;
     }
@@ -784,6 +884,7 @@ protected:
             stampSample_+=double(periods)*GetZeroTimeStampPeriod();
             const auto *output=static_cast<const Output *>(GetControlHandler());
             periodTicks_=nominalPeriodTicks()/output->clockRate();
+            publishAnchor();
         }
         *sample=stampSample_;
         *host=stampHost_;
@@ -791,6 +892,10 @@ protected:
         return noErr;
     }
 private:
+    void publishAnchor() {
+        if (auto *output=dynamic_cast<Output *>(GetControlHandler()))
+            output->publishAnchor(stampHost_,stampSample_,periodTicks_/GetZeroTimeStampPeriod());
+    }
     double nominalPeriodTicks() const {
         return ticksPerSecond_*GetZeroTimeStampPeriod()/GetNominalSampleRate();
     }

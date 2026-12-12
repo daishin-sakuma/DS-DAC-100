@@ -20,6 +20,7 @@ enum {
     DSDACEventStreamRestart = 10,  // a=frames discarded at restart, b=attempt, c=0
     DSDACEventReconnect = 11,      // a=attempt, b=play() result, c=0
     DSDACEventInitialFill = 12,    // a=output frames of silence before audio, b=ring level, c=fill target
+    DSDACEventAlign = 13,          // a=stale frames skipped to reach the target lag, b=lag before, c=target lag
 
     // Core Audio clients (src/driver.mm)
     DSDACEventClientAdd = 20,      // a=pid, b=client id, c=clients now
@@ -60,6 +61,7 @@ static inline const char *DSDACEventName(unsigned type) {
     case DSDACEventStreamRestart: return "stream-restart";
     case DSDACEventReconnect: return "reconnect";
     case DSDACEventInitialFill: return "initial-fill";
+    case DSDACEventAlign: return "align";
     case DSDACEventClientAdd: return "client-add";
     case DSDACEventClientRemove: return "client-remove";
     case DSDACEventIOStart: return "io-start";

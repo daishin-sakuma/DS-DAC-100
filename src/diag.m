@@ -60,6 +60,7 @@ static NSString *describe(NSDictionary *e) {
     case DSDACEventSessionStop: detail=[NSString stringWithFormat:@"discarded %lld, silence %lld, recoveries %lld",a,b,c]; break;
     case DSDACEventUnderrun: detail=[NSString stringWithFormat:@"needed %lld frames, had %lld (ring %lld)",a,b,c]; break;
     case DSDACEventRecovered: detail=[NSString stringWithFormat:@"silent for %lld output frames, resumed at ring %lld (target %lld)",a,b,c]; break;
+    case DSDACEventAlign: detail=[NSString stringWithFormat:@"skipped %lld stale frames, lag %lld -> target %lld",a,b,c]; break;
     case DSDACEventInitialFill: detail=[NSString stringWithFormat:@"%lld output frames before audio, ring %lld (target %lld)",a,b,c]; break;
     case DSDACEventOverrun: detail=[NSString stringWithFormat:@"dropped %lld frames, ring %lld of %lld",a,b,c]; break;
     case DSDACEventHALGap: detail=[NSString stringWithFormat:@"HAL skipped %lld frames (expected %lld, got %lld)",a,b,c]; break;
@@ -91,8 +92,11 @@ static NSString *describe(NSDictionary *e) {
 }
 
 static NSString *describeSecond(NSDictionary *s) {
-    return [NSString stringWithFormat:@"%@ level %6.2f–%6.2f ms  chunk %4@–%-5@ write-gap %6.2f ms  read-gap %6.2f  loop-gap %6.2f  render %.3f ms  floor %4.1f  clock %+7.1f ppm  faults %@",
-            timeOfDay([s[@"Time"] doubleValue]),[s[@"MinLevelMs"] doubleValue],[s[@"MaxLevelMs"] doubleValue],
+    NSString *timeline=[s[@"TimelineValid"] boolValue] ?
+        [NSString stringWithFormat:@"lag %6.2f–%6.2f ms  lead %6.2f ms  ",[s[@"MinLagMs"] doubleValue],[s[@"MaxLagMs"] doubleValue],
+         [s[@"MinWriteLeadMs"] doubleValue]] : @"";
+    return [NSString stringWithFormat:@"%@ %@level %6.2f–%6.2f ms  chunk %4@–%-5@ write-gap %6.2f ms  read-gap %6.2f  loop-gap %6.2f  render %.3f ms  floor %4.1f  clock %+7.1f ppm  faults %@",
+            timeOfDay([s[@"Time"] doubleValue]),timeline,[s[@"MinLevelMs"] doubleValue],[s[@"MaxLevelMs"] doubleValue],
             s[@"MinWrite"],s[@"MaxWrite"],[s[@"MaxWriteGapMs"] doubleValue],[s[@"MaxReadGapMs"] doubleValue],
             [s[@"MaxLoopGapMs"] doubleValue],[s[@"MaxRenderMs"] doubleValue],[s[@"FloorMs"] doubleValue],
             [s[@"ClockPPM"] doubleValue],s[@"Faults"]];
@@ -104,8 +108,8 @@ static NSString *statusText(NSDictionary *d) {
         [d[@"Running"] boolValue] ? @"RUNNING" : @"idle"];
     [t appendFormat:@"Rates: input %@ Hz, output %@ Hz\n",d[@"InputRate"],d[@"OutputRate"]];
     if (d[@"FloorMs"])
-        [t appendFormat:@"Ring: level %.2f ms, floor %.1f ms, refill target %.2f ms, largest HAL write %@ frames, limit %@ frames\nClock correction %+.1f ppm\n",
-            [d[@"LevelMs"] doubleValue],[d[@"FloorMs"] doubleValue],[d[@"RefillTargetMs"] doubleValue],d[@"MaxWriteFrames"],
+        [t appendFormat:@"Ring: lag %.2f ms behind Core Audio, level %.2f ms, floor %.1f ms, refill target %.2f ms, largest HAL write %@ frames, limit %@ frames\nClock correction %+.1f ppm\n",
+            [d[@"LagMs"] doubleValue],[d[@"LevelMs"] doubleValue],[d[@"FloorMs"] doubleValue],[d[@"RefillTargetMs"] doubleValue],d[@"MaxWriteFrames"],
             d[@"RingLimitFrames"],[d[@"ClockPPM"] doubleValue]];
     [t appendString:@"\nCounters since the stream started:\n"];
     NSArray *keys=@[@"BufferRecoveries",@"SilenceFrames",@"RefillFrames",@"DiscardedFrames",@"RestartDiscardedFrames",
@@ -299,7 +303,8 @@ static NSString *summary(NSDictionary *d,NSDictionary *audio,unsigned minutes) {
     }
     // The worst seconds by lowest ring level and by longest gaps.
     NSArray *byLevel=[history sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b) {
-        return [a[@"MinLevelMs"] compare:b[@"MinLevelMs"]];
+        NSString *key=[a[@"TimelineValid"] boolValue] && [b[@"TimelineValid"] boolValue] ? @"MinLagMs" : @"MinLevelMs";
+        return [a[key] compare:b[key]];
     }];
     NSMutableArray *valid=[NSMutableArray array];
     for (NSDictionary *s in byLevel) if ([s[@"MinLevelMs"] doubleValue]>=0) [valid addObject:s];
