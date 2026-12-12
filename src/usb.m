@@ -30,6 +30,18 @@ static BOOL transfer(IOUSBHostDevice *device, uint8_t type, uint8_t code,
     return NO;
 }
 
+// Isochronous completions pace the transport thread. Deliver them on a
+// user-interactive queue so a busy desktop cannot starve them.
+static dispatch_queue_t completionQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("local.dsdac100.usb", dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    });
+    return queue;
+}
+
 IOUSBHostInterface *openInterface(IOUSBHostDevice *device, unsigned number) {
     for (unsigned attempt = 0; attempt < 50; ++attempt) {
         io_iterator_t children = 0;
@@ -42,7 +54,7 @@ IOUSBHostInterface *openInterface(IOUSBHostDevice *device, unsigned number) {
             if (matches) {
                 NSError *error = nil;
                 IOUSBHostInterface *iface = [[IOUSBHostInterface alloc] initWithIOService:child
-                              options:0 queue:nil error:&error interestHandler:nil];
+                              options:0 queue:completionQueue() error:&error interestHandler:nil];
                 IOObjectRelease(child);
                 IOObjectRelease(children);
                 if (!iface) fprintf(stderr,"Open interface: %s\n",error.description.UTF8String);
@@ -112,7 +124,7 @@ IOUSBHostDevice *openDevice(void) {
         io_service_t s = IOServiceGetMatchingService(0,(__bridge_retained CFDictionaryRef)match);
         if (!s) return nil;
         NSError *error = nil;
-        IOUSBHostDevice *device = [[IOUSBHostDevice alloc] initWithIOService:s options:0 queue:nil
+        IOUSBHostDevice *device = [[IOUSBHostDevice alloc] initWithIOService:s options:0 queue:completionQueue()
                                                                       error:&error interestHandler:nil];
         IOObjectRelease(s);
         if (!device) { fprintf(stderr,"%s\n",error.description.UTF8String); return nil; }

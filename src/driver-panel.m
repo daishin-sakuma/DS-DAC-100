@@ -1322,6 +1322,12 @@ static BOOL gainFilter(NSInteger type) {
     if (stats[@"BufferRecoveries"]) {
         self.diagnostics.stringValue = [self.diagnostics.stringValue stringByAppendingFormat:@"  ·  バッファ復帰 %@",stats[@"BufferRecoveries"]];
     }
+    if (stats[@"FloorMs"]) {
+        unsigned long long hal = [stats[@"HALGapFrames"] unsignedLongLongValue] + [stats[@"HALOverlapFrames"] unsignedLongLongValue];
+        self.diagnostics.stringValue = [self.diagnostics.stringValue stringByAppendingFormat:
+            @"\n安全余裕 %.0f ms  ·  残量 %.0f ms  ·  HAL欠落・重複 %llu  ·  USB遅延 %@  ·  USBエラー %@",
+            [stats[@"FloorMs"] doubleValue], [stats[@"LevelMs"] doubleValue], hal, stats[@"TransportLate"], stats[@"TransportErrors"]];
+    }
     if ([stats[@"TruePeakEnabled"] boolValue]) {
         double truePeak = [stats[@"TruePeak"] doubleValue];
         NSString *level = truePeak > 0 ? [NSString stringWithFormat:@"%.1f",20*log10(truePeak)] : @"−∞";

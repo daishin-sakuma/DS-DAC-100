@@ -9,6 +9,10 @@ typedef void (*DACRender)(void *context, float *stereo, unsigned frames);
 typedef void (*DACRenderDSD)(void *context, uint32_t *words, unsigned blocks);
 typedef int (*DACRunning)(void *context);
 typedef void (*DACStarted)(void *context, int success);
+// Receives DSDACEvent* and DSDACStat* values from diagnostic-events.h. Called
+// on the USB worker, so it must not block. Pass NULL to stop reporting.
+typedef void (*DACEventHandler)(void *context, unsigned type, int64_t a, int64_t b, int64_t c);
+void dacSetEventHandler(DACEventHandler handler, void *context);
 int playDAC(const char *firmware, unsigned rate, DACRender render, DACRunning running,
             DACStarted started, void *context);
 int playDACWithTransferProfile(const char *firmware,unsigned rate,DACRender render,DACRunning running,

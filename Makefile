@@ -1,7 +1,7 @@
 ARCHS = -arch arm64 -arch x86_64 -Xarch_arm64 -mmacosx-version-min=11.0 -Xarch_x86_64 -mmacosx-version-min=10.15
 OBJC = xcrun clang -Wall -Wextra -Werror -fobjc-arc $(ARCHS)
 USB = -framework Foundation -framework IOKit -framework IOUSBHost
-all: build/probe build/bootstrap build/test-stream build/play-file
+all: build/probe build/bootstrap build/test-stream build/play-file build/dsdac-diag
 
 build/probe: src/probe.m
 	@mkdir -p build
@@ -23,6 +23,11 @@ build/play-file: src/play-file.m src/dsf.m src/dsf.h src/usb.m src/playback.m sr
 	$(OBJC) $(USB) -framework AudioToolbox $(filter %.m,$^) -o $@
 	codesign --force --sign - $@
 
+build/dsdac-diag: src/diag.m src/diagnostic-events.h src/driver-settings.h
+	@mkdir -p build
+	$(OBJC) -framework Foundation -framework CoreAudio src/diag.m -o $@
+	codesign --force --sign - $@
+
 build/test-system: src/test-system.c
 	@mkdir -p build
 	xcrun clang $(ARCHS) -framework CoreFoundation -framework CoreAudio $< -o $@
@@ -35,6 +40,7 @@ build/test-hal: src/test-hal.m
 package: all studio driver-panel
 	scripts/package.sh
 	install -m 755 build/play-file dist/DSF/play-file
+	install -m 755 build/dsdac-diag dist/dsdac-diag
 
 .PHONY: check
 check: package

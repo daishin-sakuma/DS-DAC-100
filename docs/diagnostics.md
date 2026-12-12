@@ -1,0 +1,150 @@
+# 再生診断の設計と使い方
+
+ドライバ 0.3.9 以降は、再生の途切れやエラーの原因を後から特定できるように、ドライバ内部の動きを常に記録する。この資料では、記録する内容、取り出し方、読み方を説明する。
+
+## 何が起きたときに何が残るか
+
+音が出るまでの経路は次の 3 段階で、記録もこの区切りに合わせている。
+
+```
+アプリ → Core Audio (HAL) ──書き込み──▶ リングバッファ ──読み出し──▶ USB 送信スレッド → DS-DAC-100
+          IO スレッド                     (driver.mm)                   (playback.m)
+```
+
+| 症状 | 主な原因 | 記録されるもの |
+| --- | --- | --- |
+| プチッと一瞬途切れる | リングが空になった | `underrun` → `recovered`、`FloorMs` の上昇、毎秒統計の `MinLevelMs` |
+| 同上 | Core Audio が IO 周期を飛ばした | `hal-gap`（足りない分を無音で補う）、`hal-overlap`、`hal-resync` |
+| 同上 | USB 送信スレッドが動けなかった | `worker-stall`、`transport-late`、毎秒統計の `MaxLoopGapMs` |
+| 0.2〜0.5 秒止まる | USB 転送が失敗し、DAC を初期化し直した | `frame-error` / `enqueue-error` → `errors-persisted` → `transport-stop (FAILED)` → `reconnect` → `stream-restart` |
+| 1 秒前後止まる | USB の応答が返らない | `timeout`、`clock-lost` |
+| 歪む・割れる | フルスケールを超えた | `ClipCandidates`、`Peak`（途切れとは別） |
+| ほかのアプリの再生開始で途切れる | クライアントの追加で IO の状況が変わった | `client-add` / `io-start` と、その前後の障害イベント |
+
+## 集め方
+
+### 1. 途切れたらマークを付ける（任意）
+
+```sh
+dist/dsdac-diag mark "通知音でプチッ"
+```
+
+統合ログに `DS-DAC marker:` が時刻付きで残る。報告書では、この前後のイベントを見る。
+
+### 2. レポートを作る
+
+```sh
+dist/dsdac-diag collect --minutes 30
+```
+
+`~/Library/Logs/DS-DAC-100/DS-DAC-diagnostics-日時/` とその ZIP を作る。数十秒かかる。内容は次のとおり。
+
+| ファイル | 内容 |
+| --- | --- |
+| `summary.md` | 要約。カウンタ、各障害の前後 3 秒のイベントと前後 2 秒の毎秒統計、余裕が最も少なかった 10 秒間、出力機器と再生中のプロセス |
+| `diagnostics.json` | ドライバの診断値。直近 1,000 件のイベントと、直近 15 分の毎秒統計 |
+| `settings.json` | ドライバに保存されている設定 |
+| `audio-system.json` | すべての Core Audio 機器（レート、IO バッファ、セーフティオフセット、レイテンシ、既定の出力・通知音の出力）と、音を出しているプロセス |
+| `log-dsdac.txt` | ドライバと USB 転送の統合ログ（`subsystem == "local.dsdac100"` などに一致する行） |
+| `log-coreaudio.txt` | coreaudiod とドライバサービスのエラー、過負荷（overload）、グリッチ |
+| `log-context.txt` | 通知音サーバとウィンドウの表示状態の変化（アプリ切り替えの目安） |
+| `system.txt` | macOS、機種、負荷、温度、電源設定、CPU 使用率の高いプロセス、全プロセスの一覧 |
+| `usb.txt` | DS-DAC-100 の USB レジストリと USB ツリー |
+| `driver-install.txt` | インストール済みドライバの Info.plist、署名、同梱の転送設定 |
+
+統合ログは macOS が数日で消すため、途切れたら早めに集める。
+
+### 3. その場で見る
+
+```sh
+dist/dsdac-diag            # 現在の状態、カウンタ、直近の障害、直近 5 秒
+dist/dsdac-diag watch      # イベントと毎秒統計を流し続ける（Control-C で終了）
+```
+
+ログを直接見る場合は次のとおり。
+
+```sh
+/usr/bin/log show --last 10m --info --style compact --predicate 'subsystem == "local.dsdac100"'
+/usr/bin/log stream --style compact --predicate 'subsystem == "local.dsdac100"'
+```
+
+zsh では `log` が組み込みコマンドと重なるので、`/usr/bin/log` と書く。
+
+## 記録の仕組み
+
+- **イベント**: Core Audio の IO スレッドと USB 送信スレッドは、ブロックもログ出力もできない。そこで固定長の記録（種類、mach 時刻、整数 3 個）を、ロックを使わないリング（2,048 件）に書く。ドライバ内の背景スレッドが毎秒これを取り出す。
+  - 障害は `os_log_error`、それ以外は `os_log` で `local.dsdac100` / `playback` に書く。
+  - 取り出したイベントはメモリに 1,000 件まで保持する。
+  - 取り出す前にリングが一周した場合は `LostEvents` に数える。
+- **毎秒統計**: 両スレッドは計測値を原子的に加算するか、最大値・最小値で更新するだけ。背景スレッドが毎秒読み出してゼロに戻し、15 分（900 秒）分を保持する。ログには、障害のあった秒と 10 秒に 1 回だけ `DS-DAC stats` 行を書く。
+- **クライアント**: Core Audio のクライアントの追加・削除と、クライアントごとの IO 開始・停止を、PID とバンドル ID 付きで記録する。どのアプリが鳴らし始めた直後に途切れたかを突き合わせられる。
+- **libASPL のトレース**: 0.3.8 までは、プロパティの呼び出しを毎秒数百行ログに出していた。負荷になるので無効にした。
+
+## 診断プロパティ
+
+| セレクタ | 用途 |
+| --- | --- |
+| `'dcdg'`（`DSDACDiagnosticsProperty`） | カウンタと現在の状態。設定パネルが毎秒数回読む |
+| `'dcdx'`（`DSDACDiagnosticsDetailProperty`） | 上記に加えて `Events`、`History`、`Clients`。`dsdac-diag` が読む |
+
+主なキーは次のとおり。
+
+| キー | 意味 |
+| --- | --- |
+| `DriverVersion`, `DiagnosticsVersion` | ドライバの版と診断形式の版（現在 2） |
+| `SessionStart`, `Now` | ストリームの開始時刻と現在時刻（UNIX 秒） |
+| `InputRate`, `OutputRate` | Core Audio 側のレートと DAC へ送るレート |
+| `LevelMs` | 現在のリング残量 |
+| `FloorMs` | 安全余裕。残量の最小値をこの値以上に保つ |
+| `RefillTargetMs` | 途切れから再開するまでに蓄える量 |
+| `MaxWriteFrames` | このストリームで Core Audio が一度に書いた最大のフレーム数 |
+| `ClockPPM` | Core Audio に報告している時計の補正量。DAC と Mac の時計のずれを吸収する |
+| `BufferRecoveries` | リングが空になった回数 |
+| `SilenceFrames` | 空になった瞬間に足りなかったフレーム数 |
+| `RefillFrames` | 空になってから再開するまでに無音を出したフレーム数。実際に途切れた長さはこちら |
+| `DiscardedFrames` | リングが満杯で捨てたフレーム数 |
+| `RestartDiscardedFrames` | USB の再接続時に捨てた古い音声 |
+| `HALGapFrames`, `HALOverlapFrames`, `HALResyncs` | Core Audio が飛ばしたフレーム数、重複したフレーム数、時刻の大きな飛び（100 ms 以上）の回数 |
+| `TransportLate` | USB 送信が予定に間に合わず、予約し直した回数 |
+| `TransportErrors` | isochronous 転送・予約・制御コマンドのエラー件数 |
+| `WorkerStalls` | USB 送信スレッドが 3 バッチ分以上動けなかった回数 |
+| `Reconnects` | USB ストリームを張り直した回数 |
+| `ClipCandidates`, `Peak` | フルスケールを超えたサンプル数と最大値 |
+| `LostEvents` | 取り出す前に上書きされたイベントの数 |
+| `Settings` | このストリームで使っている設定 |
+
+### 毎秒統計（`History` の各要素）
+
+| キー | 意味 | 目安 |
+| --- | --- | --- |
+| `MinLevelMs` / `MaxLevelMs` | 読み出し後のリング残量の最小値と、書き込み後の最大値 | 最小値が 2 ms を切ったら危険 |
+| `Writes`, `WriteFrames`, `MinWrite`, `MaxWrite` | Core Audio の書き込み回数、フレーム数、1 回あたりの最小・最大 | 192 kHz・512 フレームなら毎秒約 375 回 |
+| `MaxWriteGapMs` | 書き込みの最大間隔 | IO 周期（512 / 192 kHz = 2.7 ms）を大きく超えたら、Core Audio 側の遅れ |
+| `Reads`, `ReadFrames`, `MaxReadGapMs` | USB 側の読み出し回数、フレーム数、最大間隔 | |
+| `MaxLoopGapMs` | USB 送信ループの最大間隔 | バッチ長（標準 8 ms）の 3 倍を超えると `worker-stall` |
+| `MaxRenderMs` | 1 バッチ分の音声を作る最大時間 | 1 ms 未満が正常 |
+| `FloorMs`, `ClockPPM`, `Recoveries`, `Faults` | その時点の安全余裕、補正量、累計の復帰回数、その秒の障害件数 | |
+
+### イベント
+
+番号と引数は `src/diagnostic-events.h` で定義しており、レポートとの互換のため番号は変えない。`dsdac-diag` は、引数を名前付きの文に直して表示する。障害には `!` を付ける。
+
+## 途切れへの対策（0.3.9）
+
+1. **残量の最小値で時計を補正する**: 0.3.8 は残量の平均を 24 ms に保っていた。Core Audio は IO 周期ごとにまとめて書き、USB 側は 8 ms 分ずつまとめて読むので、残量はのこぎり波になる。書き込みの単位が大きいアプリや、一時的な遅れがあると谷が 0 に届いた。
+   - 0.3.9 は谷（読み出し直後の最小値）を安全余裕以上に保つ。
+   - 補正の効きを強め、学習した時計のずれを保存して、次のストリームや Core Audio の再起動後に引き継ぐ。
+2. **安全余裕を自動で調整する**: 初期値は 8 ms。空になるたびに 4 ms ずつ広げ（最大 64 ms）、5 分間問題がなければ 1 ms ずつ戻す。
+   - 再開までに蓄える量は、安全余裕 + USB 1 バッチ分（8 ms）+ Core Audio の最大書き込み量。
+   - 設定の「再生開始の先読み」はこの量の下限として働く。
+3. **Core Audio の時刻を確認する**: 書き込みには Core Audio のサンプル時刻が付く。飛びがあれば同じ長さの無音を入れ、残量の計算がずれないようにする。重複していれば読み飛ばす。どちらも記録する。
+4. **途切れの境目を滑らかにする**: 空になる直前の数十サンプルを絞り、再開時は約 1 ms かけて音量を戻す。波形の途中で切れて出る「プチッ」を和らげる。
+5. **USB 送信の優先度と失敗時の扱い**:
+   - USB 送信スレッドをリアルタイム優先度にし、完了通知を高い優先度で受け取る。
+   - 一時的な転送エラーでは再生を止めない。エラーが `ClockLossMs` を超えて続いた場合だけ再接続する。
+
+## 拡張するとき
+
+- イベントを増やす: `diagnostic-events.h` に番号・名前を追加し、障害なら `DSDACEventIsFault` にも加える。`diag.m` の `describe()` に説明を書く。
+- IO スレッドと USB スレッドからは `journal_.post()` と `atomicMax` / `atomicMin` だけを使う。ログ出力、確保、ロックは背景スレッド（`publish()`）で行う。
+- 試験: `tests/reconnect.mm` は、ドライバを読み込んで HAL の飛び・重複・時刻の飛び、空になったときの余裕の拡大、診断プロパティを確認する。`tests/driver-clock.cpp` は、44.1 / 48 / 192 kHz、書き込み単位 512 フレームと 50 ms、ずれ ±100 / ±400 ppm、周期的な 6 ms の停止で、2 時間分を模擬する。

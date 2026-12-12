@@ -1,0 +1,95 @@
+#pragma once
+#include <stdint.h>
+
+// Playback diagnostics shared by the HAL driver, the USB transport and the
+// dsdac-diag tool. Each event carries three integers whose meaning is listed
+// next to the type. docs/diagnostics.md explains how to read them.
+//
+// Keep the numbers stable: collected reports and logs refer to them.
+enum {
+    // Driver session and ring buffer (src/driver.mm)
+    DSDACEventSessionStart = 1,    // a=input Hz, b=output Hz, c=ring limit frames
+    DSDACEventSessionStop = 2,     // a=discarded frames, b=silence frames, c=recoveries
+    DSDACEventUnderrun = 3,        // a=requested output frames, b=delivered, c=ring level before read
+    DSDACEventRecovered = 4,       // a=output frames of silence while refilling, b=ring level, c=refill target
+    DSDACEventOverrun = 5,         // a=dropped input frames, b=ring level, c=ring limit
+    DSDACEventHALGap = 6,          // a=silent frames inserted, b=expected sample time, c=actual sample time
+    DSDACEventHALOverlap = 7,      // a=repeated frames skipped, b=expected sample time, c=actual sample time
+    DSDACEventHALResync = 8,       // a=sample time jump (frames), b=expected, c=actual
+    DSDACEventFloorChanged = 9,    // a=new floor in microseconds, b=1 after underrun / 2 relaxed, c=refill target frames
+    DSDACEventStreamRestart = 10,  // a=frames discarded at restart, b=attempt, c=0
+    DSDACEventReconnect = 11,      // a=attempt, b=play() result, c=0
+    DSDACEventInitialFill = 12,    // a=output frames of silence before audio, b=ring level, c=fill target
+
+    // Core Audio clients (src/driver.mm)
+    DSDACEventClientAdd = 20,      // a=pid, b=client id, c=clients now
+    DSDACEventClientRemove = 21,   // a=pid, b=client id, c=clients now
+    DSDACEventIOStart = 22,        // a=client id, b=running clients before, c=pid
+    DSDACEventIOStop = 23,         // a=client id, b=running clients after, c=pid
+    DSDACEventRateChange = 24,     // a=old Hz, b=new Hz, c=0
+
+    // USB transport (src/playback.m)
+    DSDACEventTransportStart = 40, // a=rate Hz, b=batch ms, c=queue depth
+    DSDACEventTransportStop = 41,  // a=1 normal / 0 failed / 2 timed out, b=sent frames, c=missed microframes
+    DSDACEventTransportLate = 42,  // a=ms behind schedule, b=reschedules so far, c=0
+    DSDACEventFrameError = 43,     // a=microframe, b=OUT status, c=IN status
+    DSDACEventEnqueueError = 44,   // a=IOReturn, b=USB frame number, c=0
+    DSDACEventTimeout = 45,        // a=timeout ms, b=0, c=0
+    DSDACEventClockLost = 46,      // a=ms without feedback, b=0, c=0
+    DSDACEventErrorsPersisted = 47,// a=ms of consecutive failed batches, b=failed batches, c=0
+    DSDACEventRealtime = 48,       // a=kern_return_t of the real-time request, b=period us, c=computation us
+    DSDACEventWorkerStall = 49,    // a=ms between transport iterations, b=batch ms, c=0
+    DSDACEventControlError = 50,   // a=opcode, b=0, c=0
+
+    // Per-batch measurements, folded into the per-second statistics.
+    DSDACStatLoopGap = 200,        // a=host ticks between transport iterations
+    DSDACStatRender = 201,         // a=host ticks spent rendering one batch
+};
+
+static inline const char *DSDACEventName(unsigned type) {
+    switch (type) {
+    case DSDACEventSessionStart: return "session-start";
+    case DSDACEventSessionStop: return "session-stop";
+    case DSDACEventUnderrun: return "underrun";
+    case DSDACEventRecovered: return "recovered";
+    case DSDACEventOverrun: return "overrun";
+    case DSDACEventHALGap: return "hal-gap";
+    case DSDACEventHALOverlap: return "hal-overlap";
+    case DSDACEventHALResync: return "hal-resync";
+    case DSDACEventFloorChanged: return "floor-changed";
+    case DSDACEventStreamRestart: return "stream-restart";
+    case DSDACEventReconnect: return "reconnect";
+    case DSDACEventInitialFill: return "initial-fill";
+    case DSDACEventClientAdd: return "client-add";
+    case DSDACEventClientRemove: return "client-remove";
+    case DSDACEventIOStart: return "io-start";
+    case DSDACEventIOStop: return "io-stop";
+    case DSDACEventRateChange: return "rate-change";
+    case DSDACEventTransportStart: return "transport-start";
+    case DSDACEventTransportStop: return "transport-stop";
+    case DSDACEventTransportLate: return "transport-late";
+    case DSDACEventFrameError: return "frame-error";
+    case DSDACEventEnqueueError: return "enqueue-error";
+    case DSDACEventTimeout: return "timeout";
+    case DSDACEventClockLost: return "clock-lost";
+    case DSDACEventErrorsPersisted: return "errors-persisted";
+    case DSDACEventRealtime: return "realtime";
+    case DSDACEventWorkerStall: return "worker-stall";
+    case DSDACEventControlError: return "control-error";
+    default: return "unknown";
+    }
+}
+
+// Events that indicate an audible fault or its likely cause.
+static inline int DSDACEventIsFault(unsigned type) {
+    switch (type) {
+    case DSDACEventUnderrun: case DSDACEventOverrun: case DSDACEventHALGap:
+    case DSDACEventHALOverlap: case DSDACEventHALResync: case DSDACEventStreamRestart:
+    case DSDACEventReconnect: case DSDACEventTransportLate: case DSDACEventFrameError:
+    case DSDACEventEnqueueError: case DSDACEventTimeout: case DSDACEventClockLost:
+    case DSDACEventErrorsPersisted: case DSDACEventWorkerStall: case DSDACEventControlError:
+        return 1;
+    default:
+        return 0;
+    }
+}

@@ -3,10 +3,19 @@
 using namespace std::chrono_literals;
 static std::atomic<bool> connected{false}, resumed{false};
 static std::atomic<unsigned> probes{0}, attempts{0};
-static bool meterTest=false;
+static bool meterTest=false, manualTest=false;
+static DACRender manualRender;
+static void *manualContext;
 static bool simulatedPresence() { ++probes; return connected; }
 extern "C" int playDAC(const char *, unsigned, DACRender render, DACRunning running,
                        DACStarted started, void *context) {
+    if (manualTest) {
+        manualRender=render;
+        manualContext=context;
+        started(context,1);
+        while (running(context)) std::this_thread::sleep_for(1ms);
+        return 0;
+    }
     if (meterTest) {
         started(context,1);
         while (running(context)) {
@@ -30,6 +39,7 @@ extern "C" int playDACWithSettings(const char *firmware,unsigned rate,DACRender 
                                    DACStarted started,void *context,CFDictionaryRef) {
     return playDAC(firmware,rate,render,running,started,context);
 }
+extern "C" void dacSetEventHandler(DACEventHandler,void *) {}
 template<class Predicate> static void await(Predicate predicate) {
     auto end=std::chrono::steady_clock::now()+3s;
     while (!predicate() && std::chrono::steady_clock::now()<end) std::this_thread::sleep_for(5ms);
@@ -68,4 +78,44 @@ int main() { @autoreleasepool {
     output.OnStopIO();
     NSDictionary *stopped=CFBridgingRelease(output.copyMeter());
     assert(![stopped[@"Running"] boolValue]);
+    meterTest=false;
+
+    // Ring timing, fault recording and the diagnostics property.
+    manualTest=true;
+    assert(output.OnStartIO()==noErr);
+    std::vector<float> block(2*4096,.5f), out(2*4096);
+    auto names=[&] {
+        NSDictionary *d=CFBridgingRelease(output.copyDiagnostics());
+        NSMutableSet *set=[NSMutableSet set];
+        for (NSDictionary *e in d[@"Events"]) [set addObject:e[@"Name"]];
+        return std::make_pair(d,set);
+    };
+    output.OnWriteMixedOutput({},0,0,block.data(),2048*8);
+    manualRender(manualContext,out.data(),24);
+    assert(out[0]>0 && out[0]<.5f);                 // fade-in after the initial fill
+    output.OnWriteMixedOutput({},0,2048,block.data(),512*8);
+    output.OnWriteMixedOutput({},0,2048+512+100,block.data(),512*8);   // HAL skipped 100 frames
+    output.OnWriteMixedOutput({},0,3172-50,block.data(),512*8);         // HAL repeated 50 frames
+    output.OnWriteMixedOutput({},0,3634+100000,block.data(),512*8);     // re-anchored timeline
+    auto [mid,midNames]=names();
+    assert([mid[@"HALGapFrames"] intValue]==100 && [mid[@"HALOverlapFrames"] intValue]==50);
+    assert([mid[@"HALResyncs"] intValue]==1 && [mid[@"BufferRecoveries"] intValue]==0);
+    assert([midNames containsObject:@"hal-gap"] && [midNames containsObject:@"hal-overlap"] &&
+           [midNames containsObject:@"hal-resync"] && [midNames containsObject:@"initial-fill"] &&
+           [midNames containsObject:@"session-start"]);
+    for (int i=0;i<400;++i) manualRender(manualContext,out.data(),24);  // drain past empty
+    auto [after,afterNames]=names();
+    assert([after[@"BufferRecoveries"] intValue]==1);
+    assert([after[@"FloorMs"] doubleValue]>8.5);   // floor raised after the underrun
+    assert([afterNames containsObject:@"underrun"] && [afterNames containsObject:@"floor-changed"]);
+    assert([after[@"History"] count]>=1 && [after[@"DiagnosticsVersion"] intValue]==2);
+    unsigned writes=0, reads=0;
+    for (NSDictionary *second in after[@"History"]) {
+        assert(second[@"MinLevelMs"] && second[@"MaxWriteGapMs"] && second[@"MaxLoopGapMs"]);
+        writes+=[second[@"Writes"] unsignedIntValue];
+        reads+=[second[@"Reads"] unsignedIntValue];
+    }
+    assert(writes>=5 && reads>=401);  // history also holds the earlier sessions
+    output.OnStopIO();
+    manualTest=false;
 } }

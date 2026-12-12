@@ -1,14 +1,50 @@
 #include "pcm24.h"
 #import <IOUSBHost/IOUSBHost.h>
 #include "playback.h"
+#include "diagnostic-events.h"
+#include <stdatomic.h>
 #include <math.h>
 #include <os/log.h>
 #include <stdio.h>
+#include <pthread.h>
 #include <pthread/qos.h>
+#include <stdarg.h>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
 
 int bootDAC(const char *path);
 IOUSBHostDevice *openDevice(void);
 IOUSBHostInterface *openInterface(IOUSBHostDevice *device,unsigned number);
+
+static _Atomic(DACEventHandler) eventHandler;
+static _Atomic(void *) eventContext;
+void dacSetEventHandler(DACEventHandler handler,void *context) {
+    atomic_store(&eventContext,context);
+    atomic_store(&eventHandler,handler);
+}
+static void dacEvent(unsigned type,int64_t a,int64_t b,int64_t c) {
+    DACEventHandler handler=atomic_load(&eventHandler);
+    if (handler) handler(atomic_load(&eventContext),type,a,b,c);
+}
+static double ticksToMs(uint64_t ticks) {
+    static mach_timebase_info_data_t timebase;
+    if (!timebase.denom) mach_timebase_info(&timebase);
+    return ticks*(double)timebase.numer/timebase.denom/1e6;
+}
+
+// Tools print to the terminal. The HAL driver has no terminal, so keep the
+// reason for a transport failure in the unified log as well.
+static void transportError(const char *format,...) __attribute__((format(printf,1,2)));
+static void transportError(const char *format,...) {
+    char message[512];
+    va_list args;
+    va_start(args,format);
+    vsnprintf(message,sizeof message,format,args);
+    va_end(args);
+    fprintf(stderr,"%s\n",message);
+    os_log_error(OS_LOG_DEFAULT,"DS-DAC transport: %{public}s",message);
+}
 
 @interface Commands : NSObject
 @property IOUSBHostPipe *input;
@@ -57,7 +93,8 @@ static BOOL command(Commands *c,uint8_t op,const uint8_t *payload,size_t length)
             }
         }
     }
-    fprintf(stderr,"Control opcode %02x failed: %s\n",op,error ? error.description.UTF8String : "invalid reply");
+    dacEvent(DSDACEventControlError,op,0,0);
+    transportError("Control opcode %02x failed: %s",op,error ? error.description.UTF8String : "invalid reply");
     return NO;
 }
 
@@ -177,7 +214,9 @@ static BOOL queueBatch(Batch *batch, IOUSBHostPipe *input, IOUSBHostPipe *output
         if (!ok) dispatch_group_leave(batch->group);
     }
     if (!ok && error && (IOReturn)error.code==kIOReturnIsoTooOld) ok=YES;
-    if (!ok) fprintf(stderr,"USB scheduling: %s\n",error.description.UTF8String);
+    if (!ok) dacEvent(DSDACEventEnqueueError,error ? error.code : 0,(int64_t)frame,0);
+    if (!ok) transportError("USB scheduling at frame %llu: %s",(unsigned long long)frame,
+                            error ? error.description.UTF8String : "unknown error");
     batch->submitted=YES;
     return ok;
 }
@@ -196,7 +235,8 @@ static BOOL validate(Batch *batch,dispatch_time_t deadline,BOOL *timedOut) {
         BOOL rxError=batch->inputQueued && batch->rx[i].status &&
             batch->rx[i].status!=kIOReturnUnderrun && batch->rx[i].status!=kIOReturnIsoTooOld;
         if (txError || rxError) {
-            fprintf(stderr,"Isochronous frame %u: OUT %08x %u/%u IN %08x %u\n",i,
+            dacEvent(DSDACEventFrameError,i,batch->tx[i].status,batch->rx[i].status);
+            transportError("Isochronous frame %u: OUT %08x %u/%u IN %08x %u",i,
                     batch->tx[i].status,batch->tx[i].completeCount,batch->tx[i].requestCount,
                     batch->rx[i].status,batch->rx[i].completeCount);
             return NO;
@@ -207,6 +247,23 @@ static BOOL validate(Batch *batch,dispatch_time_t deadline,BOOL *timedOut) {
             batch->inStatus==kIOReturnIsoTooOld);
 }
 
+// Run the transport like an audio I/O thread. Ordinary QoS lets a busy
+// desktop delay the thread until the whole USB queue has played out.
+static void requestRealtime(unsigned batchMs) {
+    mach_timebase_info_data_t timebase;
+    mach_timebase_info(&timebase);
+    const double ticksPerMs=1e6*timebase.denom/timebase.numer;
+    thread_time_constraint_policy_data_t policy={
+        .period=(uint32_t)(batchMs*ticksPerMs),
+        .computation=(uint32_t)(ticksPerMs*(batchMs>4 ? 2 : 1)),
+        .constraint=(uint32_t)(batchMs*ticksPerMs),
+        .preemptible=TRUE};
+    kern_return_t status=thread_policy_set(pthread_mach_thread_np(pthread_self()),THREAD_TIME_CONSTRAINT_POLICY,
+                                           (thread_policy_t)&policy,THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    dacEvent(DSDACEventRealtime,status,batchMs*1000,batchMs>4 ? 2000 : 1000);
+    if (status!=KERN_SUCCESS) transportError("Real-time scheduling unavailable: %d",status);
+}
+
 static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender render,DACRenderDSD dsdRender,DACRunning running,
                         DACStarted started,void *ctx,BOOL *announced,TransferSettings settings) {
     NSError *error=nil;
@@ -215,7 +272,7 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
     Commands *c=[Commands new];
     c.output=[control copyPipeWithAddress:1 error:&error];
     c.input=[control copyPipeWithAddress:0x81 error:&error];
-    if (!c.input || !c.output || !audio) { fprintf(stderr,"Missing runtime interfaces\n"); return NO; }
+    if (!c.input || !c.output || !audio) { transportError("Missing runtime interfaces"); return NO; }
     const uint8_t high[]={4,1},out[]={4,8},in[]={3,0};
     BOOL dsd=rate->alternate>=5;
     BOOL ok=command(c,0x22,high,2) && command(c,0x20,out,2) && command(c,0x20,in,2)
@@ -233,15 +290,43 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
         b->outgoing=[NSMutableData dataWithLength:b->microframes*rate->maxPacket];
         [pool addObject:b];
     }
+    requestRealtime(settings.batchMs);
+    dacEvent(DSDACEventTransportStart,rate->rate,settings.batchMs,settings.slots);
+    uint64_t lastIteration=0;
     uint64_t frame=[device frameNumberWithTime:NULL]+MAX(12,settings.leadMs);
     unsigned phase=0, emptyBatches=0;
     uint64_t reschedules=0;
-    uint64_t feedbackFrames=0, sentFrames=0, missedMicroframes=0;
+    uint64_t feedbackFrames=0, sentFrames=0, missedMicroframes=0, failedBatches=0;
+    unsigned failingMs=0;
     BOOL timedOut=NO;
     uint64_t readyFrame=0;
     for (unsigned j=0;ok && running(ctx);++j) @autoreleasepool {
         Batch *b=pool[j%settings.slots];
-        ok=validate(b,dispatch_time(DISPATCH_TIME_NOW,settings.timeoutMs*NSEC_PER_MSEC),&timedOut);
+        const uint64_t iteration=mach_absolute_time();
+        if (lastIteration) {
+            const uint64_t gap=iteration-lastIteration;
+            dacEvent(DSDACStatLoopGap,(int64_t)gap,0,0);
+            // Iterations are paced by batch completions. Waiting much longer
+            // than two batches means the worker itself was not scheduled.
+            if (*announced && ticksToMs(gap)>3.0*settings.batchMs)
+                dacEvent(DSDACEventWorkerStall,(int64_t)ticksToMs(gap),settings.batchMs,0);
+        }
+        lastIteration=iteration;
+        BOOL valid=validate(b,dispatch_time(DISPATCH_TIME_NOW,settings.timeoutMs*NSEC_PER_MSEC),&timedOut);
+        // A batch that completed with errors has already played out. Keep the
+        // stream alive and let the next batches cover the gap. Restarting the
+        // DAC costs far more audio than a few missed microframes.
+        if (valid) failingMs=0;
+        else if (!timedOut) {
+            ++failedBatches;
+            failingMs+=settings.batchMs;
+            valid=failingMs<=settings.clockLossMs;
+            if (!valid) {
+                dacEvent(DSDACEventErrorsPersisted,failingMs,(int64_t)failedBatches,0);
+                transportError("Isochronous errors persisted for %u ms",failingMs);
+            }
+        }
+        ok=valid;
         if (ok && b->submitted && *announced) {
             unsigned blockFrames=0;
             for (unsigned i=0;i<b->microframes;++i) {
@@ -254,7 +339,11 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
             }
             feedbackFrames+=blockFrames;
             emptyBatches=blockFrames ? 0 : emptyBatches+1;
-            if (emptyBatches*settings.batchMs>settings.clockLossMs) { fputs("Device sample clock stopped\n",stderr); ok=NO; }
+            if (emptyBatches*settings.batchMs>settings.clockLossMs) {
+                dacEvent(DSDACEventClockLost,emptyBatches*settings.batchMs,0,0);
+                transportError("Device sample clock stopped");
+                ok=NO;
+            }
         }
         if (ok && j==settings.slots) {
             ok=spi(c,0x3f) && regWrite(c,0,3);
@@ -267,8 +356,24 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
             *announced=YES;
         }
         uint64_t earliest=[device frameNumberWithTime:NULL]+settings.leadMs;
-        if (frame<earliest) { frame=earliest; ++reschedules; }
-        if (ok) ok=queueBatch(b,rx,tx,frame,rate,*announced ? render : NULL,*announced ? dsdRender : NULL,ctx,&phase,b->submitted);
+        if (frame<earliest) {
+            os_log(OS_LOG_DEFAULT,"DS-DAC transport late by %llu ms; rescheduled",(unsigned long long)(earliest-frame));
+            dacEvent(DSDACEventTransportLate,(int64_t)(earliest-frame),(int64_t)reschedules+1,0);
+            frame=earliest;
+            ++reschedules;
+        }
+        const uint64_t renderStart=mach_absolute_time();
+        BOOL queued=ok && queueBatch(b,rx,tx,frame,rate,*announced ? render : NULL,*announced ? dsdRender : NULL,ctx,&phase,b->submitted);
+        if (ok && *announced) dacEvent(DSDACStatRender,(int64_t)(mach_absolute_time()-renderStart),0,0);
+        if (ok && !queued) {
+            ++failedBatches;
+            failingMs+=settings.batchMs;
+            if (failingMs>settings.clockLossMs) {
+                dacEvent(DSDACEventErrorsPersisted,failingMs,(int64_t)failedBatches,0);
+                transportError("USB scheduling failed for %u ms",failingMs);
+                ok=NO;
+            }
+        }
         frame+=settings.batchMs;
     }
     dispatch_time_t deadline=dispatch_time(DISPATCH_TIME_NOW,settings.timeoutMs*NSEC_PER_MSEC);
@@ -277,14 +382,16 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
         if (!validate(b,deadline,&timedOut)) ok=NO;
     }
     if (timedOut) {
+        dacEvent(DSDACEventTimeout,settings.timeoutMs,0,0);
         os_log_error(OS_LOG_DEFAULT,"DS-DAC isochronous transfer timed out");
         [rx abortWithOption:IOUSBHostAbortOptionAsynchronous error:NULL];
         [tx abortWithOption:IOUSBHostAbortOptionAsynchronous error:NULL];
     }
     fprintf(stderr,"Device feedback: %llu stereo frames\n",(unsigned long long)feedbackFrames);
-    os_log(OS_LOG_DEFAULT,"DS-DAC stream %u Hz: completed=%llu feedback=%llu missed microframes=%llu reschedules=%llu batch=%u ms queue=%u lead=%u ms warmup=%u ms",
-           rate->rate,(unsigned long long)sentFrames,(unsigned long long)feedbackFrames,
-           (unsigned long long)missedMicroframes,(unsigned long long)reschedules,
+    dacEvent(DSDACEventTransportStop,ok ? 1 : timedOut ? 2 : 0,(int64_t)sentFrames,(int64_t)missedMicroframes);
+    os_log(OS_LOG_DEFAULT,"DS-DAC stream %u Hz: %{public}s completed=%llu feedback=%llu missed microframes=%llu failed batches=%llu reschedules=%llu batch=%u ms queue=%u lead=%u ms warmup=%u ms",
+           rate->rate,ok ? "stopped" : timedOut ? "timed out" : "failed",(unsigned long long)sentFrames,(unsigned long long)feedbackFrames,
+           (unsigned long long)missedMicroframes,(unsigned long long)failedBatches,(unsigned long long)reschedules,
            settings.batchMs,settings.slots,settings.leadMs,dsd ? 0 : settings.warmupMs);
     BOOL muted=spi(c,0);
     BOOL disabled=regWrite(c,0,2);

@@ -3,6 +3,7 @@
 #include <os/log.h>
 #include <mach/mach_time.h>
 #include "driver-clock.h"
+#include "driver-diagnostics.h"
 #include <aspl/Driver.hpp>
 #include "playback.h"
 #include "driver-settings.h"
@@ -18,12 +19,37 @@ extern "C" {
 #include <condition_variable>
 #include <chrono>
 #include <thread>
+#include <cmath>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <set>
+#include <vector>
 
 namespace {
 constexpr unsigned sampleRates[]={44100,48000,88200,96000,176400,192000};
 constexpr unsigned capacity=65536;
 
 bool present();
+
+static os_log_t diagnosticsLog() {
+    static os_log_t log=os_log_create("local.dsdac100","playback");
+    return log;
+}
+static double hostTicksPerSecond() {
+    static double ticks=[] {
+        mach_timebase_info_data_t timebase{};
+        mach_timebase_info(&timebase);
+        return 1e9*timebase.denom/timebase.numer;
+    }();
+    return ticks;
+}
+static double hostToUnix(uint64_t host) {
+    const uint64_t now=mach_absolute_time();
+    const double offset=(double(now)-double(host))/hostTicksPerSecond();
+    return [NSDate date].timeIntervalSince1970-offset;
+}
+static double ticksToMs(uint64_t ticks) { return ticks*1000.0/hostTicksPerSecond(); }
 
 static double number(NSDictionary *settings,NSString *key) { return [settings[key] doubleValue]; }
 
@@ -73,13 +99,33 @@ static DriverDSPSettings signalSettings(NSDictionary *settings) {
 class Output final : public aspl::ControlRequestHandler, public aspl::IORequestHandler {
 public:
     Output(std::shared_ptr<aspl::Device> device,std::string firmware,bool (*isPresent)()=present)
-        : device_(device), firmware_(std::move(firmware)),isPresent_(isPresent) {}
-    ~Output() override { OnStopIO(); free(srcKernel_); }
+        : device_(device), firmware_(std::move(firmware)),isPresent_(isPresent) {
+        publisher_=std::thread([this] {
+            std::unique_lock lock(publisherMutex_);
+            while (!publisherStop_) {
+                publisherWake_.wait_for(lock,std::chrono::seconds(1));
+                lock.unlock();
+                @autoreleasepool { publish(); }
+                lock.lock();
+            }
+        });
+    }
+    ~Output() override {
+        OnStopIO();
+        {
+            std::lock_guard guard(publisherMutex_);
+            publisherStop_=true;
+        }
+        publisherWake_.notify_all();
+        if (publisher_.joinable()) publisher_.join();
+        free(srcKernel_);
+    }
     void configure(std::shared_ptr<aspl::Storage> storage, NSBundle *bundle) {
         storage_=std::move(storage);
         schema_=DSDACSettingsSchema(bundle);
         NSURL *base=[bundle URLForResource:@"Transfer" withExtension:@"plist"];
         initial_=base ? [NSDictionary dictionaryWithContentsOfURL:base] : @{};
+        version_=[bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"unknown";
     }
     CFPropertyListRef copySettings() const {
         if (storage_) {
@@ -96,11 +142,83 @@ public:
         NSDictionary *settings=DSDACSanitizeSettings((__bridge NSDictionary *)plist,schema_);
         storage_->WriteCustom("PlaybackSettingsV1",(__bridge CFPropertyListRef)settings);
     }
-    CFPropertyListRef copyDiagnostics() const {
-        return CFBridgingRetain(@{@"Running":@(active_.load()),@"InputRate":@(inputRate_.load()),
+    CFPropertyListRef copyDiagnostics(bool detail=true) {
+        if (detail) publish();
+        NSMutableDictionary *d=[@{@"Running":@(active_.load()),@"InputRate":@(inputRate_.load()),
           @"OutputRate":@(outputRate_.load()),@"DiscardedFrames":@(overrunFrames_.load()),
-          @"SilenceFrames":@(underrunFrames_.load()),@"BufferRecoveries":@(bufferRecoveries_.load()),@"ClipCandidates":@(clips_.load()),@"Peak":@(peak_.load()),@"TruePeakEnabled":@(truePeakEnabled_.load()),@"TruePeak":@(truePeak_.load())});
+          @"SilenceFrames":@(underrunFrames_.load()),@"BufferRecoveries":@(bufferRecoveries_.load()),@"ClipCandidates":@(clips_.load()),@"Peak":@(peak_.load()),@"TruePeakEnabled":@(truePeakEnabled_.load()),@"TruePeak":@(truePeak_.load())} mutableCopy];
+        const double in=std::max(1u,inputRate_.load());
+        [d addEntriesFromDictionary:@{
+            @"DiagnosticsVersion":@2,@"DriverVersion":version_ ?: @"unknown",
+            @"SessionStart":@(sessionStart_.load()),@"Now":@([NSDate date].timeIntervalSince1970),
+            @"RefillFrames":@(refillFrames_.load()),@"RestartDiscardedFrames":@(restartDiscarded_.load()),
+            @"HALGapFrames":@(halGapFrames_.load()),@"HALOverlapFrames":@(halOverlapFrames_.load()),
+            @"HALResyncs":@(halResyncs_.load()),@"TransportLate":@(transportLate_.load()),
+            @"TransportErrors":@(transportErrors_.load()),@"WorkerStalls":@(workerStalls_.load()),
+            @"Reconnects":@(reconnects_.load()),@"LostEvents":@(lostEvents_),
+            @"FloorMs":@(floorMicros_.load()/1000.0),@"RefillTargetMs":@(prefillPublished_.load()*1000.0/in),
+            @"LevelMs":@(double(head_.load()-tail_.load())*1000.0/in),
+            @"MaxWriteFrames":@(maxWriteSeen_.load()),@"ClockPPM":@((clockRate()-1)*1e6),
+            @"RingLimitFrames":@(limit_)}];
+        std::lock_guard guard(historyMutex_);
+        d[@"Settings"]=sessionSettings_ ?: @{};
+        if (!detail) return CFBridgingRetain(d);
+        NSMutableArray *events=[NSMutableArray array];
+        for (const auto &e:events_) [events addObject:e];
+        NSMutableArray *history=[NSMutableArray array];
+        for (const auto &h:history_) [history addObject:h];
+        NSMutableArray *clients=[NSMutableArray array];
+        for (const auto &[id,client]:clients_)
+            [clients addObject:@{@"ClientID":@(id),@"PID":@(client.pid),@"Bundle":client.bundle ?: @"",
+                                  @"Running":@(ioClients_.count(id)!=0)}];
+        d[@"Events"]=events;
+        d[@"History"]=history;
+        d[@"Clients"]=clients;
+        return CFBridgingRetain(d);
     }
+    // Core Audio clients. Called on HAL's control threads, never the IO thread.
+    std::shared_ptr<aspl::Client> OnAddClient(const aspl::ClientInfo &info) override {
+        NSString *bundle=@(info.BundleID.c_str());
+        size_t count;
+        {
+            std::lock_guard guard(historyMutex_);
+            clients_[info.ClientID]={info.ProcessID,bundle};
+            count=clients_.size();
+        }
+        journal_.post(DSDACEventClientAdd,info.ProcessID,info.ClientID,count);
+        os_log(diagnosticsLog(),"DS-DAC client add id=%u pid=%d bundle=%{public}@",info.ClientID,info.ProcessID,bundle);
+        return std::make_shared<aspl::Client>(info);
+    }
+    void OnRemoveClient(std::shared_ptr<aspl::Client> client) override {
+        size_t count;
+        {
+            std::lock_guard guard(historyMutex_);
+            clients_.erase(client->GetClientID());
+            ioClients_.erase(client->GetClientID());
+            count=clients_.size();
+        }
+        journal_.post(DSDACEventClientRemove,client->GetProcessID(),client->GetClientID(),count);
+        os_log(diagnosticsLog(),"DS-DAC client remove id=%u pid=%d bundle=%{public}s",client->GetClientID(),
+               client->GetProcessID(),client->GetBundleID().c_str());
+    }
+    void noteIO(UInt32 client,bool start) {
+        @autoreleasepool {
+        pid_t pid=0;
+        size_t running;
+        NSString *bundle=@"";
+        {
+            std::lock_guard guard(historyMutex_);
+            if (clients_.count(client)) { pid=clients_[client].pid; bundle=clients_[client].bundle ?: @""; }
+            running=ioClients_.size();
+            if (start) ioClients_.insert(client); else ioClients_.erase(client);
+            if (!start) running=ioClients_.size();
+        }
+        journal_.post(start ? DSDACEventIOStart : DSDACEventIOStop,client,running,pid);
+        os_log(diagnosticsLog(),"DS-DAC io %{public}s id=%u pid=%d bundle=%{public}@ running=%zu",
+               start ? "start" : "stop",client,pid,bundle,running);
+        }
+    }
+    void noteRate(double from,double to) { journal_.post(DSDACEventRateChange,llround(from),llround(to),0); }
     CFPropertyListRef copyMeter() {
         monitorRequestedUntil_=monitorClock()+500;
         uint64_t reading=monitorReading_.load();
@@ -132,11 +250,30 @@ public:
             if (candidate>=inRate && candidate%inRate==0) rate=candidate;
         if (policy==3) rate=192000;
         inputRate_=inRate; outputRate_=rate;
-        limit_=settings ? (unsigned)number(settings,@"RingFrames") : capacity;
+        limit_=settings ? std::clamp((unsigned)number(settings,@"RingFrames"),1024u,capacity) : capacity;
         unsigned prefillMs=(unsigned)number(settings,@"PrefillMs");
-        prefill_=std::min(inRate*(prefillMs ? prefillMs : 24)/1000,limit_/2);
+        // PrefillMs is now a lower bound on every refill. The floor below
+        // adapts to the chunk sizes and stalls actually seen on this Mac.
+        prefillSetting_=inRate*prefillMs/1000;
+        floor_.reset(.008);
+        floorMicros_=llround(floor_.value*1e6);
+        maxWriteSeen_=512;
+        nextSample_=-1;
+        lastWrite_=lastRead_=0;
+        fadeIn_=0;
+        fadeLength_=std::max(32u,rate/1000);
+        refillWait_=0;
+        refillKind_=0;
+        prefill_=refillTarget();
         prefilling_=true;
-        clock_.reset();
+        // Keep the learned host/DAC drift: within this process from the last
+        // stream, otherwise from storage written when a stream stopped.
+        if (!clockSeeded_ && storage_) {
+            auto [saved,ok]=storage_->ReadFloat("ClockDriftV1");
+            if (ok && std::isfinite(saved)) clock_.seed(saved);
+            clockSeeded_=true;
+        }
+        clock_.restart();
         clockRate_=1;
         reconnect_=!settings || number(settings,@"Reconnect")!=0;
         unsigned retry=settings ? (unsigned)number(settings,@"RetryMs") : 250;
@@ -168,6 +305,19 @@ public:
         head_=tail_=0;
         ready_=0;
         overrunFrames_=underrunFrames_=bufferRecoveries_=0;
+        refillFrames_=restartDiscarded_=halGapFrames_=halOverlapFrames_=halResyncs_=0;
+        transportLate_=transportErrors_=workerStalls_=reconnects_=0;
+        sessionStart_=[NSDate date].timeIntervalSince1970;
+        {
+            std::lock_guard guard(historyMutex_);
+            sessionSettings_=settings;
+        }
+        window_.take();
+        journal_.post(DSDACEventSessionStart,inRate,rate,limit_);
+        os_log(diagnosticsLog(),"DS-DAC session start %u -> %u Hz version=%{public}@ ring=%u refill=%u frames profile=%{public}@ batch=%@ queue=%@ prefill=%u ms bypass=%@ policy=%d",
+               inRate,rate,version_,limit_,prefill_,settings[@"Profile"] ?: @"default",settings[@"BatchMs"],
+               settings[@"QueueDepth"],prefillMs,settings[@"Bypass"],policy);
+        dacSetEventHandler(transportEvent,this);
         active_=true;
         worker_=std::thread([this,rate,retry,settings] {
             auto play=[&] {
@@ -175,7 +325,12 @@ public:
                                                     (__bridge CFDictionaryRef)settings) :
                                   playDAC(firmware_.c_str(),rate,render,running,started,this);
             };
-            while (play() && active_ && reconnect_) {
+            unsigned attempt=0;
+            for (;;) {
+                const int result=play();
+                if (!(result && active_ && reconnect_)) break;
+                ++reconnects_;
+                journal_.post(DSDACEventReconnect,++attempt,result,0);
                 resetMonitor();
                 {
                     std::lock_guard guard(mutex_);
@@ -203,22 +358,77 @@ public:
         readyChanged_.notify_all();
         if (worker_.joinable()) {
             worker_.join();
-            os_log(OS_LOG_DEFAULT,"DS-DAC ring: discarded=%llu silence=%llu frames recoveries=%llu clock=%{public}.1f ppm",
+            dacSetEventHandler(nullptr,nullptr);
+            if (storage_) storage_->WriteFloat("ClockDriftV1",clock_.learned());
+            journal_.post(DSDACEventSessionStop,overrunFrames_.load(),underrunFrames_.load(),bufferRecoveries_.load());
+            os_log(OS_LOG_DEFAULT,"DS-DAC ring: discarded=%llu silence=%llu frames recoveries=%llu refill=%llu hal-gap=%llu hal-overlap=%llu resyncs=%llu late=%llu errors=%llu stalls=%llu reconnects=%llu floor=%.1f ms clock=%{public}.1f ppm",
                    (unsigned long long)overrunFrames_.load(),(unsigned long long)underrunFrames_.load(),
-                   (unsigned long long)bufferRecoveries_.load(),(clockRate()-1)*1e6);
+                   (unsigned long long)bufferRecoveries_.load(),(unsigned long long)refillFrames_.load(),
+                   (unsigned long long)halGapFrames_.load(),(unsigned long long)halOverlapFrames_.load(),
+                   (unsigned long long)halResyncs_.load(),(unsigned long long)transportLate_.load(),
+                   (unsigned long long)transportErrors_.load(),(unsigned long long)workerStalls_.load(),
+                   (unsigned long long)reconnects_.load(),floorMicros_.load()/1000.0,(clockRate()-1)*1e6);
+            publish();
         }
     }
     double clockRate() const { return clockRate_.load(std::memory_order_relaxed); }
-    void OnWriteMixedOutput(const std::shared_ptr<aspl::Stream>&,Float64,Float64,
+    // HAL IO thread. Must not block, allocate or log.
+    void OnWriteMixedOutput(const std::shared_ptr<aspl::Stream>&,Float64,Float64 sampleTime,
                             const void *data,UInt32 bytes) override {
         if (!active_) return;
-        unsigned head=head_.load(std::memory_order_relaxed);
-        unsigned count=std::min<unsigned>(bytes/8,limit_-(head-tail_.load(std::memory_order_acquire)));
-        if (count<bytes/8) overrunFrames_.fetch_add(bytes/8-count,std::memory_order_relaxed);
+        const uint64_t now=mach_absolute_time();
+        if (lastWrite_) atomicMax(window_.maxWriteGap,now-lastWrite_);
+        lastWrite_=now;
+        unsigned frames=bytes/8;
         const float *samples=static_cast<const float *>(data);
+        window_.writes.fetch_add(1,std::memory_order_relaxed);
+        window_.writeFrames.fetch_add(frames,std::memory_order_relaxed);
+        atomicMax(window_.maxWrite,(uint32_t)frames);
+        atomicMin(window_.minWrite,(uint32_t)frames);
+        atomicMax(maxWriteSeen_,frames);
+        unsigned head=head_.load(std::memory_order_relaxed);
+        const unsigned used=head-tail_.load(std::memory_order_acquire);
+        unsigned room=limit_-std::min(used,limit_);
+        // HAL numbers every output frame. A jump forward means HAL skipped an
+        // IO cycle; fill it with silence so the ring keeps its timing instead
+        // of losing margin. A step back repeats frames already queued.
+        if (nextSample_>=0) {
+            const double delta=sampleTime-nextSample_;
+            if (std::fabs(delta)>=inputRate_.load(std::memory_order_relaxed)/10.0) {
+                ++halResyncs_;
+                window_.faults.fetch_add(1,std::memory_order_relaxed);
+                journal_.post(DSDACEventHALResync,llround(delta),llround(nextSample_),llround(sampleTime));
+            } else if (delta>=1) {
+                const unsigned missing=std::min<unsigned>((unsigned)llround(delta),room);
+                for (unsigned i=0;i<missing;++i) {
+                    ring_[2*((head+i)%capacity)]=0;
+                    ring_[2*((head+i)%capacity)+1]=0;
+                }
+                head+=missing;
+                room-=missing;
+                halGapFrames_+=llround(delta);
+                window_.faults.fetch_add(1,std::memory_order_relaxed);
+                journal_.post(DSDACEventHALGap,llround(delta),llround(nextSample_),llround(sampleTime));
+            } else if (delta<=-1) {
+                const unsigned repeated=std::min<unsigned>((unsigned)llround(-delta),frames);
+                samples+=2*repeated;
+                frames-=repeated;
+                halOverlapFrames_+=repeated;
+                window_.faults.fetch_add(1,std::memory_order_relaxed);
+                journal_.post(DSDACEventHALOverlap,repeated,llround(nextSample_),llround(sampleTime));
+            }
+        }
+        nextSample_=sampleTime+bytes/8;
+        const unsigned count=std::min(frames,room);
+        if (count<frames) {
+            overrunFrames_.fetch_add(frames-count,std::memory_order_relaxed);
+            window_.faults.fetch_add(1,std::memory_order_relaxed);
+            journal_.post(DSDACEventOverrun,frames-count,used,limit_);
+        }
         for (unsigned i=0;i<count;++i)
             std::memcpy(&ring_[2*((head+i)%capacity)],samples+2*i,2*sizeof(float));
         head_.store(head+count,std::memory_order_release);
+        atomicMax(window_.maxLevel,(int64_t)(head+count-tail_.load(std::memory_order_relaxed)));
     }
 private:
     static int running(void *ctx) { return static_cast<Output *>(ctx)->active_; }
@@ -228,6 +438,12 @@ private:
         if (self->ready_!=0) {
             if (ok) {
                 unsigned head=self->head_.load(std::memory_order_acquire);
+                const unsigned stale=head-self->tail_.load(std::memory_order_relaxed);
+                self->restartDiscarded_+=stale;
+                self->journal_.post(DSDACEventStreamRestart,stale,self->reconnects_.load(),0);
+                self->refillKind_=2;
+                self->refillWait_=0;
+                self->prefill_=self->refillTarget();
                 self->tail_.store(head,std::memory_order_release);
                 self->srcIndex_=self->srcOrigin_=head;
                 self->fraction_=0;
@@ -241,6 +457,9 @@ private:
     }
     static void render(void *ctx,float *samples,unsigned frames) {
         auto *self=static_cast<Output *>(ctx);
+        const uint64_t now=mach_absolute_time();
+        if (self->lastRead_) atomicMax(self->window_.maxReadGap,now-self->lastRead_);
+        self->lastRead_=now;
         self->read(samples,frames);
         driverDSPRender(&self->dsp_,samples,frames);
         self->measure(samples,frames);
@@ -295,7 +514,12 @@ private:
         unsigned tail=tail_.load(std::memory_order_relaxed);
         unsigned head=head_.load(std::memory_order_acquire);
         const unsigned available=head-(srcKernel_ ? srcIndex_ : tail);
-        if (prefilling_ && available>=prefill_) prefilling_=false;
+        if (prefilling_ && available>=prefill_) {
+            prefilling_=false;
+            fadeIn_=fadeLength_;
+            journal_.post(refillKind_==1 ? DSDACEventRecovered : DSDACEventInitialFill,refillWait_,available,prefill_);
+            refillWait_=0;
+        }
         unsigned count=0;
         if (!prefilling_ && !srcKernel_) {
             count=std::min(frames,head-tail);
@@ -326,20 +550,158 @@ private:
             }
             if (srcIndex_-tail>srcTaps_) tail=srcIndex_-srcTaps_;
         }
+        const unsigned level=head-(srcKernel_ ? srcIndex_ : tail);
+        const double inRate=inputRate_.load(std::memory_order_relaxed);
+        const unsigned outRate=outputRate_.load(std::memory_order_relaxed);
+        window_.reads.fetch_add(1,std::memory_order_relaxed);
+        window_.readFrames.fetch_add(frames,std::memory_order_relaxed);
         if (!prefilling_) {
+            atomicMin(window_.minLevel,(int64_t)level);
             if (count<frames) {
+                // Ran dry. Ramp the last delivered frames down rather than
+                // cutting mid-waveform, then refill to a higher floor.
+                const unsigned ramp=std::min(count,fadeLength_);
+                for (unsigned i=0;i<ramp;++i) {
+                    const float gain=float(ramp-i)/(ramp+1);
+                    samples[2*(count-ramp+i)]*=gain;
+                    samples[2*(count-ramp+i)+1]*=gain;
+                }
                 underrunFrames_.fetch_add(frames-count,std::memory_order_relaxed);
                 bufferRecoveries_.fetch_add(1,std::memory_order_relaxed);
+                window_.faults.fetch_add(1,std::memory_order_relaxed);
+                journal_.post(DSDACEventUnderrun,frames,count,available);
+                if (floor_.underrun()) {
+                    floorMicros_=llround(floor_.value*1e6);
+                    journal_.post(DSDACEventFloorChanged,floorMicros_.load(),1,refillTarget());
+                }
+                prefill_=refillTarget();
+                refillKind_=1;
+                refillWait_=frames-count;
+                refillFrames_.fetch_add(frames-count,std::memory_order_relaxed);
                 prefilling_=true;
                 clock_.pause();
             } else {
-                double error=(double(available)-prefill_)/inputRate_.load(std::memory_order_relaxed);
-                clockRate_.store(clock_.observe(frames,outputRate_.load(std::memory_order_relaxed),error),std::memory_order_relaxed);
+                clockRate_.store(clock_.observe(frames,outRate,level/inRate,floor_.value),std::memory_order_relaxed);
+                if (floor_.elapse(double(frames)/outRate)) {
+                    floorMicros_=llround(floor_.value*1e6);
+                    journal_.post(DSDACEventFloorChanged,floorMicros_.load(),2,refillTarget());
+                }
             }
+            for (unsigned i=0;i<count && fadeIn_;++i,--fadeIn_) {
+                const float gain=1-float(fadeIn_)/(fadeLength_+1);
+                samples[2*i]*=gain;
+                samples[2*i+1]*=gain;
+            }
+        } else {
+            refillWait_+=frames;
+            if (refillKind_==1) refillFrames_.fetch_add(frames,std::memory_order_relaxed);
         }
+        prefillPublished_.store(prefill_,std::memory_order_relaxed);
         std::fill(samples+2*count,samples+2*frames,0.0f);
         tail_.store(tail,std::memory_order_release);
     }
+    // Frames to hold before audio resumes: the adaptive floor, one USB batch
+    // burst and the largest HAL write seen, but never less than PrefillMs.
+    unsigned refillTarget() const {
+        const double in=inputRate_.load(std::memory_order_relaxed);
+        unsigned frames=(unsigned)lround((floor_.value+.008)*in)+maxWriteSeen_.load(std::memory_order_relaxed);
+        frames=std::max(frames,prefillSetting_);
+        return std::min(frames,limit_/2);
+    }
+    static void transportEvent(void *ctx,unsigned type,int64_t a,int64_t b,int64_t c) {
+        auto *self=static_cast<Output *>(ctx);
+        switch (type) {
+        case DSDACStatLoopGap: atomicMax(self->window_.maxLoopGap,(uint64_t)a); return;
+        case DSDACStatRender: atomicMax(self->window_.maxRender,(uint64_t)a); return;
+        case DSDACEventTransportLate: ++self->transportLate_; break;
+        case DSDACEventFrameError: case DSDACEventEnqueueError: case DSDACEventControlError: ++self->transportErrors_; break;
+        case DSDACEventWorkerStall: ++self->workerStalls_; break;
+        default: break;
+        }
+        if (DSDACEventIsFault(type)) self->window_.faults.fetch_add(1,std::memory_order_relaxed);
+        self->journal_.post(type,a,b,c);
+    }
+    // Background thread, once a second and on demand: turn journal records
+    // into log lines and keep a short per-second history for dsdac-diag.
+    void publish() {
+        std::lock_guard publishing(publishMutex_);
+        std::vector<DiagnosticRecord> fresh;
+        uint64_t lost=0;
+        journalCursor_=journal_.drain(journalCursor_,lost,[&](const DiagnosticRecord &r) { fresh.push_back(r); });
+        lostEvents_+=lost;
+        if (lost) os_log_error(diagnosticsLog(),"DS-DAC diagnostics lost %llu events",(unsigned long long)lost);
+        NSMutableArray *entries=[NSMutableArray array];
+        for (const auto &r:fresh) {
+            const double t=hostToUnix(r.host);
+            const char *name=DSDACEventName(r.type);
+            if (DSDACEventIsFault(r.type))
+                os_log_error(diagnosticsLog(),"DS-DAC event %{public}s a=%lld b=%lld c=%lld",name,r.a,r.b,r.c);
+            else
+                os_log(diagnosticsLog(),"DS-DAC event %{public}s a=%lld b=%lld c=%lld",name,r.a,r.b,r.c);
+            [entries addObject:@{@"Time":@(t),@"Type":@(r.type),@"Name":@(name),@"A":@(r.a),@"B":@(r.b),@"C":@(r.c)}];
+        }
+        const auto w=window_.take();
+        const double now=[NSDate date].timeIntervalSince1970;
+        const double elapsed=lastPublish_ ? now-lastPublish_ : 1;
+        lastPublish_=now;
+        NSDictionary *second=nil;
+        if (active_ || w.writes || w.reads) {
+            const double in=std::max(1u,inputRate_.load());
+            auto ms=[&](int64_t frames) { return frames*1000.0/in; };
+            second=@{@"Time":@(now),@"Seconds":@(elapsed),@"Writes":@(w.writes),@"WriteFrames":@(w.writeFrames),
+                @"MaxWrite":@(w.maxWrite),@"MinWrite":@(w.writes ? w.minWrite : 0),
+                @"MaxWriteGapMs":@(ticksToMs(w.maxWriteGap)),@"MaxLevelMs":@(ms(w.maxLevel)),
+                @"Reads":@(w.reads),@"ReadFrames":@(w.readFrames),
+                @"MinLevelMs":@(w.minLevel==std::numeric_limits<int64_t>::max() ? -1 : ms(w.minLevel)),
+                @"MaxReadGapMs":@(ticksToMs(w.maxReadGap)),@"MaxLoopGapMs":@(ticksToMs(w.maxLoopGap)),
+                @"MaxRenderMs":@(ticksToMs(w.maxRender)),@"Faults":@(w.faults),
+                @"FloorMs":@(floorMicros_.load()/1000.0),@"ClockPPM":@((clockRate()-1)*1e6),
+                @"Recoveries":@(bufferRecoveries_.load())};
+            // One line every ten seconds, and every second that had a fault.
+            if (w.faults || ++quietSeconds_>=10) {
+                quietSeconds_=0;
+                os_log(diagnosticsLog(),"DS-DAC stats writes=%u frames=%u chunk=%u-%u write-gap=%.2f ms level=%.2f-%.2f ms read-gap=%.2f ms loop-gap=%.2f ms render=%.3f ms faults=%u floor=%.1f ms clock=%.1f ppm recoveries=%llu",
+                       w.writes,w.writeFrames,w.writes ? w.minWrite : 0,w.maxWrite,ticksToMs(w.maxWriteGap),
+                       w.minLevel==std::numeric_limits<int64_t>::max() ? -1 : ms(w.minLevel),ms(w.maxLevel),
+                       ticksToMs(w.maxReadGap),ticksToMs(w.maxLoopGap),ticksToMs(w.maxRender),w.faults,
+                       floorMicros_.load()/1000.0,(clockRate()-1)*1e6,(unsigned long long)bufferRecoveries_.load());
+            }
+        }
+        std::lock_guard guard(historyMutex_);
+        for (NSDictionary *e in entries) {
+            events_.push_back(e);
+            if (events_.size()>1000) events_.pop_front();
+        }
+        if (second) {
+            history_.push_back(second);
+            if (history_.size()>900) history_.pop_front();
+        }
+    }
+    struct ClientRecord { pid_t pid=0; NSString *bundle=nil; };
+    DiagnosticJournal journal_;
+    DiagnosticWindow window_;
+    std::mutex publishMutex_, historyMutex_, publisherMutex_;
+    std::condition_variable publisherWake_;
+    std::thread publisher_;
+    bool publisherStop_=false;
+    uint64_t journalCursor_=0, lostEvents_=0;
+    unsigned quietSeconds_=0;
+    double lastPublish_=0;
+    std::deque<NSDictionary *> events_, history_;
+    std::map<UInt32,ClientRecord> clients_;
+    std::set<UInt32> ioClients_;
+    NSString *version_=@"unknown";
+    NSDictionary *sessionSettings_=nil;
+    std::atomic<double> sessionStart_{0};
+    AdaptiveFloor floor_;
+    bool clockSeeded_=false;
+    std::atomic<int64_t> floorMicros_{8000};
+    std::atomic<unsigned> maxWriteSeen_{512}, prefillPublished_{0};
+    unsigned prefillSetting_=0, fadeIn_=0, fadeLength_=192, refillKind_=0;
+    uint64_t refillWait_=0, lastWrite_=0, lastRead_=0;
+    double nextSample_=-1;
+    std::atomic<uint64_t> refillFrames_{0}, restartDiscarded_{0}, halGapFrames_{0}, halOverlapFrames_{0}, halResyncs_{0};
+    std::atomic<uint64_t> transportLate_{0}, transportErrors_{0}, workerStalls_{0}, reconnects_{0};
     std::shared_ptr<aspl::Storage> storage_;
     NSArray<NSDictionary *> *schema_;
     NSDictionary *initial_;
@@ -385,7 +747,19 @@ public:
         return result;
     }
 protected:
+    OSStatus StopIOImpl(UInt32 client,UInt32 startCount) override {
+        OSStatus status=aspl::Device::StopIOImpl(client,startCount);
+        if (auto *output=dynamic_cast<Output *>(GetControlHandler())) output->noteIO(client,false);
+        return status;
+    }
+    OSStatus SetNominalSampleRateImpl(Float64 rate) override {
+        const Float64 old=GetNominalSampleRate();
+        OSStatus status=aspl::Device::SetNominalSampleRateImpl(rate);
+        if (auto *output=dynamic_cast<Output *>(GetControlHandler()); output && !status) output->noteRate(old,rate);
+        return status;
+    }
     OSStatus StartIOImpl(UInt32 client,UInt32 startCount) override {
+        if (auto *output=dynamic_cast<Output *>(GetControlHandler())) output->noteIO(client,true);
         OSStatus status=aspl::Device::StartIOImpl(client,startCount);
         if (!status && startCount==0) {
             mach_timebase_info_data_t timebase{};
@@ -497,7 +871,9 @@ private:
 };
 
 std::shared_ptr<aspl::Driver> createDriver() {
-    auto context=std::make_shared<aspl::Context>();
+    // libASPL traces every property call to the unified log by default. Meter
+    // polling would then log hundreds of lines per second from the audio process.
+    auto context=std::make_shared<aspl::Context>(std::make_shared<aspl::Tracer>(aspl::Tracer::Mode::Noop));
     aspl::DeviceParameters p;
     p.Name="DS-DAC-100";
     p.Manufacturer="Independent DS-DAC driver";
@@ -522,10 +898,12 @@ std::shared_ptr<aspl::Driver> createDriver() {
     handler->configure(driver->GetStorage(),bundle);
     auto settingsGetter=[handler]() -> CFPropertyListRef { return handler->copySettings(); };
     auto settingsSetter=[handler](CFPropertyListRef settings) { handler->setSettings(settings); };
-    auto diagnostics=[handler]() -> CFPropertyListRef { return handler->copyDiagnostics(); };
+    auto diagnostics=[handler]() -> CFPropertyListRef { return handler->copyDiagnostics(false); };
+    auto detail=[handler]() -> CFPropertyListRef { return handler->copyDiagnostics(true); };
     plugin->RegisterCustomProperty(DSDACSettingsProperty,std::function<CFPropertyListRef()>(settingsGetter),
         std::function<void(CFPropertyListRef)>(settingsSetter));
     plugin->RegisterCustomProperty(DSDACDiagnosticsProperty,diagnostics);
+    plugin->RegisterCustomProperty(DSDACDiagnosticsDetailProperty,detail);
     plugin->RegisterCustomProperty(DSDACMonitorProperty,
         std::function<CFPropertyListRef()>([handler] { return handler->copyMeter(); }),
         std::function<void(CFPropertyListRef)>([handler](CFPropertyListRef value) {
