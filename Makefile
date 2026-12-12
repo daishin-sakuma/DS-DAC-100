@@ -58,12 +58,12 @@ STUDIO = dist/DSDAC Studio.app
 studio: build/dsdac-studio
 	mkdir -p "$(STUDIO)/Contents/MacOS" "$(STUDIO)/Contents/Resources"
 	cp src/Studio.plist "$(STUDIO)/Contents/Info.plist"
-	cp assets/FrontFace.png assets/SwitchLevers.png assets/StudioIcon.icns "$(STUDIO)/Contents/Resources/"
+	cp assets/FrontFace.png assets/StudioIcon.icns "$(STUDIO)/Contents/Resources/"
 	cp build/dsdac-studio "$(STUDIO)/Contents/MacOS/"
 	codesign --force --sign - "$(STUDIO)"
 	codesign --verify --strict --all-architectures "$(STUDIO)"
 
-build/dsdac-studio: src/studio.m src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h src/playback.h src/playback.m src/pcm24.h src/usb.m
+build/dsdac-studio: src/studio.m src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/panel-materials.m src/panel-materials.h src/app-language.h src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h src/playback.h src/playback.m src/pcm24.h src/usb.m
 	@mkdir -p build
 	$(OBJC) -O3 $(USB) -framework AppKit -framework CoreText -framework AudioToolbox $(filter %.m %.c,$^) -o $@
 
@@ -80,14 +80,28 @@ MONITOR_ARCHS = -arch arm64 -arch x86_64 -mmacosx-version-min=11.0
 monitor: build/vu-monitor
 	mkdir -p "$(MONITOR)/Contents/MacOS" "$(MONITOR)/Contents/Resources"
 	cp src/Monitor.plist "$(MONITOR)/Contents/Info.plist"
-	cp assets/FrontFace.png assets/SwitchLevers.png assets/MonitorIcon.icns "$(MONITOR)/Contents/Resources/"
+	cp assets/MonitorIcon.icns "$(MONITOR)/Contents/Resources/"
+	cp -R config/monitor/en.lproj config/monitor/ja.lproj "$(MONITOR)/Contents/Resources/"
+	cp src/settings.html "$(MONITOR)/Contents/Resources/"
 	cp build/vu-monitor "$(MONITOR)/Contents/MacOS/"
 	codesign --force --sign - "$(MONITOR)"
 	codesign --verify --strict --all-architectures "$(MONITOR)"
 
-build/vu-monitor: src/system-monitor.m src/monitor-meter.c src/monitor-meter.h src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/driver-settings.h
+build/vu-monitor: src/system-monitor.m src/monitor-meter.c src/monitor-meter.h src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/panel-materials.m src/panel-materials.h src/driver-settings.h src/app-language.h src/settings.html
 	@mkdir -p build
-	xcrun clang $(MONITOR_ARCHS) -fobjc-arc -O3 -Wall -Wextra -Werror -Werror=unguarded-availability -framework AppKit -framework CoreAudio -framework CoreText -framework AudioToolbox -framework AVFoundation $(filter %.m %.c,$^) -o $@
+	xcrun clang $(MONITOR_ARCHS) -fobjc-arc -O3 -Wall -Wextra -Werror -Werror=unguarded-availability -framework AppKit -framework CoreAudio -framework CoreText -framework AudioToolbox -framework AVFoundation -framework WebKit $(filter %.m %.c,$^) -o $@
+
+.PHONY: monitor-icon
+# Regenerates assets/MonitorIcon.icns from tools/monitor-icon.m.
+monitor-icon: src/front-panel.m src/front-panel.h src/panel-materials.m src/panel-materials.h src/vu-meter.c src/vu-meter.h tools/monitor-icon.m
+	@mkdir -p build/MonitorIcon.iconset
+	xcrun clang -fobjc-arc -O2 -Wall -Wextra -Werror -Isrc -framework AppKit -framework CoreText -framework CoreImage tools/monitor-icon.m src/front-panel.m src/panel-materials.m src/vu-meter.c -o build/monitor-icon
+	build/monitor-icon build/MonitorIcon-1024.png
+	for size in 16 32 128 256 512; do \
+		sips -z $$size $$size build/MonitorIcon-1024.png --out build/MonitorIcon.iconset/icon_$${size}x$${size}.png >/dev/null; \
+		sips -z $$((size*2)) $$((size*2)) build/MonitorIcon-1024.png --out build/MonitorIcon.iconset/icon_$${size}x$${size}@2x.png >/dev/null; \
+	done
+	iconutil -c icns build/MonitorIcon.iconset -o assets/MonitorIcon.icns
 
 .PHONY: check-monitor
 check-monitor: monitor

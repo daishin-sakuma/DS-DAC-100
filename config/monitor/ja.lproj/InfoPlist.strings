@@ -1,0 +1,2 @@
+NSAudioCaptureUsageDescription = "Macで再生中のシステムオーディオをVU・ピーク・クリップの表示にだけ使います。音声の保存や送信は行いません。";
+NSMicrophoneUsageDescription = "BlackHole 2chの仮想入力をレベル表示に使います。内蔵マイクの音声は取り込みません。";

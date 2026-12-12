@@ -1,0 +1,516 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<!-- Audio Meter settings. Styled after shadcn/ui (zinc theme): light on the
+     silver case, dark on the black case. The host pushes state with
+     applyState() and receives changes through the "settings" message handler. -->
+<style>
+:root {
+  --background: 0 0% 100%;
+  --foreground: 240 10% 3.9%;
+  --card: 0 0% 100%;
+  --muted: 240 4.8% 95.9%;
+  --muted-foreground: 240 3.8% 46.1%;
+  --border: 240 5.9% 90%;
+  --input: 240 5.9% 90%;
+  --primary: 240 5.9% 10%;
+  --primary-foreground: 0 0% 98%;
+  --ring: 240 5.9% 10%;
+  --page: 240 4.8% 97.6%;
+  --radius: 0.5rem;
+  color-scheme: light;
+}
+.dark {
+  --background: 240 10% 3.9%;
+  --foreground: 0 0% 98%;
+  --card: 240 7% 6.5%;
+  --muted: 240 3.7% 15.9%;
+  --muted-foreground: 240 5% 64.9%;
+  --border: 240 3.7% 15.9%;
+  --input: 240 3.7% 19%;
+  --primary: 0 0% 98%;
+  --primary-foreground: 240 5.9% 10%;
+  --ring: 240 4.9% 83.9%;
+  --page: 240 10% 3.9%;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Hiragino Sans", sans-serif;
+  color: hsl(var(--foreground));
+  background: hsl(var(--page));
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  cursor: default;
+}
+main { padding: 4px 20px 24px; display: flex; flex-direction: column; gap: 14px; }
+header { padding: 2px 2px 2px; }
+header h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; margin: 0; }
+header p { margin: 2px 0 0; color: hsl(var(--muted-foreground)); font-size: 12.5px; }
+
+.card {
+  background: hsl(var(--card));
+  border: 1px solid hsl(var(--border));
+  border-radius: calc(var(--radius) + 4px);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+}
+.card-header { padding: 14px 16px 4px; }
+.card-title { font-size: 13.5px; font-weight: 600; letter-spacing: -0.005em; }
+.card-description { color: hsl(var(--muted-foreground)); font-size: 12px; margin-top: 1px; }
+.row {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 10px 16px; min-height: 48px;
+}
+.row + .row { border-top: 1px solid hsl(var(--border)); }
+.card-header + .row { border-top: none; }
+.label { font-weight: 500; }
+.hint { color: hsl(var(--muted-foreground)); font-size: 12px; font-weight: 400; }
+.controls { display: flex; align-items: center; gap: 8px; }
+
+/* Select */
+.select { position: relative; }
+.select select {
+  -webkit-appearance: none; appearance: none;
+  height: 32px; min-width: 150px; padding: 0 30px 0 11px;
+  font: inherit; font-weight: 500; color: hsl(var(--foreground));
+  background: hsl(var(--background)); border: 1px solid hsl(var(--input));
+  border-radius: calc(var(--radius) - 2px); box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+  outline: none;
+}
+.select select:focus-visible { box-shadow: 0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--ring) / .6); }
+.select::after {
+  content: ""; position: absolute; right: 11px; top: 50%; width: 7px; height: 7px; margin-top: -5px;
+  border-right: 1.5px solid hsl(var(--muted-foreground)); border-bottom: 1.5px solid hsl(var(--muted-foreground));
+  transform: rotate(45deg); pointer-events: none;
+}
+.select select:disabled { opacity: .5; }
+
+/* Tabs (segmented) */
+.tabs { display: inline-flex; padding: 3px; background: hsl(var(--muted)); border-radius: var(--radius); gap: 2px; }
+.tabs button {
+  font: inherit; font-weight: 500; color: hsl(var(--muted-foreground));
+  height: 26px; padding: 0 12px; border: 0; border-radius: calc(var(--radius) - 2px); background: transparent;
+}
+.tabs button[aria-selected="true"] {
+  color: hsl(var(--foreground)); background: hsl(var(--background));
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.1), 0 1px 2px rgb(0 0 0 / 0.06);
+}
+
+/* Buttons */
+.btn {
+  font: inherit; font-weight: 500; height: 30px; padding: 0 12px; white-space: nowrap;
+  color: hsl(var(--foreground)); background: hsl(var(--background));
+  border: 1px solid hsl(var(--input)); border-radius: calc(var(--radius) - 2px);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+}
+.btn:active { background: hsl(var(--muted)); }
+.btn.ghost { border-color: transparent; box-shadow: none; background: transparent; color: hsl(var(--muted-foreground)); padding: 0 8px; }
+.btn.ghost:hover { background: hsl(var(--muted)); color: hsl(var(--foreground)); }
+.btn:disabled { opacity: .45; }
+
+/* Switch */
+.switch {
+  position: relative; width: 36px; height: 20px; flex: none; padding: 0;
+  border: 2px solid transparent; border-radius: 999px; background: hsl(var(--input));
+}
+.animated .switch { transition: background .15s; }
+.animated .switch::after { transition: transform .15s; }
+.switch::after {
+  content: ""; position: absolute; left: 0; top: 0; width: 16px; height: 16px; border-radius: 50%;
+  background: hsl(var(--background)); box-shadow: 0 1px 3px rgb(0 0 0 / .25);
+}
+.switch[aria-checked="true"] { background: hsl(var(--primary)); }
+.switch[aria-checked="true"]::after { transform: translateX(16px); }
+.switch:disabled { opacity: .45; }
+
+/* Slider */
+.slider-row { display: grid; grid-template-columns: 92px 1fr 44px; align-items: center; gap: 12px; padding: 6px 16px; }
+.slider-row .value { text-align: right; font-variant-numeric: tabular-nums; color: hsl(var(--muted-foreground)); font-size: 12px; }
+input[type=range] {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 6px; margin: 0;
+  border-radius: 999px; background: var(--track, hsl(var(--muted))); outline: none;
+}
+input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%;
+  background: hsl(var(--background)); border: 1.5px solid hsl(var(--primary));
+  box-shadow: 0 1px 3px rgb(0 0 0 / .2);
+}
+
+/* Colour swatch */
+.swatch { position: relative; width: 30px; height: 30px; border-radius: calc(var(--radius) - 2px);
+  border: 1px solid hsl(var(--input)); box-shadow: 0 1px 2px rgb(0 0 0 / .05); overflow: hidden; flex: none; }
+.swatch { padding: 0; background: hsl(var(--background)); }
+.swatch span { position: absolute; inset: 3px; border-radius: 4px; }
+/* Inline HSL editor that opens under a colour row */
+/* HEX value: type a colour or copy it */
+.hex-field { display: flex; align-items: center; height: 30px; border: 1px solid hsl(var(--input));
+  border-radius: calc(var(--radius) - 2px); background: hsl(var(--background)); box-shadow: 0 1px 2px rgb(0 0 0 / .05); }
+.hex-field:focus-within { box-shadow: 0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--ring) / .5); }
+.hex-input { width: 76px; height: 100%; border: 0; outline: none; background: transparent; padding: 0 0 0 9px;
+  font: 12px/1 Menlo, ui-monospace, monospace; color: hsl(var(--foreground)); text-transform: uppercase;
+  -webkit-user-select: text; user-select: text; }
+.hex-field.invalid { border-color: hsl(0 72% 51%); }
+.copy { width: 28px; height: 100%; border: 0; border-left: 1px solid hsl(var(--input)); background: transparent; padding: 0;
+  color: hsl(var(--muted-foreground)); border-radius: 0 calc(var(--radius) - 3px) calc(var(--radius) - 3px) 0; }
+.copy:hover { color: hsl(var(--foreground)); background: hsl(var(--muted)); }
+.copy svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; display: block; margin: auto; }
+.copy.done { color: hsl(142 70% 40%); }
+/* Every colour is a group: a header row (name, reset, swatch) above its H/S/L sliders. */
+.ink-editor { padding: 0 0 10px; }
+.row.group-head { min-height: 44px; padding-bottom: 4px; }
+.group-head { border-top: 1px solid hsl(var(--border)); }
+.badge { font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 999px;
+  background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); }
+
+/* Dial preview */
+.preview { margin: 6px 16px 10px; height: 64px; border-radius: var(--radius); position: relative; overflow: hidden;
+  border: 1px solid hsl(var(--border)); }
+.preview svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.font-name { font-size: 13px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 data-t="title"></h1>
+    <p data-t="subtitle"></p>
+  </header>
+
+  <section class="card">
+    <div class="card-header"><div class="card-title" data-t="general"></div></div>
+    <div class="row">
+      <div class="label" data-t="language"></div>
+      <div class="select"><select id="language">
+        <option value="en">English</option><option value="ja">日本語</option>
+      </select></div>
+    </div>
+    <div class="row">
+      <div><div class="label" data-t="source"></div><div class="hint" data-t="sourceHint"></div></div>
+      <div class="select"><select id="source"></select></div>
+    </div>
+    <div class="row">
+      <div class="label" data-t="keepOnTop"></div>
+      <button class="switch" role="switch" id="floating"></button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header">
+      <div class="card-title" data-t="appearance"></div>
+      <div class="card-description" data-t="appearanceHint"></div>
+    </div>
+    <div class="row">
+      <div class="label" data-t="case"></div>
+      <div class="tabs" id="finish">
+        <button data-v="0" data-t="silver"></button><button data-v="1" data-t="black"></button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="label" data-t="font"></div>
+      <div class="controls">
+        <span class="font-name" id="fontName"></span>
+        <button class="btn" id="chooseFont" data-t="change"></button>
+        <button class="btn ghost" id="resetFont" data-t="reset"></button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header">
+      <div class="card-title" data-t="dial"></div>
+      <div class="card-description" data-t="dialHint"></div>
+    </div>
+    <div class="preview" id="preview"></div>
+    <div class="row group-head">
+      <div class="label" data-t="lamp"></div>
+      <div class="controls"><span class="badge" id="lampBadge" data-t="custom"></span><button class="btn ghost" id="lampReset" data-t="reset"></button>
+        <div class="hex-field" id="lampHex"><input class="hex-input" spellcheck="false" autocomplete="off" maxlength="7"><button class="copy" aria-label="Copy"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <span class="swatch" id="lampSwatch"><span></span></span></div>
+    </div>
+    <div class="ink-editor">
+      <div class="slider-row"><div class="label" data-t="hue"></div><input type="range" id="hue" min="0" max="360" step="1"><div class="value" id="hueValue"></div></div>
+      <div class="slider-row"><div class="label" data-t="saturation"></div><input type="range" id="saturation" min="0" max="100" step="1"><div class="value" id="saturationValue"></div></div>
+      <div class="slider-row"><div class="label" data-t="lightness"></div><input type="range" id="lightness" min="25" max="90" step="1"><div class="value" id="lightnessValue"></div></div>
+    </div>
+    <div class="row group-head" data-ink="0">
+      <div class="label" data-t="inkScale"></div>
+      <div class="controls"><span class="badge" data-t="custom"></span><button class="btn ghost" data-t="reset"></button>
+        <div class="hex-field"><input class="hex-input" spellcheck="false" autocomplete="off" maxlength="7"><button class="copy" aria-label="Copy"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <span class="swatch"><span></span></span></div>
+    </div>
+    <div class="row group-head" data-ink="1">
+      <div class="label" data-t="inkRed"></div>
+      <div class="controls"><span class="badge" data-t="custom"></span><button class="btn ghost" data-t="reset"></button>
+        <div class="hex-field"><input class="hex-input" spellcheck="false" autocomplete="off" maxlength="7"><button class="copy" aria-label="Copy"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <span class="swatch"><span></span></span></div>
+    </div>
+    <div class="row group-head" data-ink="2">
+      <div class="label" data-t="inkNeedle"></div>
+      <div class="controls"><span class="badge" data-t="custom"></span><button class="btn ghost" data-t="reset"></button>
+        <div class="hex-field"><input class="hex-input" spellcheck="false" autocomplete="off" maxlength="7"><button class="copy" aria-label="Copy"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
+        <span class="swatch"><span></span></span></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header"><div class="card-title" data-t="meters"></div></div>
+    <div class="row">
+      <div class="label" data-t="needle"></div>
+      <div class="select"><select id="needle"></select></div>
+    </div>
+    <div class="row">
+      <div class="label" data-t="bar"></div>
+      <div class="select"><select id="bar"></select></div>
+    </div>
+    <div class="row">
+      <div class="label" data-t="reference"></div>
+      <div class="tabs" id="reference">
+        <button data-v="0">−18 dBFS</button><button data-v="1">−20 dBFS</button>
+      </div>
+    </div>
+    <div class="row">
+      <div><div class="label" data-t="truePeak"></div><div class="hint" data-t="truePeakHint"></div></div>
+      <button class="switch" role="switch" id="truePeak"></button>
+    </div>
+  </section>
+</main>
+
+<script>
+const strings = {
+  en: {
+    title: "Settings", subtitle: "Audio Meter preferences",
+    general: "General", language: "Language", source: "Audio source",
+    sourceHint: "Where the meters take their signal from", keepOnTop: "Keep window on top",
+    appearance: "Appearance", appearanceHint: "The settings window follows the case: light for silver, dark for black.",
+    case: "Case finish", silver: "Silver", black: "Black", font: "Display font", change: "Change…", reset: "Reset",
+    dial: "Meter dial", dialHint: "Lamp colour behind the dial and the colours printed on it. Chosen colours are used exactly as picked.",
+    hue: "Hue", saturation: "Saturation", lightness: "Lightness", lamp: "Lamp colour", resetColor: "Reset colour",
+    inkScale: "Scale & lettering", inkRed: "Red zone", inkNeedle: "Needle", custom: "Custom",
+    meters: "Meters", needle: "Upper needles", bar: "Lower bars", reference: "0 VU reference",
+    truePeak: "True Peak", truePeakHint: "4× oversampled inter-sample peaks",
+    tap: "Core Audio Tap (system-wide)", blackhole: "BlackHole 2ch", driver: "DS-DAC-100 Output"
+  },
+  ja: {
+    title: "設定", subtitle: "Audio Meterの環境設定",
+    general: "一般", language: "言語", source: "音源",
+    sourceHint: "メーターに表示する信号の取得元", keepOnTop: "常に手前に表示",
+    appearance: "外観", appearanceHint: "この画面は筐体に合わせて、シルバーはライト、ブラックはダークで表示されます。",
+    case: "筐体", silver: "シルバー", black: "ブラック", font: "表示フォント", change: "変更…", reset: "リセット",
+    dial: "メーターの文字盤", dialHint: "文字盤を照らす照明の色と、印刷の色。選んだ色はそのまま表示されます。",
+    hue: "色相", saturation: "彩度", lightness: "明度", lamp: "照明の色", resetColor: "標準の色に戻す",
+    inkScale: "目盛りと文字", inkRed: "赤ゾーン", inkNeedle: "針", custom: "カスタム",
+    meters: "メーター", needle: "上段の針", bar: "下段のバー", reference: "0 VU の基準",
+    truePeak: "True Peak推定", truePeakHint: "4倍オーバーサンプリングでサンプル間ピークを推定",
+    tap: "Core Audio タップ（システム全体）", blackhole: "BlackHole 2ch", driver: "DS-DAC-100出力"
+  }
+};
+const modes = ["VU", "PEAK", "RMS", "EBU R128", "PPM"];
+const $ = id => document.getElementById(id);
+const send = (k, v) => window.webkit.messageHandlers.settings.postMessage({ k, v });
+let state = null;
+
+function hsl(h, s, l) { return `hsl(${h} ${s}% ${l}%)`; }
+
+function renderPreview() {
+  const { h, s, l } = state.lamp;
+  const [scale, red, needle] = state.inks;
+  const w = 460, ht = 70, cx = w / 2, cy = 168, r = 140;
+  const pt = (a, rr) => [cx + rr * Math.cos(a * Math.PI / 180), cy - rr * Math.sin(a * Math.PI / 180)];
+  const arc = (a0, a1, rr) => { const [x0, y0] = pt(a0, rr), [x1, y1] = pt(a1, rr); return `M${x0},${y0} A${rr},${rr} 0 0 1 ${x1},${y1}`; };
+  let ticks = "";
+  for (let a = 118; a >= 62; a -= 4) {
+    const major = (118 - a) % 16 === 0, c = a <= 70 ? red : scale;
+    const [x0, y0] = pt(a, r - (major ? 7 : 4)), [x1, y1] = pt(a, r);
+    ticks += `<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="${c}" stroke-width="${major ? 1.3 : .8}"/>`;
+  }
+  const label = (a, text, c) => { const [x, y] = pt(a, r + 11); return `<text x="${x}" y="${y}" fill="${c}" font-size="11" text-anchor="middle" font-family="Menlo, monospace">${text}</text>`; };
+  const [nx, ny] = pt(84, r - 4);
+  $("preview").innerHTML = `<svg viewBox="0 0 ${w} ${ht}" preserveAspectRatio="xMidYMid slice">
+    <rect width="${w}" height="${ht}" fill="${hsl(h, s, l)}"/>
+    <path d="${arc(118, 70, r)}" fill="none" stroke="${scale}" stroke-width=".9"/>
+    <path d="${arc(70, 62, r + 1.5)}" fill="none" stroke="${red}" stroke-width="3"/>
+    ${ticks}${label(118, "-20", scale)}${label(102, "-7", scale)}${label(86, "-3", scale)}${label(74, "0", scale)}${label(62, "+3", red)}
+    <line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" stroke="${needle}" stroke-width="1.6"/>
+  </svg>`;
+}
+
+// Colour selectors use HSL throughout, like the lamp colour.
+const inkHSL = [null, null, null];
+function hexToHsl(hex) {
+  const n = parseInt(hex.slice(1), 16), r = (n >> 16 & 255) / 255, g = (n >> 8 & 255) / 255, b = (n & 255) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+  let h = 0, s = 0;
+  if (d) {
+    s = d / (1 - Math.abs(2 * l - 1));
+    h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h = (h * 60 + 360) % 360;
+  }
+  return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) };
+}
+function hslToHex({ h, s, l }) {
+  s /= 100; l /= 100;
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
+  const [r, g, b] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return "#" + [r, g, b].map(v => Math.round((v + m) * 255).toString(16).padStart(2, "0")).join("");
+}
+function showHex(field, hex) {
+  const input = field.querySelector("input");
+  if (document.activeElement !== input) { input.value = hex.toUpperCase(); field.classList.remove("invalid"); }
+}
+// Accepts #RGB or #RRGGBB, with or without the #.
+function parseHex(text) {
+  let v = text.trim().replace(/^#/, "");
+  if (/^[0-9a-f]{3}$/i.test(v)) v = v.replace(/./g, c => c + c);
+  return /^[0-9a-f]{6}$/i.test(v) ? "#" + v.toLowerCase() : null;
+}
+function wireHex(field, apply, current) {
+  const input = field.querySelector("input");
+  const commit = () => {
+    const hex = parseHex(input.value);
+    if (!hex) { field.classList.add("invalid"); return; }
+    field.classList.remove("invalid");
+    input.value = hex.toUpperCase();
+    apply(hex);
+  };
+  input.addEventListener("keydown", e => {
+    if (e.key === "Enter") { commit(); input.blur(); }
+    if (e.key === "Escape") { input.value = current().toUpperCase(); field.classList.remove("invalid"); input.blur(); }
+  });
+  input.addEventListener("change", commit);
+  input.addEventListener("blur", () => { if (field.classList.contains("invalid")) { input.value = current().toUpperCase(); field.classList.remove("invalid"); } });
+  const copy = field.querySelector(".copy");
+  copy.addEventListener("click", () => {
+    send("copy", current().toUpperCase());
+    copy.classList.add("done");
+    setTimeout(() => copy.classList.remove("done"), 1200);
+  });
+}
+
+function renderInkEditor(role) {
+  const editor = document.querySelector(`[data-editor="${role}"]`), c = inkHSL[role];
+  if (!editor || !c) return;
+  const t = strings[state.lang] || strings.en;
+  editor.querySelectorAll("[data-t]").forEach(el => { el.textContent = t[el.dataset.t] ?? ""; });
+  const tracks = {
+    h: `linear-gradient(90deg, ${[0, 60, 120, 180, 240, 300, 360].map(x => hsl(x, c.s, c.l)).join(",")})`,
+    s: `linear-gradient(90deg, ${hsl(c.h, 0, c.l)}, ${hsl(c.h, 100, c.l)})`,
+    l: `linear-gradient(90deg, #000, ${hsl(c.h, c.s, 50)}, #fff)`
+  };
+  for (const k of ["h", "s", "l"]) {
+    const input = editor.querySelector(`[data-k="${k}"]`);
+    if (document.activeElement !== input) input.value = c[k];
+    input.style.setProperty("--track", tracks[k]);
+    input.nextElementSibling.textContent = c[k] + (k === "h" ? "°" : "%");
+  }
+}
+
+function setTabs(el, value) {
+  el.querySelectorAll("button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.v === String(value))));
+}
+function setSwitch(el, on) { el.setAttribute("aria-checked", String(!!on)); }
+
+function applyState(next) {
+  state = next;
+  document.documentElement.classList.toggle("dark", state.finish === 1);
+  const t = strings[state.lang] || strings.en;
+  document.documentElement.lang = state.lang;
+  document.querySelectorAll("[data-t]").forEach(el => { el.textContent = t[el.dataset.t] ?? ""; });
+
+  $("language").value = state.lang;
+  const source = $("source");
+  const options = [];
+  if (state.tapAvailable) options.push([0, t.tap]);
+  options.push([1, t.blackhole], [2, t.driver]);
+  source.innerHTML = options.map(([v, n]) => `<option value="${v}">${n}</option>`).join("");
+  source.value = String(state.source);
+  source.disabled = !state.sourceEnabled;
+  setSwitch($("floating"), state.floating);
+  $("floating").disabled = !state.floatingEnabled;
+
+  setTabs($("finish"), state.finish);
+  $("fontName").textContent = state.font.display;
+  $("fontName").style.fontFamily = `"${state.font.family}", monospace`;
+
+  const { h, s, l } = state.lamp;
+  for (const [id, v, unit] of [["hue", h, "°"], ["saturation", s, "%"], ["lightness", l, "%"]]) {
+    if (document.activeElement !== $(id)) $(id).value = v;
+    $(id + "Value").textContent = Math.round(v) + unit;
+  }
+  $("lampSwatch").firstElementChild.style.background = hsl(h, s, l);
+  showHex($("lampHex"), hslToHex({ h, s, l }));
+  const d = state.lampDefault;
+  const lampCustom = !d || h !== d.h || s !== d.s || l !== d.l;
+  $("lampBadge").style.visibility = lampCustom ? "visible" : "hidden";
+  $("lampReset").disabled = !lampCustom;
+  $("hue").style.setProperty("--track", `linear-gradient(90deg, ${[0, 60, 120, 180, 240, 300, 360].map(x => hsl(x, s, l)).join(",")})`);
+  $("saturation").style.setProperty("--track", `linear-gradient(90deg, ${hsl(h, 0, l)}, ${hsl(h, 100, l)})`);
+  $("lightness").style.setProperty("--track", `linear-gradient(90deg, ${hsl(h, s, 25)}, ${hsl(h, s, 57)}, ${hsl(h, s, 90)})`);
+
+  document.querySelectorAll("[data-ink]").forEach(row => {
+    const role = Number(row.dataset.ink);
+    row.querySelector(".swatch span").style.background = state.inks[role];
+    showHex(row.querySelector(".hex-field"), state.inks[role]);
+    row.querySelector(".badge").style.visibility = state.inkCustom[role] ? "visible" : "hidden";
+    row.querySelector(".btn").disabled = !state.inkCustom[role];
+    // Keep the editor's own HSL while it matches the colour in use, so the hue
+    // does not jump when saturation or lightness reach a grey.
+    if (!inkHSL[role] || hslToHex(inkHSL[role]) !== state.inks[role].toLowerCase()) inkHSL[role] = hexToHsl(state.inks[role]);
+    renderInkEditor(role);
+  });
+
+  for (const id of ["needle", "bar"]) {
+    $(id).innerHTML = modes.map((m, i) => `<option value="${i}">${m}</option>`).join("");
+    $(id).value = String(state[id]);
+  }
+  setTabs($("reference"), state.reference);
+  setSwitch($("truePeak"), state.truePeak);
+  renderPreview();
+  // Animate only changes made after the first state arrives.
+  requestAnimationFrame(() => document.body.classList.add("animated"));
+}
+
+$("language").addEventListener("change", e => send("language", e.target.value));
+$("source").addEventListener("change", e => send("source", Number(e.target.value)));
+$("floating").addEventListener("click", () => send("floating", !state.floating));
+$("finish").addEventListener("click", e => { const v = e.target.dataset.v; if (v !== undefined) send("finish", Number(v)); });
+$("chooseFont").addEventListener("click", () => send("chooseFont", true));
+$("resetFont").addEventListener("click", () => send("resetFont", true));
+for (const id of ["hue", "saturation", "lightness"]) {
+  $(id).addEventListener("input", () => {
+    send("lamp", { h: Number($("hue").value), s: Number($("saturation").value), l: Number($("lightness").value) });
+  });
+}
+$("lampReset").addEventListener("click", () => send("lampReset", true));
+wireHex($("lampHex"), hex => {
+  const c = hexToHsl(hex);
+  send("lamp", { h: c.h, s: c.s, l: Math.min(90, Math.max(25, c.l)) });
+}, () => hslToHex(state.lamp));
+document.querySelectorAll("[data-ink]").forEach(row => {
+  const role = Number(row.dataset.ink);
+  const editor = document.createElement("div");
+  editor.className = "ink-editor";
+  editor.dataset.editor = role;
+  editor.innerHTML = [["h", "hue", 360], ["s", "saturation", 100], ["l", "lightness", 100]].map(([k, t, max]) =>
+    `<div class="slider-row"><div class="label" data-t="${t}"></div><input type="range" data-k="${k}" min="0" max="${max}" step="1"><div class="value"></div></div>`
+  ).join("");
+  row.after(editor);
+  wireHex(row.querySelector(".hex-field"), hex => { inkHSL[role] = hexToHsl(hex); send("ink", { role, hex }); }, () => state.inks[role]);
+  editor.querySelectorAll("input").forEach(input => input.addEventListener("input", () => {
+    const v = k => Number(editor.querySelector(`[data-k="${k}"]`).value);
+    inkHSL[role] = { h: v("h"), s: v("s"), l: v("l") };
+    renderInkEditor(role);
+    send("ink", { role, hex: hslToHex(inkHSL[role]) });
+  }));
+  row.querySelector(".btn").addEventListener("click", () => { inkHSL[role] = null; send("inkReset", role); });
+});
+$("needle").addEventListener("change", e => send("needle", Number(e.target.value)));
+$("bar").addEventListener("change", e => send("bar", Number(e.target.value)));
+$("reference").addEventListener("click", e => { const v = e.target.dataset.v; if (v !== undefined) send("reference", Number(v)); });
+$("truePeak").addEventListener("click", () => send("truePeak", !state.truePeak));
+send("ready", true);
+</script>
+</body>
+</html>

@@ -1,0 +1,2 @@
+NSAudioCaptureUsageDescription = "Audio Meter uses the system audio playing on your Mac only to show VU, peak and clip levels. Audio is never recorded or sent anywhere.";
+NSMicrophoneUsageDescription = "Audio Meter uses the BlackHole 2ch virtual input to show levels. It does not capture the built-in microphone.";

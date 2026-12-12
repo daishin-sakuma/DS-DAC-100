@@ -4,12 +4,14 @@
 <key>CFBundleExecutable</key><string>vu-monitor</string>
 <key>CFBundleIdentifier</key><string>local.dsdac100.vu-monitor</string>
 <key>CFBundleName</key><string>Audio Meter</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>ja</string></array>
 <key>CFBundleIconFile</key><string>MonitorIcon.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.3.7</string>
 <key>CFBundleVersion</key><string>10</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSAudioCaptureUsageDescription</key><string>Macで再生中のシステムオーディオをVU・ピーク・クリップの表示にだけ使います。音声の保存や送信は行いません。</string>
-<key>NSMicrophoneUsageDescription</key><string>BlackHole 2chの仮想入力をレベル表示に使います。内蔵マイクの音声は取り込みません。</string>
+<key>NSAudioCaptureUsageDescription</key><string>Audio Meter uses the system audio playing on your Mac only to show VU, peak and clip levels. Audio is never recorded or sent anywhere.</string>
+<key>NSMicrophoneUsageDescription</key><string>Audio Meter uses the BlackHole 2ch virtual input to show levels. It does not capture the built-in microphone.</string>
 </dict></plist>

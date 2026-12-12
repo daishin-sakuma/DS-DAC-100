@@ -4,11 +4,13 @@
 #import <CoreAudio/AudioHardwareTapping.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <AVFoundation/AVFoundation.h>
+#import <WebKit/WebKit.h>
 #include <stdatomic.h>
 #include <math.h>
 #include "front-panel.h"
 #include "monitor-meter.h"
 #import "driver-settings.h"
+#import "app-language.h"
 
 typedef struct {
     MonitorMeter meter;
@@ -289,7 +291,7 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
 @end
 
 @interface MeterWindow : NSWindow
-@property(copy) dispatch_block_t escapeAction,focusAction;
+@property(copy) dispatch_block_t escapeAction,focusAction,finishAction;
 @end
 @implementation MeterWindow
 - (BOOL)canBecomeKeyWindow { return YES; }
@@ -306,13 +308,18 @@ static OSStatus loopbackIO(void *context,AudioUnitRenderActionFlags *flags,const
         if (!event.isARepeat) self.focusAction();
         return;
     }
+    if (self.finishAction && event.type==NSEventTypeKeyDown && !modifiers &&
+        [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"x"]) {
+        if (!event.isARepeat) self.finishAction();
+        return;
+    }
     [super sendEvent:event];
 }
 @end
 
 static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
 
-@interface MonitorApp : NSObject<NSApplicationDelegate>
+@interface MonitorApp : NSObject<NSApplicationDelegate,WKScriptMessageHandler>
 @property MeterWindow *window;
 @property NSView *focusBackdrop;
 @property NSRect regularFrame;
@@ -325,9 +332,42 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
 @property BOOL ready,terminating,loopback,driverMode;
 @property AudioObjectID meterObject;
 @property NSTimeInterval nextMeterLookup;
-@property NSMenuItem *tapItem,*loopbackItem,*driverItem;
+@property NSWindow *settingsWindow;
+@property WKWebView *settingsView;
+@property BOOL settingsReady;
 @property unsigned lastCallbacks;
 @property NSTimeInterval lastCallbackTime,lastFormatCheck,nextDeviceFormatCheck;
+@end
+
+static NSString *const inkDefaultsKeys[]={@"MeterScaleInk",@"MeterRedInk",@"MeterNeedleInk"};
+
+static NSColor *inkFromDefaults(NSInteger role) {
+    id value=[NSUserDefaults.standardUserDefaults objectForKey:inkDefaultsKeys[role]];
+    if (![value isKindOfClass:NSNumber.class]) return nil;
+    unsigned hex=[value unsignedIntValue];
+    return [NSColor colorWithSRGBRed:((hex>>16)&255)/255.0 green:((hex>>8)&255)/255.0 blue:(hex&255)/255.0 alpha:1];
+}
+
+static NSString *hexColor(NSColor *color) {
+    NSColor *c=[color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    if (!c) return @"#000000";
+    return [NSString stringWithFormat:@"#%02lx%02lx%02lx",lround(c.redComponent*255),lround(c.greenComponent*255),lround(c.blueComponent*255)];
+}
+static NSColor *colorFromHex(NSString *hex) {
+    if (![hex isKindOfClass:NSString.class] || hex.length!=7 || ![hex hasPrefix:@"#"]) return nil;
+    unsigned value=0;
+    if (![[NSScanner scannerWithString:[hex substringFromIndex:1]] scanHexInt:&value]) return nil;
+    return [NSColor colorWithSRGBRed:((value>>16)&255)/255.0 green:((value>>8)&255)/255.0 blue:(value&255)/255.0 alpha:1];
+}
+
+// WKUserContentController retains its handlers; keep the app out of that cycle.
+@interface SettingsMessageProxy : NSObject<WKScriptMessageHandler>
+@property(weak) id<WKScriptMessageHandler> target;
+@end
+@implementation SettingsMessageProxy
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+    [self.target userContentController:controller didReceiveScriptMessage:message];
+}
 @end
 
 @implementation MonitorApp
@@ -337,6 +377,11 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     self.panel=[[MonitorPanel alloc] initWithFrame:NSMakeRect(0,0,MonitorPanelWidth,MonitorPanelHeight)];
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     self.panel.displayFontName=[defaults stringForKey:@"DisplayFontName"] ?: DefaultDisplayFontName;
+    self.panel.caseFinish=[defaults integerForKey:@"CaseFinish"]==MonitorCaseBlack ? MonitorCaseBlack : MonitorCaseSilver;
+    for (NSInteger role=0;role<3;++role) [self applyInk:inkFromDefaults(role) role:role];
+    [defaults removeObjectForKey:@"MeterFixedInkContrast"];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(syncSettings)
+                                               name:MonitorPanelSettingsDidChangeNotification object:self.panel];
     NSInteger savedMode=[defaults objectForKey:@"MeterDisplayMode"] ? [defaults integerForKey:@"MeterDisplayMode"] : MonitorDisplayPeak;
     self.panel.displayMode=MIN(MonitorDisplayPPM,MAX(MonitorDisplayVU,savedMode));
     NSInteger savedNeedleMode=[defaults integerForKey:@"NeedleDisplayMode"];
@@ -356,6 +401,7 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
                     backing:NSBackingStoreBuffered defer:NO];
     __weak MonitorApp *weakSelf=self;
     self.window.focusAction=^{ [weakSelf toggleFocusMode:nil]; };
+    self.window.finishAction=^{ [weakSelf toggleCaseFinish:nil]; };
     self.window.title=@"Audio Meter";
     self.window.opaque=NO;
     self.window.backgroundColor=NSColor.clearColor;
@@ -379,74 +425,63 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     }
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-    self.timer=[NSTimer scheduledTimerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *timer) {
+    // Common modes keep the meters moving while a menu is open, a window is
+    // dragged or a control in the settings window is tracking the mouse.
+    self.timer=[NSTimer timerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *timer) {
         MonitorApp *app=weakSelf;
         if (app) [app refresh]; else [timer invalidate];
     }];
+    [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
     [self startCapture:nil];
 }
+// Menus hold only what is not on the panel or in the settings window:
+// app commands, monitoring actions and window/view commands.
 - (void)installMenu {
     NSMenu *main=[NSMenu new];
+
     NSMenuItem *root=[NSMenuItem new];
     [main addItem:root];
     NSMenu *menu=[[NSMenu alloc] initWithTitle:@"Audio Meter"];
     root.submenu=menu;
-    if (@available(macOS 14.2,*)) {
-        self.tapItem=[menu addItemWithTitle:@"音源：Core Audio タップ" action:@selector(selectSource:) keyEquivalent:@""];
-        self.tapItem.target=self;
-        self.tapItem.state=!self.driverMode && !self.loopback;
-    }
-    self.loopbackItem=[menu addItemWithTitle:@"音源：BlackHole 2ch" action:@selector(selectSource:) keyEquivalent:@""];
-    self.loopbackItem.target=self;
-    self.loopbackItem.state=!self.driverMode && self.loopback;
-    self.driverItem=[menu addItemWithTitle:@"音源：DS-DAC-100出力" action:@selector(selectSource:) keyEquivalent:@""];
-    self.driverItem.target=self;
-    self.driverItem.state=self.driverMode;
+    NSMenuItem *preferences=[menu addItemWithTitle:L(@"Settings…",@"設定…") action:@selector(showSettings:) keyEquivalent:@","];
+    preferences.target=self;
     [menu addItem:NSMenuItem.separatorItem];
-    NSMenuItem *settings=[menu addItemWithTitle:@"オーディオの監視を再接続" action:@selector(startCapture:) keyEquivalent:@"r"];
-    settings.target=self;
-    NSMenuItem *floating=[menu addItemWithTitle:@"常に手前に表示" action:@selector(toggleFloating:) keyEquivalent:@"t"];
-    floating.target=self;
-    floating.state=self.window.level==NSFloatingWindowLevel;
+    [menu addItemWithTitle:L(@"Hide Audio Meter",@"Audio Meterを隠す") action:@selector(hide:) keyEquivalent:@"h"];
+    NSMenuItem *others=[menu addItemWithTitle:L(@"Hide Others",@"ほかを隠す") action:@selector(hideOtherApplications:) keyEquivalent:@"h"];
+    others.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagOption;
+    [menu addItemWithTitle:L(@"Show All",@"すべてを表示") action:@selector(unhideAllApplications:) keyEquivalent:@""];
     [menu addItem:NSMenuItem.separatorItem];
-    [menu addItemWithTitle:@"Audio Meterを隠す" action:@selector(hide:) keyEquivalent:@"h"];
-    [menu addItemWithTitle:@"Audio Meterを終了" action:@selector(terminate:) keyEquivalent:@"q"];
+    [menu addItemWithTitle:L(@"Quit Audio Meter",@"Audio Meterを終了") action:@selector(terminate:) keyEquivalent:@"q"];
+
+    NSMenuItem *meterRoot=[NSMenuItem new];
+    [main addItem:meterRoot];
+    NSMenu *meter=[[NSMenu alloc] initWithTitle:L(@"Meter",@"メーター")];
+    meterRoot.submenu=meter;
+    NSMenuItem *reconnect=[meter addItemWithTitle:L(@"Reconnect Audio Monitoring",@"オーディオの監視を再接続") action:@selector(startCapture:) keyEquivalent:@"r"];
+    reconnect.target=self;
+    NSMenuItem *reset=[meter addItemWithTitle:L(@"Reset Integrated Loudness",@"積算ラウドネスをリセット") action:@selector(resetLoudness:) keyEquivalent:@""];
+    reset.target=self;
+
     NSMenuItem *viewRoot=[NSMenuItem new];
     [main addItem:viewRoot];
-    NSMenu *view=[[NSMenu alloc] initWithTitle:@"表示"];
+    NSMenu *view=[[NSMenu alloc] initWithTitle:L(@"View",@"表示")];
     viewRoot.submenu=view;
-    NSMenuItem *focus=[view addItemWithTitle:@"鑑賞モード" action:@selector(toggleFocusMode:) keyEquivalent:@"f"];
+    NSMenuItem *focus=[view addItemWithTitle:L(@"Focus Mode",@"鑑賞モード") action:@selector(toggleFocusMode:) keyEquivalent:@"f"];
     focus.keyEquivalentModifierMask=0;
     focus.target=self;
+    NSMenuItem *floating=[view addItemWithTitle:L(@"Keep on Top",@"常に手前に表示") action:@selector(toggleFloating:) keyEquivalent:@"t"];
+    floating.target=self;
+    NSMenuItem *finish=[view addItemWithTitle:L(@"Black Case",@"ブラックの筐体") action:@selector(toggleCaseFinish:) keyEquivalent:@"x"];
+    finish.keyEquivalentModifierMask=0;
+    finish.target=self;
     [view addItem:NSMenuItem.separatorItem];
-    NSArray *titles=@[@"拡大",@"縮小",@"元のサイズ"];
+    NSArray *titles=@[L(@"Zoom In",@"拡大"),L(@"Zoom Out",@"縮小"),L(@"Actual Size",@"元のサイズ")];
     NSArray *keys=@[@"=",@"-",@"0"];
     for (NSUInteger index=0;index<titles.count;++index) {
         NSMenuItem *item=[view addItemWithTitle:titles[index] action:@selector(resizeMonitor:) keyEquivalent:keys[index]];
         item.target=self;
         item.tag=index;
     }
-    [view addItem:NSMenuItem.separatorItem];
-    NSMenuItem *font=[view addItemWithTitle:@"フォントを選択…" action:@selector(showDisplayFonts:) keyEquivalent:@"t"];
-    font.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagControl;
-    font.target=self;
-    NSMenuItem *restore=[view addItemWithTitle:@"標準フォントに戻す" action:@selector(resetDisplayFont:) keyEquivalent:@""];
-    restore.target=self;
-    [view addItem:NSMenuItem.separatorItem];
-    NSArray<NSString *> *rows=@[@"上段の針",@"下段のバー"];
-    for (NSUInteger row=0;row<rows.count;++row) {
-        NSMenuItem *root=[view addItemWithTitle:rows[row] action:NULL keyEquivalent:@""];
-        NSMenu *modes=[[NSMenu alloc] initWithTitle:rows[row]];
-        root.submenu=modes;
-        for (NSInteger mode=MonitorDisplayVU;mode<=MonitorDisplayPPM;++mode) {
-            NSMenuItem *item=[modes addItemWithTitle:monitorDisplayModeName(mode) action:@selector(selectMeterMode:) keyEquivalent:@""];
-            item.target=self;
-            item.tag=row==0 ? 10+mode : mode;
-        }
-    }
-    [view addItem:NSMenuItem.separatorItem];
-    NSMenuItem *reset=[view addItemWithTitle:@"積算ラウドネスをリセット" action:@selector(resetLoudness:) keyEquivalent:@""];
-    reset.target=self;
     NSApp.mainMenu=main;
 }
 - (void)showDisplayFonts:(id)sender {
@@ -465,6 +500,7 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     self.panel.displayFontName=font.fontName;
     [NSUserDefaults.standardUserDefaults setObject:font.fontName forKey:@"DisplayFontName"];
     [manager setSelectedFont:font isMultiple:NO];
+    [self syncSettings];
 }
 - (void)resetDisplayFont:(id)sender {
     (void)sender;
@@ -472,6 +508,7 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"DisplayFontName"];
     NSFont *font=[NSFont fontWithName:DefaultDisplayFontName size:13];
     [NSFontManager.sharedFontManager setSelectedFont:font ?: [NSFont systemFontOfSize:13 weight:NSFontWeightMedium] isMultiple:NO];
+    [self syncSettings];
 }
 - (void)layoutFocusOnScreen:(NSScreen *)screen {
     if (!screen) return;
@@ -541,6 +578,9 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
         needle=tag>=10;
         mode=tag%10;
     }
+    [self applyMeterMode:mode needle:needle];
+}
+- (void)applyMeterMode:(MonitorDisplayMode)mode needle:(BOOL)needle {
     if (mode<MonitorDisplayVU || mode>MonitorDisplayPPM) return;
     if (needle) {
         self.panel.needleMode=mode;
@@ -551,6 +591,7 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     }
     [NSUserDefaults.standardUserDefaults setInteger:mode forKey:needle ? @"NeedleDisplayMode" : @"MeterDisplayMode"];
     [self refresh];
+    [self syncSettings];
 }
 - (void)resetLoudness:(id)sender {
     (void)sender;
@@ -566,33 +607,216 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.action==@selector(toggleFocusMode:))
         item.state=self.focusBackdrop ? NSControlStateValueOn : NSControlStateValueOff;
+    if (item.action==@selector(toggleCaseFinish:))
+        item.state=self.panel.caseFinish==MonitorCaseBlack ? NSControlStateValueOn : NSControlStateValueOff;
+    if (item.action==@selector(toggleFloating:))
+        item.state=self.window.level==NSFloatingWindowLevel ? NSControlStateValueOn : NSControlStateValueOff;
     if (item.action==@selector(resizeMonitor:) || item.action==@selector(toggleFloating:))
         return self.focusBackdrop==nil;
     if (item.action==@selector(selectMeterMode:))
         item.state=item.tag==10+self.panel.needleMode || item.tag==self.panel.displayMode;
     if (item.action==@selector(resetLoudness:)) return self.driverMode ? self.meterObject!=0 : self.ready;
-    if (item.action==@selector(selectSource:) || item.action==@selector(startCapture:))
+    if (item.action==@selector(startCapture:))
         return !self.terminating && (!self.tap || self.ready);
     return YES;
 }
-- (void)selectSource:(NSMenuItem *)item {
-    BOOL driver=item==self.driverItem;
-    BOOL legacy=item==self.loopbackItem;
+// 0: Core Audio tap, 1: BlackHole, 2: DS-DAC-100 output.
+- (NSInteger)currentSource {
+    return self.driverMode ? 2 : self.loopback ? 1 : 0;
+}
+- (void)useSource:(NSInteger)source {
+    if (self.terminating || (self.tap && !self.ready)) { [self syncSettings]; return; }
+    BOOL driver=source==2;
+    BOOL legacy=source==1;
     if (driver==self.driverMode && (driver || legacy==self.loopback)) return;
     self.driverMode=driver;
     if (!driver) self.loopback=legacy;
-    self.driverItem.state=driver;
-    self.tapItem.state=!driver && !legacy;
-    self.loopbackItem.state=!driver && legacy;
     [NSUserDefaults.standardUserDefaults setBool:driver forKey:@"UseDSDACOutput"];
     if (!driver) [NSUserDefaults.standardUserDefaults setBool:legacy forKey:@"UseBlackHole"];
     [self startCapture:nil];
+    [self syncSettings];
 }
-- (void)toggleFloating:(NSMenuItem *)item {
-    BOOL floating=self.window.level!=NSFloatingWindowLevel;
+// X swaps the silver and black cases.
+- (void)toggleCaseFinish:(id)sender {
+    (void)sender;
+    [self setCaseFinish:self.panel.caseFinish==MonitorCaseBlack ? MonitorCaseSilver : MonitorCaseBlack];
+}
+- (void)setCaseFinish:(MonitorCaseFinish)finish {
+    self.panel.caseFinish=finish;
+    [NSUserDefaults.standardUserDefaults setInteger:finish forKey:@"CaseFinish"];
+    [self syncSettings];
+}
+- (void)toggleFloating:(id)sender {
+    (void)sender;
+    [self setFloating:self.window.level!=NSFloatingWindowLevel];
+}
+- (void)setFloating:(BOOL)floating {
+    if (self.focusBackdrop) { [self syncSettings]; return; }
     self.window.level=floating ? NSFloatingWindowLevel : NSNormalWindowLevel;
-    item.state=floating ? NSControlStateValueOn : NSControlStateValueOff;
+    self.settingsWindow.level=self.window.level;
     [NSUserDefaults.standardUserDefaults setBool:floating forKey:@"FloatOnTop"];
+    [self syncSettings];
+}
+
+#pragma mark - Settings window
+
+// The settings window hosts settings.html, a shadcn-style page that follows
+// the case finish (light for silver, dark for black). State goes to the page
+// with applyState(); changes come back through the "settings" message handler.
+
+- (void)applySettingsTheme {
+    if (!self.settingsWindow) return;
+    BOOL dark=self.panel.caseFinish==MonitorCaseBlack;
+    self.settingsWindow.appearance=[NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+    // Page background of the zinc theme, so the title bar blends into it.
+    self.settingsWindow.backgroundColor=dark ? [NSColor colorWithSRGBRed:9/255.0 green:9/255.0 blue:11/255.0 alpha:1] :
+                                               [NSColor colorWithSRGBRed:248/255.0 green:248/255.0 blue:249/255.0 alpha:1];
+    self.settingsWindow.title=L(@"Settings",@"設定");
+}
+- (void)buildSettings {
+    WKWebViewConfiguration *configuration=[WKWebViewConfiguration new];
+    SettingsMessageProxy *proxy=[SettingsMessageProxy new];
+    proxy.target=self;
+    [configuration.userContentController addScriptMessageHandler:proxy name:@"settings"];
+    WKWebView *web=[[WKWebView alloc] initWithFrame:NSMakeRect(0,0,540,720) configuration:configuration];
+    [web setValue:@NO forKey:@"drawsBackground"];
+    web.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
+    NSURL *page=[NSBundle.mainBundle URLForResource:@"settings" withExtension:@"html"];
+    if (page) [web loadFileURL:page allowingReadAccessToURL:page.URLByDeletingLastPathComponent];
+    self.settingsView=web;
+    self.settingsReady=NO;
+
+    NSWindow *window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,540,720)
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable
+        backing:NSBackingStoreBuffered defer:YES];
+    window.titlebarAppearsTransparent=YES;
+    window.releasedWhenClosed=NO;
+    window.contentMinSize=NSMakeSize(480,360);
+    window.contentMaxSize=NSMakeSize(720,1400);
+    window.contentView=web;
+    self.settingsWindow=window;
+    [self applySettingsTheme];
+}
+- (void)showSettings:(id)sender {
+    (void)sender;
+    BOOL created=!self.settingsWindow;
+    if (created) [self buildSettings];
+    [self syncSettings];
+    if (created) [self.settingsWindow center];
+    // Stay above the meter when it floats.
+    self.settingsWindow.level=MAX(NSNormalWindowLevel,self.window.level);
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.settingsWindow makeKeyAndOrderFront:nil];
+}
+- (void)syncSettings {
+    if (!self.settingsWindow) return;
+    [self applySettingsTheme];
+    if (!self.settingsReady) return;
+    NSFont *font=[NSFont fontWithName:self.panel.displayFontName size:13];
+    PMLampColor lamp=self.panel.lampColor;
+    NSColor *const inks[3]={self.panel.scaleInk,self.panel.redInk,self.panel.needleInk};
+    NSMutableArray *inkHex=[NSMutableArray new],*inkCustom=[NSMutableArray new];
+    for (NSInteger role=0;role<3;++role) {
+        [inkHex addObject:hexColor(inks[role] ?: [MonitorPanel defaultInkForRole:role])];
+        [inkCustom addObject:@(inks[role]!=nil)];
+    }
+    BOOL tapAvailable=NO;
+    if (@available(macOS 14.2,*)) tapAvailable=YES;
+    NSDictionary *state=@{
+        @"lang":AppUsesJapanese() ? @"ja" : @"en",
+        @"tapAvailable":@(tapAvailable),
+        @"source":@([self currentSource]),
+        @"sourceEnabled":@(!self.terminating),
+        @"floating":@(self.window.level==NSFloatingWindowLevel),
+        @"floatingEnabled":@(self.focusBackdrop==nil),
+        @"finish":@(self.panel.caseFinish),
+        @"font":@{@"display":font.displayName ?: self.panel.displayFontName ?: @"—",
+                  @"family":font.familyName ?: @"Menlo"},
+        @"lamp":@{@"h":@(lround(lamp.hue)),@"s":@(lround(lamp.saturation*100)),@"l":@(lround(lamp.lightness*100))},
+        @"lampDefault":@{@"h":@(lround(PMDefaultLampColor.hue)),@"s":@(lround(PMDefaultLampColor.saturation*100)),
+                         @"l":@(lround(PMDefaultLampColor.lightness*100))},
+        @"inks":inkHex,
+        @"inkCustom":inkCustom,
+        @"needle":@(self.panel.needleMode),
+        @"bar":@(self.panel.displayMode),
+        @"reference":@(self.panel.referenceMode.state==NSControlStateValueOn ? 1 : 0),
+        @"truePeak":@(self.panel.peakMode.state==NSControlStateValueOn),
+    };
+    NSData *json=[NSJSONSerialization dataWithJSONObject:state options:0 error:NULL];
+    if (!json) return;
+    NSString *script=[NSString stringWithFormat:@"applyState(%@)",[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]];
+    [self.settingsView evaluateJavaScript:script completionHandler:nil];
+}
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)controller;
+    NSDictionary *body=[message.body isKindOfClass:NSDictionary.class] ? message.body : nil;
+    NSString *key=body[@"k"];
+    id value=body[@"v"];
+    if (![key isKindOfClass:NSString.class]) return;
+    NSNumber *number=[value isKindOfClass:NSNumber.class] ? value : nil;
+    if ([key isEqualToString:@"copy"] && [value isKindOfClass:NSString.class]) {
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard setString:value forType:NSPasteboardTypeString];
+        return;
+    }
+    if ([key isEqualToString:@"ready"]) {
+        self.settingsReady=YES;
+    } else if ([key isEqualToString:@"language"]) {
+        BOOL japanese=[value isEqual:@"ja"];
+        if (japanese!=AppUsesJapanese()) {
+            [NSUserDefaults.standardUserDefaults setObject:japanese ? @"ja" : @"en" forKey:AppLanguageDefaultsKey];
+            [self installMenu];
+            [self.panel updateLanguage];
+            [self refresh];
+        }
+    } else if ([key isEqualToString:@"source"] && number) {
+        [self useSource:number.integerValue];
+    } else if ([key isEqualToString:@"floating"] && number) {
+        [self setFloating:number.boolValue];
+    } else if ([key isEqualToString:@"finish"] && number) {
+        [self setCaseFinish:number.integerValue==1 ? MonitorCaseBlack : MonitorCaseSilver];
+        return;
+    } else if ([key isEqualToString:@"chooseFont"]) {
+        [self showDisplayFonts:nil];
+        return;
+    } else if ([key isEqualToString:@"resetFont"]) {
+        [self resetDisplayFont:nil];
+        return;
+    } else if ([key isEqualToString:@"lamp"] && [value isKindOfClass:NSDictionary.class]) {
+        self.panel.lampColor=(PMLampColor){[value[@"h"] doubleValue],[value[@"s"] doubleValue]/100,[value[@"l"] doubleValue]/100};
+    } else if ([key isEqualToString:@"lampReset"]) {
+        self.panel.lampColor=PMDefaultLampColor;
+    } else if ([key isEqualToString:@"ink"] && [value isKindOfClass:NSDictionary.class]) {
+        NSInteger role=[value[@"role"] integerValue];
+        NSColor *color=colorFromHex(value[@"hex"]);
+        if (role<0 || role>2 || !color) return;
+        NSColor *c=[color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        unsigned hex=(unsigned)((lround(c.redComponent*255)<<16)|(lround(c.greenComponent*255)<<8)|lround(c.blueComponent*255));
+        [NSUserDefaults.standardUserDefaults setObject:@(hex) forKey:inkDefaultsKeys[role]];
+        [self applyInk:color role:role];
+    } else if ([key isEqualToString:@"inkReset"] && number) {
+        NSInteger role=number.integerValue;
+        if (role<0 || role>2) return;
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:inkDefaultsKeys[role]];
+        [self applyInk:nil role:role];
+    } else if (([key isEqualToString:@"needle"] || [key isEqualToString:@"bar"]) && number) {
+        [self applyMeterMode:number.integerValue needle:[key isEqualToString:@"needle"]];
+        return;
+    } else if ([key isEqualToString:@"reference"] && number) {
+        self.panel.referenceMode.state=number.integerValue==1 ? NSControlStateValueOn : NSControlStateValueOff;
+        [self settingsChanged:nil];
+        return;
+    } else if ([key isEqualToString:@"truePeak"] && number) {
+        self.panel.peakMode.state=number.boolValue ? NSControlStateValueOn : NSControlStateValueOff;
+        [self settingsChanged:nil];
+        return;
+    }
+    [self syncSettings];
+}
+- (void)applyInk:(NSColor *)ink role:(NSInteger)role {
+    if (role==0) self.panel.scaleInk=ink;
+    else if (role==1) self.panel.redInk=ink;
+    else self.panel.needleInk=ink;
 }
 - (void)settingsChanged:(id)sender {
     (void)sender;
@@ -611,6 +835,7 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     }
     [self.panel setNeedsDisplay:YES];
     if (self.driverMode) [self refreshDriver];
+    [self syncSettings];
 }
 - (void)startCapture:(id)sender {
     (void)sender;
@@ -631,7 +856,7 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     self.tap=tap;
     self.ready=NO;
     BOOL legacy=self.loopback;
-    self.panel.status=legacy ? @"BlackHole 2chに接続中…" : @"Core Audioに接続中…";
+    self.panel.status=legacy ? L(@"Connecting to BlackHole 2ch…",@"BlackHole 2chに接続中…") : L(@"Connecting to Core Audio…",@"Core Audioに接続中…");
     self.panel.sampleRate=self.panel.sampleBits=0;
     self.panel.leftVU=self.panel.rightVU=-60;
     self.panel.leftNeedle=self.panel.rightNeedle=self.panel.leftLevel=self.panel.rightLevel=-100;
@@ -642,13 +867,13 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
         if (!legacy) {
             OSStatus error=kAudioHardwareUnsupportedOperationError;
             if (@available(macOS 14.2,*)) error=[tap startSystemTap];
-            [self completeTap:tap error:error message:@"システムオーディオ収録の許可を確認してください。"];
+            [self completeTap:tap error:error message:L(@"Check the permission to record system audio.",@"システムオーディオ収録の許可を確認してください。")];
             return;
         }
         AudioObjectID device=loopbackDevice();
         if (!device) {
             [self completeTap:tap error:kAudioHardwareBadDeviceError
-                      message:@"BlackHole 2chをインストールし、⌘Rで再接続してください。"];
+                      message:L(@"Install BlackHole 2ch, then reconnect with ⌘R.",@"BlackHole 2chをインストールし、⌘Rで再接続してください。")];
             return;
         }
         [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
@@ -656,8 +881,8 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
                 if (atomic_load_explicit(&tap->analysis.cancelled,memory_order_relaxed)) return;
                 OSStatus error=granted ? [tap startLoopback:device] : kAudioHardwareIllegalOperationError;
                 [self completeTap:tap error:error message:granted ?
-                    @"Audio MIDI設定でBlackHole 2chを確認してください。" :
-                    @"プライバシー設定でAudio Meterのマイク入力を許可してください。"];
+                    L(@"Check BlackHole 2ch in Audio MIDI Setup.",@"Audio MIDI設定でBlackHole 2chを確認してください。") :
+                    L(@"Allow microphone input for Audio Meter in Privacy & Security settings.",@"プライバシー設定でAudio Meterのマイク入力を許可してください。")];
             });
         }];
     });
@@ -668,7 +893,7 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
         if (self.terminating || self.tap!=tap) return;
         if (error) {
             self.tap=nil;
-            self.panel.status=[NSString stringWithFormat:@"入力未接続 (%d) · %@",error,message];
+            self.panel.status=[NSString stringWithFormat:L(@"Input not connected (%d) · %@",@"入力未接続 (%d) · %@"),error,message];
         } else {
             self.ready=YES;
             self.lastCallbacks=0;
@@ -718,7 +943,7 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     double right=flowing ? atomic_load_explicit(&analysis->vu[1],memory_order_relaxed)/10.0 : -60;
     unsigned lamps=flowing ? atomic_load_explicit(&analysis->lamps,memory_order_relaxed) : 0;
     unsigned peak=lamps&3,clip=(lamps>>2)&3,over=(lamps>>4)&3;
-    NSString *state=signal ? @"信号あり" : flowing ? @"無音" : @"入力待ち";
+    NSString *state=signal ? L(@"Signal",@"信号あり") : flowing ? L(@"Silent",@"無音") : L(@"Waiting for input",@"入力待ち");
     NSString *status=[NSString stringWithFormat:@"%@    %.1f kHz / STEREO    %@",
         self.loopback ? @"BLACKHOLE 2CH" : @"CORE AUDIO",self.tap.rate/1000.0,state];
     double levels[][2]={{left,right},{-100,-100},{-100,-100},{-100,-100},{-100,-100}};
@@ -748,10 +973,10 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     unsigned clip=running ? [meter[@"Clip"] unsignedIntValue] : 0;
     unsigned over=running && tp ? [meter[@"Over"] unsignedIntValue] : 0;
     NSString *status;
-    if (!meter) status=@"DS-DAC-100    ドライバ0.3.4以降が必要";
-    else if (!running) status=@"DS-DAC-100    PCM出力待ち";
+    if (!meter) status=L(@"DS-DAC-100    Requires driver 0.3.4 or later",@"DS-DAC-100    ドライバ0.3.4以降が必要");
+    else if (!running) status=L(@"DS-DAC-100    Waiting for PCM output",@"DS-DAC-100    PCM出力待ち");
     else status=[NSString stringWithFormat:@"DS-DAC-100    %.1f kHz / PCM    %@",
-        [meter[@"Rate"] doubleValue]/1000,[meter[@"Signal"] boolValue] ? @"信号あり" : @"無音"];
+        [meter[@"Rate"] doubleValue]/1000,[meter[@"Signal"] boolValue] ? L(@"Signal",@"信号あり") : L(@"Silent",@"無音")];
     double levels[][2]={{left,right},{-100,-100},{-100,-100},{-100,-100},{-100,-100}};
     if (running) {
         NSString * const keys[][2]={
@@ -773,6 +998,8 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
                  peak:(unsigned)peak clip:(unsigned)clip over:(unsigned)over {
     const double *vu=levels[MonitorDisplayVU];
     const double *needle=levels[self.panel.needleMode];
+    // VU follows the input trim on the needles and the bars alike; the other
+    // modes read in dBFS or LUFS and ignore it.
     const double *bar=levels[self.panel.displayMode];
     if (rate==self.panel.sampleRate && bits==self.panel.sampleBits && vu[0]==self.panel.leftVU && vu[1]==self.panel.rightVU &&
         needle[0]==self.panel.leftNeedle && needle[1]==self.panel.rightNeedle &&
