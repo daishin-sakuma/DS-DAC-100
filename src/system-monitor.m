@@ -363,6 +363,10 @@ static NSString * const DefaultDisplayFontName=@"CourierNewPSMT";
     self.window.movableByWindowBackground=YES;
     self.window.contentView=self.panel;
     self.window.level=[defaults boolForKey:@"FloatOnTop"] ? NSFloatingWindowLevel : NSNormalWindowLevel;
+    // Borderless and floating windows default to palette behaviour: hidden
+    // from Mission Control and skipped by Command-`. Keep this one managed
+    // like a document window, also while it floats.
+    self.window.collectionBehavior=NSWindowCollectionBehaviorManaged|NSWindowCollectionBehaviorParticipatesInCycle;
     self.driverMode=[defaults boolForKey:@"UseDSDACOutput"];
     self.loopback=YES;
     if (@available(macOS 14.2,*)) self.loopback=[defaults boolForKey:@"UseBlackHole"];

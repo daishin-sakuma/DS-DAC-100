@@ -512,6 +512,9 @@ static PanelToggle *panelToggle(NSString *title,NSString *off,NSString *on,
     self.window=[[PlayerWindow alloc] initWithContentRect:self.panel.frame
         styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     self.window.title=@"DSDAC Studio";
+    // Borderless windows default to palette behaviour. Show this one in
+    // Mission Control and the Command-` cycle like a document window.
+    self.window.collectionBehavior=NSWindowCollectionBehaviorManaged|NSWindowCollectionBehaviorParticipatesInCycle;
     self.window.opaque=NO;
     self.window.backgroundColor=NSColor.clearColor;
     self.window.hasShadow=YES;
