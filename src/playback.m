@@ -13,7 +13,6 @@
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
 
-int bootDAC(const char *path);
 IOUSBHostDevice *openDevice(void);
 IOUSBHostInterface *openInterface(IOUSBHostDevice *device,unsigned number);
 

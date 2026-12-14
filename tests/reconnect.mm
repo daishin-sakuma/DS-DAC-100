@@ -47,6 +47,7 @@ extern "C" int playDACWithSettings(const char *firmware,unsigned rate,DACRender 
     return playDAC(firmware,rate,render,running,started,context);
 }
 extern "C" void dacSetEventHandler(DACEventHandler,void *) {}
+extern "C" int bootDAC(const char *) { return 0; }
 static uint64_t fakeTicks=0;
 static bool timelineTest=true;
 static uint64_t fakeClock() { return fakeTicks; }

@@ -1,6 +1,7 @@
 #import <IOUSBHost/IOUSBHost.h>
 #import <CommonCrypto/CommonDigest.h>
 #include <stdio.h>
+#include <pthread.h>
 
 // Offsets are meaningful only in the exact KORGUA image identified below.
 static NSData *verifiedDriver(const char *path) {
@@ -131,7 +132,19 @@ IOUSBHostDevice *openDevice(void) {
         return device;
 }
 
+static int bootDACLocked(const char *path);
+// The driver boots a newly connected DAC from its presence monitor and again,
+// as a check, when a stream starts. Two boots at once would interleave the
+// firmware download, so they run one at a time.
 int bootDAC(const char *path) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    int result = bootDACLocked(path);
+    pthread_mutex_unlock(&lock);
+    return result;
+}
+
+static int bootDACLocked(const char *path) {
     @autoreleasepool {
         NSData *image = verifiedDriver(path);
         if (!image) { fputs("Unsupported KORGUA binary\n",stderr); return 2; }

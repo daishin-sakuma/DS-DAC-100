@@ -927,7 +927,8 @@ private:
     std::condition_variable readyChanged_;
     int ready_=0;
     std::atomic<bool> active_{false}, workerDone_{true};
-    std::chrono::milliseconds startTimeout_{5000}, stopTimeout_{2000};
+    // Start covers a firmware boot if the presence monitor has not done it.
+    std::chrono::milliseconds startTimeout_{15000}, stopTimeout_{2000};
     std::array<float,capacity*2> ring_{};
     DriverClock clock_;
     std::atomic<double> clockRate_{1};
@@ -1048,8 +1049,8 @@ bool present() {
 }
 class Monitor final : public aspl::DriverRequestHandler {
 public:
-    Monitor(std::shared_ptr<aspl::Plugin> plugin,std::shared_ptr<Device> device)
-        : plugin_(std::move(plugin)),device_(std::move(device)) {}
+    Monitor(std::shared_ptr<aspl::Plugin> plugin,std::shared_ptr<Device> device,std::string firmware)
+        : plugin_(std::move(plugin)),device_(std::move(device)),firmware_(std::move(firmware)) {}
     ~Monitor() override { stop_=true; if (worker_.joinable()) worker_.join(); }
     OSStatus OnInitialize() override {
         if (worker_.joinable()) return noErr;
@@ -1059,7 +1060,17 @@ public:
             while (!stop_) @autoreleasepool {
                 if (present()) {
                     misses=0;
-                    if (!listed) { plugin_->AddDevice(device_); listed=true; }
+                    if (!listed) {
+                        // Load the firmware now, while nothing waits on it.
+                        // Otherwise the first stream after connecting would
+                        // spend several seconds booting inside StartIO.
+                        if (!firmware_.empty()) {
+                            const int boot=bootDAC(firmware_.c_str());
+                            os_log(OS_LOG_DEFAULT,"DS-DAC connected: boot %{public}s",boot ? "failed" : "ready");
+                        }
+                        plugin_->AddDevice(device_);
+                        listed=true;
+                    }
                 } else if (listed && ++misses>=6) {
                     plugin_->RemoveDevice(device_);
                     listed=false;
@@ -1072,6 +1083,7 @@ public:
 private:
     std::shared_ptr<aspl::Plugin> plugin_;
     std::shared_ptr<Device> device_;
+    std::string firmware_;
     std::thread worker_;
     std::atomic<bool> stop_{false};
 };
@@ -1115,7 +1127,7 @@ std::shared_ptr<aspl::Driver> createDriver() {
         std::function<void(CFPropertyListRef)>([handler](CFPropertyListRef value) {
             if (value && CFEqual(value,kCFBooleanTrue)) handler->requestLoudnessReset();
         }));
-    driver->SetDriverHandler(std::make_shared<Monitor>(plugin,device));
+    driver->SetDriverHandler(std::make_shared<Monitor>(plugin,device,path ? path.fileSystemRepresentation : ""));
     return driver;
 }
 }

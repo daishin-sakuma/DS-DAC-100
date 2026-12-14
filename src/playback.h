@@ -21,6 +21,9 @@ int playDACWithSettings(const char *firmware,unsigned rate,DACRender render,DACR
                         DACStarted started,void *context,CFDictionaryRef settings);
 int playDSD(const char *firmware, unsigned rate, DACRenderDSD render, DACRunning running,
             DACStarted started, void *context);
+// Loads the firmware into a DS-DAC that has just been connected, or checks an
+// already running one. 0 when ready. Serialised: safe to call from several threads.
+int bootDAC(const char *firmware);
 #ifdef __cplusplus
 }
 #endif
