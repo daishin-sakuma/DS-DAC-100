@@ -16,7 +16,7 @@ enum {
     DSDACEventHALGap = 6,          // a=silent frames inserted, b=expected sample time, c=actual sample time
     DSDACEventHALOverlap = 7,      // a=repeated frames skipped, b=expected sample time, c=actual sample time
     DSDACEventHALResync = 8,       // a=sample time jump (frames), b=expected, c=actual
-    DSDACEventFloorChanged = 9,    // a=new floor in microseconds, b=1 after underrun / 2 relaxed, c=refill target frames
+    DSDACEventFloorChanged = 9,    // a=new floor in microseconds, b=1 after underrun / 2 relaxed / 3 after a worker stall, c=refill target frames
     DSDACEventStreamRestart = 10,  // a=frames discarded at restart, b=attempt, c=0
     DSDACEventReconnect = 11,      // a=attempt, b=play() result, c=0
     DSDACEventInitialFill = 12,    // a=output frames of silence before audio, b=ring level, c=fill target

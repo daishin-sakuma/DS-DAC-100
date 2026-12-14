@@ -48,7 +48,8 @@ private:
 };
 
 // Safety floor for the ring trough. Starts small for low latency, rises after
-// each underrun, and relaxes slowly after a long clean stretch.
+// each underrun or to cover a stall of the USB worker, and relaxes slowly after
+// a long clean stretch.
 struct AdaptiveFloor {
     double base = .008, step = .004, ceiling = .064, relaxAfter = 300, relaxStep = .001;
     double value = .008, clean = 0;
@@ -57,6 +58,15 @@ struct AdaptiveFloor {
     bool underrun() {
         clean = 0;
         const double next = std::min(ceiling, value + step);
+        const bool changed = next != value;
+        value = next;
+        return changed;
+    }
+    // The USB worker went unscheduled for `seconds`. Raise the floor to cover a
+    // stall that long before one empties the ring. Returns true when it changed.
+    bool cover(double seconds) {
+        clean = 0;
+        const double next = std::min(ceiling, std::max(value, seconds));
         const bool changed = next != value;
         value = next;
         return changed;

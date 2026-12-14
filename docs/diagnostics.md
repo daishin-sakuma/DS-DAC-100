@@ -16,7 +16,7 @@
 | 通知音やほかのアプリの再生開始・終了でプチッ | IO バッファの小さいクライアントが加わり、Core Audio の書き込みが 1 周期分遅れた（0.3.9 初版で確認） | 毎秒統計の `MinWrite`/`MaxWrite` の変化（4096 → 512 など）、`MinWriteLeadMs` の低下、直前の `client-add` |
 | プチッと一瞬途切れる | リングが空になった | `underrun` → `recovered`、`FloorMs` の上昇、毎秒統計の `MinLevelMs` |
 | 同上 | Core Audio が IO 周期を飛ばした | `hal-gap`（足りない分を無音で補う）、`hal-overlap`、`hal-resync` |
-| 同上 | USB 送信スレッドが動けなかった | `worker-stall`、`transport-late`、毎秒統計の `MaxLoopGapMs` |
+| 同上 | USB 送信スレッドが動けなかった | `worker-stall`、`transport-late`、毎秒統計の `MaxLoopGapMs`。0.3.13 以降は `worker-stall` の直後に `floor-changed`（b=3）で安全余裕を止まった時間まで広げる |
 | 一時的に何度も途切れる（CPU 負荷が高いとき） | USB 送信スレッドの処理が時間枠を超え、実行が遅れた（0.3.10 で確認：Audio Meter の DS-DAC-100 出力解析が 8 ms あたり 1.4〜3 ms） | `worker-stall`、`transport-late`、毎秒統計の `MaxRenderMs`（1 ms を超えたら要注意）と `MaxLoopGapMs`、その後の `align` |
 | 0.2〜0.5 秒止まる | USB 転送が失敗し、DAC を初期化し直した | `frame-error` / `enqueue-error` → `errors-persisted` → `transport-stop (FAILED)` → `reconnect` → `stream-restart` |
 | 1 秒前後止まる | USB の応答が返らない | `timeout`、`clock-lost` |

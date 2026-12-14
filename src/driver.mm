@@ -304,6 +304,7 @@ public:
         // adapts to the chunk sizes and stalls actually seen on this Mac.
         prefillSetting_=inRate*prefillMs/1000;
         floor_.reset(.008);
+        stallPendingMs_=0;
         floorMicros_=llround(floor_.value*1e6);
         maxWriteSeen_=512;
         nextSample_=-1;
@@ -709,6 +710,14 @@ private:
         const unsigned outRate=outputRate_.load(std::memory_order_relaxed);
         window_.reads.fetch_add(1,std::memory_order_relaxed);
         window_.readFrames.fetch_add(frames,std::memory_order_relaxed);
+        // A USB worker stall: the next one as long would empty the ring, so
+        // widen the floor now instead of after an underrun.
+        if (const uint32_t stall=stallPendingMs_.exchange(0,std::memory_order_relaxed)) {
+            if (floor_.cover(stall/1000.0)) {
+                floorMicros_=llround(floor_.value*1e6);
+                journal_.post(DSDACEventFloorChanged,floorMicros_.load(),3,refillTarget(timeline));
+            }
+        }
         if (!prefilling_) {
             atomicMin(window_.minLevel,(int64_t)level);
             if (timeline) {
@@ -824,6 +833,7 @@ private:
     std::atomic<unsigned> headIndex_{0};
     std::atomic<double> headSample_{0}, lagPublished_{0};
     uint64_t (*hostNow_)()=mach_absolute_time;
+    std::atomic<uint32_t> stallPendingMs_{0};
     static void transportEvent(void *ctx,unsigned type,int64_t a,int64_t b,int64_t c) {
         auto *self=static_cast<Output *>(ctx);
         switch (type) {
@@ -831,7 +841,12 @@ private:
         case DSDACStatRender: atomicMax(self->window_.maxRender,(uint64_t)a); return;
         case DSDACEventTransportLate: ++self->transportLate_; break;
         case DSDACEventFrameError: case DSDACEventEnqueueError: case DSDACEventControlError: ++self->transportErrors_; break;
-        case DSDACEventWorkerStall: ++self->workerStalls_; break;
+        case DSDACEventWorkerStall:
+            ++self->workerStalls_;
+            // The reader runs on this same thread and raises the floor before
+            // its next read (see read()).
+            atomicMax(self->stallPendingMs_,(uint32_t)std::max<int64_t>(0,a));
+            break;
         default: break;
         }
         if (DSDACEventIsFault(type)) self->window_.faults.fetch_add(1,std::memory_order_relaxed);

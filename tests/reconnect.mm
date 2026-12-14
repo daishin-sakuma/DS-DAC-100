@@ -46,7 +46,9 @@ extern "C" int playDACWithSettings(const char *firmware,unsigned rate,DACRender 
                                    DACStarted started,void *context,CFDictionaryRef) {
     return playDAC(firmware,rate,render,running,started,context);
 }
-extern "C" void dacSetEventHandler(DACEventHandler,void *) {}
+static DACEventHandler eventHandler;
+static void *eventContext;
+extern "C" void dacSetEventHandler(DACEventHandler handler,void *context) { eventHandler=handler; eventContext=context; }
 extern "C" int bootDAC(const char *) { return 0; }
 static uint64_t fakeTicks=0;
 static bool timelineTest=true;
@@ -157,6 +159,28 @@ int main() { @autoreleasepool {
             }
         }
         assert(heard>=3000 && last==4096);
+    }
+    output.OnStopIO();
+
+    // A USB worker stall widens the safety floor at once, before any underrun.
+    assert(output.OnStartIO()==noErr);
+    {
+        std::vector<float> steady(2*4096,.25f), sink(2*64);
+        output.OnWriteMixedOutput({},0,0,steady.data(),4096*8);
+        for (int i=0;i<20;++i) manualRender(manualContext,sink.data(),64);
+        NSDictionary *before=CFBridgingRelease(output.copyDiagnostics());
+        assert([before[@"FloorMs"] doubleValue]<8.5);
+        assert(eventHandler);
+        eventHandler(eventContext,DSDACEventWorkerStall,38,8,0);
+        manualRender(manualContext,sink.data(),64);
+        NSDictionary *after=CFBridgingRelease(output.copyDiagnostics(true));
+        assert(std::fabs([after[@"FloorMs"] doubleValue]-38)<.5);
+        assert([after[@"WorkerStalls"] intValue]==1);
+        assert([after[@"BufferRecoveries"] intValue]==[before[@"BufferRecoveries"] intValue]);
+        BOOL widened=NO;
+        for (NSDictionary *e in after[@"Events"])
+            if ([e[@"Name"] isEqual:@"floor-changed"] && [e[@"B"] intValue]==3) widened=YES;
+        assert(widened);
     }
     output.OnStopIO();
 

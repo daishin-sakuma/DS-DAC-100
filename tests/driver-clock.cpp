@@ -74,6 +74,12 @@ int main() {
     assert(floor.elapse(2) && std::abs(floor.value - (floor.ceiling - .001)) < 1e-9);
     for (int i = 0; i < 100; ++i) floor.elapse(300);
     assert(floor.value == floor.base);
+    // A worker stall raises the floor to its length at once, never lowers it,
+    // stays under the ceiling and restarts the clean stretch.
+    assert(floor.cover(.038) && std::abs(floor.value - .038) < 1e-9);
+    assert(!floor.cover(.024) && std::abs(floor.value - .038) < 1e-9);
+    assert(!floor.elapse(299));
+    assert(floor.cover(.5) && floor.value == floor.ceiling);
 
     std::puts("Two-hour trough-control simulations passed at 44.1, 48 and 192 kHz.");
 }

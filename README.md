@@ -4,7 +4,7 @@ DS-DAC-100 を「DS-DAC-100」というステレオ出力として Core Audio �
 
 ## 対象 macOS
 
-KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対象外](https://www.korg.com/jp/support/download/software/0/528/4476/) としている。現行（0.3.12）のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
+KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対象外](https://www.korg.com/jp/support/download/software/0/528/4476/) としている。現行（0.3.13）のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
 
 | macOS | 対象 CPU | 実機での確認 |
 | --- | --- | --- |
@@ -179,6 +179,8 @@ log show --last 10m --style compact --predicate 'sender == "DSDAC" AND eventMess
 - 再生の開始に失敗したアプリを、診断で再生中と表示しなくなりました。失敗は `io-start-failed` として記録します。
 - DACが応答しないときは、Core Audioを待たせずに開始・停止を打ち切ります（開始15秒、停止2秒）。新しく接続したDACは接続時に起動しておき、最初の再生がすぐ始まるようにしました。
 - 開発用の `build/test-hal` が設定の保存を受け付けず、停止時に落ちていた問題を直しました。保存されたクロック補正値も確認します。
+
+0.3.13では、USB送信スレッドが一瞬動けなかったとき（`worker-stall`）に、すぐ安全余裕を広げます。これまでは実際に途切れてから広げていたため、Macが忙しい瞬間に一度だけ短く途切れることがありました。止まっていた時間の分だけ、途切れる前に余裕を確保します（上限64 ms）。広げた余裕は、途切れずに5分過ぎるごとに1 msずつ戻ります。
 
 更新後は、Core Audioが古いドライバを読み込んだままにならないよう、インストール後に `sudo killall coreaudiod` を実行するか、Macを再起動してください。`dist/dsdac-diag` の表示でバージョンを確認できます。
 
