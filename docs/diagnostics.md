@@ -22,6 +22,7 @@
 | 1 秒前後止まる | USB の応答が返らない | `timeout`、`clock-lost` |
 | 歪む・割れる | フルスケールを超えた | `ClipCandidates`、`Peak`（途切れとは別） |
 | ほかのアプリの再生開始で途切れる | クライアントの追加で IO の状況が変わった | `client-add` / `io-start` と、その前後の障害イベント |
+| 再生を始めたアプリが鳴らない | IO の開始に失敗した（DAC が応答しない、USB の取り合いなど）。そのクライアントは再生中に数えない | `io-start-failed`（クライアント ID、OSStatus、PID）、多くは `start-timeout` や `worker-stuck` と一緒 |
 
 ## 集め方
 

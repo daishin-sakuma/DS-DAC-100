@@ -4,10 +4,24 @@
 
 static OSStatus changed(AudioServerPlugInHostRef h, AudioObjectID obj, UInt32 n,
                         const AudioObjectPropertyAddress *addr) { return noErr; }
+// Settings storage, as coreaudiod provides it: the driver saves its learned
+// clock drift when a stream stops, so the host must implement both calls.
+static NSMutableDictionary *storage;
 static OSStatus copySetting(AudioServerPlugInHostRef host,CFStringRef key,CFPropertyListRef *data) {
     (void)host;
-    (void)key;
-    *data=NULL;
+    id value=storage[(__bridge NSString *)key];
+    *data=value ? CFBridgingRetain(value) : NULL;
+    return noErr;
+}
+static OSStatus saveSetting(AudioServerPlugInHostRef host,CFStringRef key,CFPropertyListRef data) {
+    (void)host;
+    if (!key || !data) return kAudioHardwareIllegalOperationError;
+    storage[(__bridge NSString *)key]=(__bridge id)data;
+    return noErr;
+}
+static OSStatus deleteSetting(AudioServerPlugInHostRef host,CFStringRef key) {
+    (void)host;
+    [storage removeObjectForKey:(__bridge NSString *)key];
     return noErr;
 }
 static AudioObjectID child(AudioServerPlugInDriverRef driver, AudioObjectID obj,
@@ -30,7 +44,9 @@ int main(int argc,char **argv) {
         if (!cf) return 1;
         void *(*factory)(CFAllocatorRef,CFUUIDRef)=CFBundleGetFunctionPointerForName(cf,CFSTR("DSDACFactory"));
         AudioServerPlugInDriverRef driver=factory ? factory(NULL,kAudioServerPlugInTypeUUID) : NULL;
-        static AudioServerPlugInHostInterface host={.PropertiesChanged=changed,.CopyFromStorage=copySetting};
+        storage=[NSMutableDictionary dictionary];
+        static AudioServerPlugInHostInterface host={.PropertiesChanged=changed,.CopyFromStorage=copySetting,
+                                                    .WriteToStorage=saveSetting,.DeleteFromStorage=deleteSetting};
         if (!driver || (*driver)->Initialize(driver,&host)) return 1;
         AudioObjectID device=0;
         for (int i=0;i<50 && !device;++i) {
@@ -62,7 +78,11 @@ int main(int argc,char **argv) {
             usleep(10000);
         }
         OSStatus stopped=(*driver)->StopIO(driver,device,1);
-        printf("HAL device %u stream %u write %d stop %d\n",device,stream,(int)status,(int)stopped);
-        return status || stopped;
+        // Stopping saves the learned drift: a finite number under its key.
+        id drift=storage[@"ClockDriftV1"];
+        BOOL saved=drift && [drift isKindOfClass:NSNumber.class] && isfinite([drift doubleValue]);
+        printf("HAL device %u stream %u write %d stop %d drift %s\n",device,stream,(int)status,(int)stopped,
+               saved ? [[drift description] UTF8String] : "missing");
+        return status || stopped || !saved;
     }
 }

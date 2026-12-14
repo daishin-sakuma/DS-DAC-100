@@ -129,6 +129,52 @@ int main() { @autoreleasepool {
     assert(writes>=5 && reads>=401);  // history also holds the earlier sessions
     output.OnStopIO();
 
+    // HAL repeats whole blocks it already sent (starts 0, 512, 0, 512, 1024):
+    // the repeats are dropped entirely and the audio comes out once, in order.
+    // Each frame carries its number as left/right, which survives any gain.
+    assert(output.OnStartIO()==noErr);
+    {
+        std::vector<float> numbered(2*512);
+        auto send=[&](unsigned start) {
+            for (unsigned i=0;i<512;++i) { numbered[2*i]=float(start+i+1); numbered[2*i+1]=1; }
+            output.OnWriteMixedOutput({},0,start,numbered.data(),512*8);
+        };
+        const unsigned starts[]={0,512,0,512,1024,1536,2048,2560,3072,3584};
+        for (unsigned start:starts) send(start);
+        NSDictionary *repeat=CFBridgingRelease(output.copyDiagnostics());
+        assert([repeat[@"HALOverlapFrames"] intValue]==1024 && [repeat[@"HALGapFrames"] intValue]==0);
+        std::vector<float> played(2*64);
+        long last=0;
+        unsigned heard=0;
+        for (int i=0;i<200;++i) {
+            manualRender(manualContext,played.data(),64);
+            for (unsigned f=0;f<64;++f) {
+                if (played[2*f+1]==0) continue;
+                const long frame=lround(played[2*f]/played[2*f+1]);
+                assert(!last || frame==last+1);   // no frame twice, none skipped
+                last=frame;
+                ++heard;
+            }
+        }
+        assert(heard>=3000 && last==4096);
+    }
+    output.OnStopIO();
+
+    // The resampler's history count saturates: running past 2^32 input frames
+    // (about 6 h at 192 kHz) keeps every tap valid, and a restart clears it.
+    {
+        SRCHistory history;
+        assert(!history.covers(1));
+        history.advance(3);
+        assert(history.covers(3) && !history.covers(4));
+        for (int i=0;i<5;++i) history.advance(1u<<31);   // 2^33.3 frames in all
+        assert(history.covers(4096) && history.frames==SRCHistory::limit);
+        history.advance(~0u);
+        assert(history.covers(SRCHistory::limit));
+        history.reset();
+        assert(!history.covers(1));
+    }
+
     // A client with a small IO buffer joins and leaves. HAL then delivers
     // each sample later or earlier, so the ring level jumps by the change in
     // buffer size, but samples still arrive before their time. Reading
@@ -193,6 +239,21 @@ int main() { @autoreleasepool {
     assert(first==kAudioHardwareNotRunningError && firstTime<1s);
     auto [second,secondTime]=timed([&]{ return output.OnStartIO(); });
     assert(second==kAudioHardwareNotRunningError && secondTime<1s);
+    // A client whose start fails through the device is never shown as running,
+    // and the failure is recorded.
+    device->SetControlHandler(&output);
+    aspl::ClientInfo failing;
+    failing.ClientID=7;
+    failing.ProcessID=4242;
+    output.OnAddClient(failing);
+    assert(device->StartIO(device->GetID(),7)!=noErr);
+    {
+        NSDictionary *d=CFBridgingRelease(output.copyDiagnostics(true));
+        BOOL listed=NO, failed=NO;
+        for (NSDictionary *c in d[@"Clients"]) if ([c[@"ClientID"] intValue]==7) { listed=YES; assert(![c[@"Running"] boolValue]); }
+        for (NSDictionary *e in d[@"Events"]) if ([e[@"Name"] isEqual:@"io-start-failed"]) failed=YES;
+        assert(listed && failed);
+    }
     auto stopTime=timed([&]{ output.OnStopIO(); return 0; }).second;
     assert(stopTime<1s);
     NSDictionary *hung=CFBridgingRelease(output.copyDiagnostics(true));

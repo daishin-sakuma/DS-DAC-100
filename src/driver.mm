@@ -97,6 +97,18 @@ static DriverDSPSettings signalSettings(NSDictionary *settings) {
     return p;
 }
 
+// How many input frames behind the resampler's read position are valid audio
+// since the stream (re)started. Kept as a saturating count, not as a difference
+// of free-running 32-bit positions, which wraps after 2^32 input frames (about
+// 6 hours at 192 kHz) and would drop valid history for a moment.
+struct SRCHistory {
+    static constexpr unsigned limit=1u<<20;   // far more than any kernel's taps
+    unsigned frames=0;
+    void reset() { frames=0; }
+    void advance(unsigned count) { frames=count>=limit-frames ? limit : frames+count; }
+    bool covers(unsigned back) const { return back<=frames; }
+};
+
 class Output final : public aspl::ControlRequestHandler, public aspl::IORequestHandler {
 public:
     Output(std::shared_ptr<aspl::Device> device,std::string firmware,bool (*isPresent)()=present)
@@ -234,6 +246,15 @@ public:
                start ? "start" : "stop",client,pid,bundle,running);
         }
     }
+    void noteIOFailed(UInt32 client,OSStatus status) {
+        pid_t pid=0;
+        {
+            std::lock_guard guard(historyMutex_);
+            if (clients_.count(client)) pid=clients_[client].pid;
+        }
+        journal_.post(DSDACEventIOStartFailed,client,status,pid);
+        os_log(diagnosticsLog(),"DS-DAC io start failed id=%u pid=%d status=%d",client,pid,(int)status);
+    }
     void noteRate(double from,double to) { journal_.post(DSDACEventRateChange,llround(from),llround(to),0); }
     CFPropertyListRef copyMeter() {
         monitorRequestedUntil_=monitorClock()+500;
@@ -309,7 +330,8 @@ public:
         unsigned retry=settings ? (unsigned)number(settings,@"RetryMs") : 250;
         free(srcKernel_);
         srcKernel_=nullptr;
-        srcIndex_=srcOrigin_=0;
+        srcIndex_=0;
+        srcHistory_.reset();
         fraction_=0;
         step_=double(inRate)/rate;
         if (rate!=inRate) {
@@ -474,12 +496,17 @@ public:
                 window_.faults.fetch_add(1,std::memory_order_relaxed);
                 journal_.post(DSDACEventHALGap,llround(delta),llround(nextSample_),llround(sampleTime));
             } else if (delta<=-1) {
+                // Only the frames past what is already queued are new. When the
+                // whole block was queued before, keep the expected position
+                // and the write head where they are: moving them back would
+                // queue the following blocks a second time.
                 const unsigned repeated=std::min<unsigned>((unsigned)llround(-delta),frames);
                 samples+=2*repeated;
                 frames-=repeated;
                 halOverlapFrames_+=repeated;
                 window_.faults.fetch_add(1,std::memory_order_relaxed);
                 journal_.post(DSDACEventHALOverlap,repeated,llround(nextSample_),llround(sampleTime));
+                if (!frames) return;
             }
         }
         nextSample_=sampleTime+bytes/8;
@@ -511,7 +538,8 @@ private:
                 self->refillWait_=0;
                 self->prefill_=self->refillTarget(false);
                 self->tail_.store(head,std::memory_order_release);
-                self->srcIndex_=self->srcOrigin_=head;
+                self->srcIndex_=head;
+                self->srcHistory_.reset();
                 self->fraction_=0;
                 self->prefilling_=true;
                 self->clock_.pause();
@@ -628,7 +656,7 @@ private:
             if (timeline && lag>target+inputRate_.load(std::memory_order_relaxed)*.004) {
                 const unsigned skip=std::min<unsigned>((unsigned)(lag-target),available-1);
                 journal_.post(DSDACEventAlign,skip,llround(lag),target);
-                if (srcKernel_) srcIndex_+=skip; else tail+=skip;
+                if (srcKernel_) { srcIndex_+=skip; srcHistory_.advance(skip); } else tail+=skip;
                 lag-=skip;
             }
         }
@@ -639,7 +667,7 @@ private:
         if (timeline && !prefilling_ && lag>target+inputRate_.load(std::memory_order_relaxed)*.012 && available>1) {
             const unsigned skip=std::min<unsigned>((unsigned)(lag-target),available-1);
             journal_.post(DSDACEventAlign,skip,llround(lag),target);
-            if (srcKernel_) srcIndex_+=skip; else tail+=skip;
+            if (srcKernel_) { srcIndex_+=skip; srcHistory_.advance(skip); } else tail+=skip;
             lag-=skip;
             fadeIn_=fadeLength_;
             clock_.pause();
@@ -659,7 +687,7 @@ private:
                 float stereo[2]={};
                 for (unsigned k=0;k<srcTaps_;++k) {
                     int offset=srcAnchor_-(int)k;
-                    if (offset<0 && srcIndex_-srcOrigin_<(unsigned)-offset) continue;
+                    if (offset<0 && !srcHistory_.covers((unsigned)-offset)) continue;
                     unsigned index=srcIndex_+offset;
                     float *coeff=srcKernel_+row*srcTaps_+k;
                     float weight=coeff[0]+sub*(coeff[srcTaps_]-coeff[0]);
@@ -670,6 +698,7 @@ private:
                 fraction_+=step_;
                 unsigned advance=(unsigned)fraction_;
                 srcIndex_+=advance;
+                srcHistory_.advance(advance);
                 fraction_-=advance;
             }
             if (srcIndex_-tail>srcTaps_) tail=srcIndex_-srcTaps_;
@@ -911,7 +940,8 @@ private:
     std::atomic<bool> meterWanted_{false},meterResetRequested_{true},meterStop_{false};
     std::thread meterThread_;
     float *srcKernel_=nullptr;
-    unsigned srcIndex_=0,srcOrigin_=0,srcTaps_=0,limit_=capacity,prefill_=0;
+    unsigned srcIndex_=0,srcTaps_=0,limit_=capacity,prefill_=0;
+    SRCHistory srcHistory_;
     int srcAnchor_=0;
     double fraction_=0,step_=1;
     bool reconnect_=true,prefilling_=false;
@@ -960,8 +990,12 @@ protected:
         return status;
     }
     OSStatus StartIOImpl(UInt32 client,UInt32 startCount) override {
-        if (auto *output=dynamic_cast<Output *>(GetControlHandler())) output->noteIO(client,true);
         OSStatus status=aspl::Device::StartIOImpl(client,startCount);
+        // A client counts as running only once its start succeeded: libASPL
+        // sends no StopIO for a failed start.
+        if (auto *output=dynamic_cast<Output *>(GetControlHandler())) {
+            if (status) output->noteIOFailed(client,status); else output->noteIO(client,true);
+        }
         if (!status && startCount==0) {
             mach_timebase_info_data_t timebase{};
             mach_timebase_info(&timebase);
