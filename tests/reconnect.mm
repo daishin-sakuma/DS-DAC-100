@@ -119,7 +119,7 @@ int main() { @autoreleasepool {
     for (int i=0;i<400;++i) manualRender(manualContext,out.data(),24);  // drain past empty
     auto [after,afterNames]=names();
     assert([after[@"BufferRecoveries"] intValue]==1);
-    assert([after[@"FloorMs"] doubleValue]>8.5);   // floor raised after the underrun
+    assert([after[@"FloorMs"] doubleValue]>20.5);  // floor raised after the underrun
     assert([afterNames containsObject:@"underrun"] && [afterNames containsObject:@"floor-changed"]);
     assert([after[@"History"] count]>=1 && [after[@"DiagnosticsVersion"] intValue]==2);
     unsigned writes=0, reads=0;
@@ -169,12 +169,16 @@ int main() { @autoreleasepool {
         output.OnWriteMixedOutput({},0,0,steady.data(),4096*8);
         for (int i=0;i<20;++i) manualRender(manualContext,sink.data(),64);
         NSDictionary *before=CFBridgingRelease(output.copyDiagnostics());
-        assert([before[@"FloorMs"] doubleValue]<8.5);
+        assert(std::fabs([before[@"FloorMs"] doubleValue]-20)<.5);   // the starting floor
+        // Reported delay: floor 20 ms + 4 ms of lag sawtooth + 5 queued 8 ms
+        // batches + half a batch.
+        assert(std::fabs(output.presentationSeconds()-.068)<1e-9);
         assert(eventHandler);
         eventHandler(eventContext,DSDACEventWorkerStall,38,8,0);
         manualRender(manualContext,sink.data(),64);
         NSDictionary *after=CFBridgingRelease(output.copyDiagnostics(true));
         assert(std::fabs([after[@"FloorMs"] doubleValue]-38)<.5);
+        assert(std::fabs(output.presentationSeconds()-.086)<1e-9);
         assert([after[@"WorkerStalls"] intValue]==1);
         assert([after[@"BufferRecoveries"] intValue]==[before[@"BufferRecoveries"] intValue]);
         BOOL widened=NO;

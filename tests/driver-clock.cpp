@@ -82,6 +82,16 @@ int main() {
     assert(!floor.cover(.024) && std::abs(floor.value - .038) < 1e-9);
     assert(!floor.elapse(299));
     assert(floor.cover(.5) && floor.value == floor.ceiling);
+    // A floor learned in an earlier stream is restored within base and ceiling.
+    floor.reset(.020);
+    floor.restore(.038);
+    assert(std::abs(floor.value - .038) < 1e-9);
+    floor.restore(.001);
+    assert(floor.value == .020);
+    floor.restore(1);
+    assert(floor.value == floor.ceiling);
+    floor.restore(std::numeric_limits<double>::quiet_NaN());
+    assert(floor.value == floor.ceiling);
 
     std::puts("Two-hour trough-control simulations passed at 44.1, 48 and 192 kHz.");
 }

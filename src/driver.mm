@@ -255,7 +255,35 @@ public:
         journal_.post(DSDACEventIOStartFailed,client,status,pid);
         os_log(diagnosticsLog(),"DS-DAC io start failed id=%u pid=%d status=%d",client,pid,(int)status);
     }
-    void noteRate(double from,double to) { journal_.post(DSDACEventRateChange,llround(from),llround(to),0); }
+    void noteRate(double from,double to) {
+        journal_.post(DSDACEventRateChange,llround(from),llround(to),0);
+        reportLatency(to);
+    }
+    // How long after HAL's "now" for a sample the DAC plays it: the read
+    // position trails HAL by the floor plus about half the lag sawtooth, then
+    // each batch waits behind the rest of the USB queue.
+    double presentationSeconds() const {
+        const double batch=batchMs_/1000.0;
+        return floor_.value+.004+(queueDepth_-1)*batch+batch/2;
+    }
+    // Publishes that delay as the device latency. HAL applies a latency change
+    // as a configuration change, which restarts IO, so it is only called while
+    // no stream runs: when the device appears, after a stream stops and on a
+    // rate change. A margin widened during a stream is reported at its end.
+    void reportLatency(double rate) {
+        if (!(rate>0)) return;
+        if (storage_ && !floorRestored_) {
+            floor_.reset(floorBase);
+            auto [saved,ok]=storage_->ReadFloat("RingFloorV1");
+            if (ok) floor_.restore(saved);
+            floorRestored_=true;
+        }
+        const UInt32 frames=(UInt32)llround(presentationSeconds()*rate);
+        if (auto device=device_.lock(); device && device->GetLatency()!=frames) {
+            device->SetLatencyAsync(frames);
+            journal_.post(DSDACEventLatency,frames,llround(rate),llround(floor_.value*1e6));
+        }
+    }
     CFPropertyListRef copyMeter() {
         monitorRequestedUntil_=monitorClock()+500;
         uint64_t reading=monitorReading_.load();
@@ -303,7 +331,15 @@ public:
         // PrefillMs is now a lower bound on every refill. The floor below
         // adapts to the chunk sizes and stalls actually seen on this Mac.
         prefillSetting_=inRate*prefillMs/1000;
-        floor_.reset(.008);
+        // Start with room for a typical stall on a busy Mac, and from the floor
+        // this Mac needed in earlier streams when that was more.
+        floor_.reset(floorBase);
+        if (storage_) {
+            auto [saved,ok]=storage_->ReadFloat("RingFloorV1");
+            if (ok) floor_.restore(saved);
+        }
+        batchMs_=settings && number(settings,@"BatchMs")>0 ? number(settings,@"BatchMs") : 8;
+        queueDepth_=settings && number(settings,@"QueueDepth")>0 ? number(settings,@"QueueDepth") : 6;
         stallPendingMs_=0;
         lostTime_=false;
         catchUpFrames_=0;
@@ -446,7 +482,13 @@ public:
             }
             worker_.join();
             dacSetEventHandler(nullptr,nullptr);
-            if (storage_) storage_->WriteFloat("ClockDriftV1",clock_.learned());
+            if (storage_) {
+                storage_->WriteFloat("ClockDriftV1",clock_.learned());
+                storage_->WriteFloat("RingFloorV1",floor_.value);
+            }
+            // While nothing plays, tell Core Audio the delay of the next
+            // stream, so players can line video up with the sound.
+            if (auto device=device_.lock()) reportLatency(device->GetNominalSampleRate());
             journal_.post(DSDACEventSessionStop,overrunFrames_.load(),underrunFrames_.load(),bufferRecoveries_.load());
             os_log(OS_LOG_DEFAULT,"DS-DAC ring: discarded=%llu silence=%llu frames recoveries=%llu refill=%llu hal-gap=%llu hal-overlap=%llu resyncs=%llu late=%llu errors=%llu stalls=%llu reconnects=%llu floor=%.1f ms clock=%{public}.1f ppm",
                    (unsigned long long)overrunFrames_.load(),(unsigned long long)underrunFrames_.load(),
@@ -845,6 +887,10 @@ private:
     std::atomic<double> headSample_{0}, lagPublished_{0};
     uint64_t (*hostNow_)()=mach_absolute_time;
     std::atomic<uint32_t> stallPendingMs_{0};
+    // Starting floor: room for the 20-30 ms stalls seen on busy Macs.
+    static constexpr double floorBase=.020;
+    double batchMs_=8, queueDepth_=6;
+    bool floorRestored_=false;
     // Set when the USB worker lost time; lets read() skip ahead for a moment.
     std::atomic<bool> lostTime_{false};
     unsigned catchUpFrames_=0;
@@ -1136,6 +1182,8 @@ public:
                             os_log(OS_LOG_DEFAULT,"DS-DAC connected: boot %{public}s",boot ? "failed" : "ready");
                         }
                         plugin_->AddDevice(device_);
+                        if (auto *output=dynamic_cast<Output *>(device_->GetControlHandler()))
+                            output->reportLatency(device_->GetNominalSampleRate());
                         listed=true;
                     }
                 } else if (listed && ++misses>=6) {

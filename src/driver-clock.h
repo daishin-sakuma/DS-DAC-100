@@ -56,6 +56,10 @@ struct AdaptiveFloor {
     double base = .008, step = .004, ceiling = .064, relaxAfter = 300, relaxStep = .001;
     double value = .008, clean = 0;
     void reset(double baseSeconds) { base = value = baseSeconds; clean = 0; }
+    // Start from the floor this Mac needed before, never below the base.
+    void restore(double learnedSeconds) {
+        if (learnedSeconds == learnedSeconds) value = std::clamp(learnedSeconds, base, ceiling);
+    }
     // Returns true when the floor changed.
     bool underrun() {
         clean = 0;

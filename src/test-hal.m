@@ -78,11 +78,13 @@ int main(int argc,char **argv) {
             usleep(10000);
         }
         OSStatus stopped=(*driver)->StopIO(driver,device,1);
-        // Stopping saves the learned drift: a finite number under its key.
-        id drift=storage[@"ClockDriftV1"];
-        BOOL saved=drift && [drift isKindOfClass:NSNumber.class] && isfinite([drift doubleValue]);
-        printf("HAL device %u stream %u write %d stop %d drift %s\n",device,stream,(int)status,(int)stopped,
-               saved ? [[drift description] UTF8String] : "missing");
+        // Stopping saves the learned drift and the safety floor (seconds,
+        // 20 to 64 ms), each a finite number under its key.
+        id drift=storage[@"ClockDriftV1"], floor=storage[@"RingFloorV1"];
+        BOOL saved=drift && [drift isKindOfClass:NSNumber.class] && isfinite([drift doubleValue]) &&
+                   floor && [floor isKindOfClass:NSNumber.class] && [floor doubleValue]>=.0199 && [floor doubleValue]<=.0641;
+        printf("HAL device %u stream %u write %d stop %d drift %s floor %s\n",device,stream,(int)status,(int)stopped,
+               drift ? [[drift description] UTF8String] : "missing",floor ? [[floor description] UTF8String] : "missing");
         return status || stopped || !saved;
     }
 }
