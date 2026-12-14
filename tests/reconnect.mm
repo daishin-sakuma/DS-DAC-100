@@ -4,6 +4,9 @@ using namespace std::chrono_literals;
 static std::atomic<bool> connected{false}, resumed{false};
 static std::atomic<unsigned> probes{0}, attempts{0};
 static bool meterTest=false, manualTest=false;
+// Busy DAC: the first `busyStarts` attempts fail as if another process held
+// the USB device; later ones play like manualTest.
+static std::atomic<int> busyStarts{0}, busyCalls{0};
 static std::atomic<bool> hangTest{false}, hangRelease{false};
 static DACRender manualRender;
 static void *manualContext;
@@ -15,6 +18,9 @@ extern "C" int playDAC(const char *, unsigned, DACRender render, DACRunning runn
         // return until released, whatever running() says.
         while (!hangRelease) std::this_thread::sleep_for(1ms);
         return 1;
+    }
+    if (busyStarts>0 || busyCalls>0) {
+        if (++busyCalls<=busyStarts) { started(context,0); return 1; }
     }
     if (manualTest) {
         manualRender=render;
@@ -187,6 +193,37 @@ int main() { @autoreleasepool {
         assert(widened);
     }
     output.OnStopIO();
+
+    // A start that fails because the USB device is still held (right after
+    // Core Audio restarts) is tried again and then succeeds; a device that
+    // stays busy fails once the retry window has passed.
+    manualTest=true;
+    busyStarts=3;
+    busyCalls=0;
+    {
+        auto t0=std::chrono::steady_clock::now();
+        assert(output.OnStartIO()==noErr);
+        assert(busyCalls==4 && std::chrono::steady_clock::now()-t0<2s);
+        NSDictionary *d=CFBridgingRelease(output.copyDiagnostics(true));
+        unsigned retries=0;
+        for (NSDictionary *e in d[@"Events"]) retries+=[e[@"Name"] isEqual:@"start-retry"];
+        assert(retries==3);
+        output.OnStopIO();
+    }
+    busyStarts=1000;
+    busyCalls=0;
+    output.setStartRetry(std::chrono::milliseconds(600));
+    {
+        auto t0=std::chrono::steady_clock::now();
+        assert(output.OnStartIO()==kAudioHardwareNotRunningError);
+        const auto took=std::chrono::steady_clock::now()-t0;
+        assert(took>=500ms && took<2s && busyCalls>=2);
+        output.OnStopIO();
+    }
+    output.setStartRetry(std::chrono::milliseconds(3000));
+    busyStarts=0;
+    busyCalls=0;
+    manualTest=false;
 
     // The resampler's history count saturates: running past 2^32 input frames
     // (about 6 h at 192 kHz) keeps every tap valid, and a restart clears it.

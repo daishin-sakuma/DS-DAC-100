@@ -24,6 +24,7 @@
 | 歪む・割れる | フルスケールを超えた | `ClipCandidates`、`Peak`（途切れとは別） |
 | ほかのアプリの再生開始で途切れる | クライアントの追加で IO の状況が変わった | `client-add` / `io-start` と、その前後の障害イベント |
 | 動画の音と映像がずれる | Core Audio に知らせたレイテンシと実際の遅れの差（0.3.15 以降は安全余裕が再生中に広がった分は、その再生の終了後に反映） | `latency`（a=報告したフレーム数、b=サンプリングレート、c=安全余裕 µs）、`FloorMs` |
+| Core Audio の再起動直後に再生を始めると鳴らない | 終了中の古いプロセスが USB 機器をつかんだまま（Exclusive open failed）。0.3.16 以降は最大 3 秒やり直す | `start-retry`（a=回数、b=play() の戻り値）、だめなら `io-start-failed` |
 | 再生を始めたアプリが鳴らない | IO の開始に失敗した（DAC が応答しない、USB の取り合いなど）。そのクライアントは再生中に数えない | `io-start-failed`（クライアント ID、OSStatus、PID）、多くは `start-timeout` や `worker-stuck` と一緒 |
 
 ## 集め方

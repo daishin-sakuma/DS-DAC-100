@@ -393,6 +393,7 @@ public:
         truePeakEnabled_=dsp_.settings.truePeak;
         head_=tail_=0;
         ready_=0;
+        startFailed_=false;
         overrunFrames_=underrunFrames_=bufferRecoveries_=0;
         refillFrames_=restartDiscarded_=halGapFrames_=halOverlapFrames_=halResyncs_=0;
         transportLate_=transportErrors_=workerStalls_=reconnects_=0;
@@ -415,9 +416,29 @@ public:
                                                     (__bridge CFDictionaryRef)settings) :
                                   playDAC(firmware_.c_str(),rate,render,running,started,this);
             };
-            unsigned attempt=0;
+            unsigned attempt=0, startAttempt=0;
+            const auto retryUntil=std::chrono::steady_clock::now()+startRetry_;
             for (;;) {
                 const int result=play();
+                // The first start failed. Right after Core Audio restarts, the
+                // old process can hold the USB device for a few seconds, so try
+                // again every 250 ms for a short while before reporting it.
+                bool retryStart=false;
+                {
+                    std::lock_guard guard(mutex_);
+                    if (startFailed_ || (ready_==0 && result)) {
+                        startFailed_=false;
+                        if (active_ && std::chrono::steady_clock::now()<retryUntil) retryStart=true;
+                        else { ready_=-1; readyChanged_.notify_all(); }
+                    }
+                }
+                if (retryStart) {
+                    journal_.post(DSDACEventStartRetry,++startAttempt,result,0);
+                    std::unique_lock lock(mutex_);
+                    readyChanged_.wait_for(lock,std::chrono::milliseconds(250),[this]{return !active_;});
+                    if (!active_) break;
+                    continue;
+                }
                 if (!(result && active_ && reconnect_)) break;
                 ++reconnects_;
                 journal_.post(DSDACEventReconnect,++attempt,result,0);
@@ -591,7 +612,10 @@ private:
             }
             return;
         }
-        self->ready_=ok ? 1 : -1;
+        // A failed first start is left to the worker, which may try again
+        // (the DAC can still be held by a Core Audio process shutting down).
+        if (!ok) { self->startFailed_=true; return; }
+        self->ready_=1;
         self->readyChanged_.notify_one();
     }
     static void render(void *ctx,float *samples,unsigned frames) {
@@ -858,6 +882,7 @@ public:
     // Tests: start from a drift as if it had been saved by an earlier process.
     void seedClock(double drift) { clock_.seed(drift); clockSeeded_=true; }
     void setTimeouts(std::chrono::milliseconds start,std::chrono::milliseconds stop) { startTimeout_=start; stopTimeout_=stop; }
+    void setStartRetry(std::chrono::milliseconds window) { startRetry_=window; }
 private:
     // Ring index of the next frame to write and its HAL sample time.
     void publishWriteHead(unsigned head,double sample) {
@@ -997,6 +1022,7 @@ private:
     std::atomic<double> sessionStart_{0};
     AdaptiveFloor floor_;
     bool clockSeeded_=false;
+    bool startFailed_=false;   // guarded by mutex_
     std::atomic<int64_t> floorMicros_{8000};
     std::atomic<unsigned> maxWriteSeen_{512}, prefillPublished_{0};
     unsigned prefillSetting_=0, fadeIn_=0, fadeLength_=192, refillKind_=0;
@@ -1037,7 +1063,7 @@ private:
     int ready_=0;
     std::atomic<bool> active_{false}, workerDone_{true};
     // Start covers a firmware boot if the presence monitor has not done it.
-    std::chrono::milliseconds startTimeout_{15000}, stopTimeout_{2000};
+    std::chrono::milliseconds startTimeout_{15000}, stopTimeout_{2000}, startRetry_{3000};
     std::array<float,capacity*2> ring_{};
     DriverClock clock_;
     std::atomic<double> clockRate_{1};
