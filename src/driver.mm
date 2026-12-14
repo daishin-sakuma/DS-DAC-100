@@ -305,6 +305,8 @@ public:
         prefillSetting_=inRate*prefillMs/1000;
         floor_.reset(.008);
         stallPendingMs_=0;
+        lostTime_=false;
+        catchUpFrames_=0;
         floorMicros_=llround(floor_.value*1e6);
         maxWriteSeen_=512;
         nextSample_=-1;
@@ -645,6 +647,15 @@ private:
             if (timeline) lag=halNow-(headSample-double(int(stampHead-readIndex)));
         };
         measureLag(srcKernel_ ? srcIndex_ : tail);
+        // A USB worker stall: the next one as long would empty the ring, so
+        // widen the floor now instead of after an underrun. Before the target
+        // below, so a catch-up skip lands on the wider floor.
+        if (const uint32_t stall=stallPendingMs_.exchange(0,std::memory_order_relaxed)) {
+            if (floor_.cover(stall/1000.0)) {
+                floorMicros_=llround(floor_.value*1e6);
+                journal_.post(DSDACEventFloorChanged,floorMicros_.load(),3,refillTarget(timeline));
+            }
+        }
         // The level target is fixed when the fill starts; the lag target
         // follows the floor.
         const unsigned target=timeline ? refillTarget(true) : prefill_;
@@ -665,7 +676,13 @@ private:
         // the read position trails far behind. Jump back to the target at
         // once, behind a short fade, instead of slowing the clock for half a
         // minute; the stall has already interrupted the sound.
-        if (timeline && !prefilling_ && lag>target+inputRate_.load(std::memory_order_relaxed)*.012 && available>1) {
+        // Only then: a lag that grows slowly means the clock correction is
+        // off, and skipping it away would hide that error from the clock and
+        // cut the sound again every few seconds.
+        if (lostTime_.exchange(false,std::memory_order_relaxed)) catchUpFrames_=outputRate_.load(std::memory_order_relaxed)/5;
+        const bool catchingUp=catchUpFrames_>0;
+        catchUpFrames_-=std::min(catchUpFrames_,frames);
+        if (timeline && !prefilling_ && catchingUp && lag>target+inputRate_.load(std::memory_order_relaxed)*.012 && available>1) {
             const unsigned skip=std::min<unsigned>((unsigned)(lag-target),available-1);
             journal_.post(DSDACEventAlign,skip,llround(lag),target);
             if (srcKernel_) { srcIndex_+=skip; srcHistory_.advance(skip); } else tail+=skip;
@@ -710,14 +727,6 @@ private:
         const unsigned outRate=outputRate_.load(std::memory_order_relaxed);
         window_.reads.fetch_add(1,std::memory_order_relaxed);
         window_.readFrames.fetch_add(frames,std::memory_order_relaxed);
-        // A USB worker stall: the next one as long would empty the ring, so
-        // widen the floor now instead of after an underrun.
-        if (const uint32_t stall=stallPendingMs_.exchange(0,std::memory_order_relaxed)) {
-            if (floor_.cover(stall/1000.0)) {
-                floorMicros_=llround(floor_.value*1e6);
-                journal_.post(DSDACEventFloorChanged,floorMicros_.load(),3,refillTarget(timeline));
-            }
-        }
         if (!prefilling_) {
             atomicMin(window_.minLevel,(int64_t)level);
             if (timeline) {
@@ -804,6 +813,8 @@ public:
         return false;
     }
     void setHostClock(uint64_t (*clock)()) { hostNow_=clock; }
+    // Tests: start from a drift as if it had been saved by an earlier process.
+    void seedClock(double drift) { clock_.seed(drift); clockSeeded_=true; }
     void setTimeouts(std::chrono::milliseconds start,std::chrono::milliseconds stop) { startTimeout_=start; stopTimeout_=stop; }
 private:
     // Ring index of the next frame to write and its HAL sample time.
@@ -834,15 +845,22 @@ private:
     std::atomic<double> headSample_{0}, lagPublished_{0};
     uint64_t (*hostNow_)()=mach_absolute_time;
     std::atomic<uint32_t> stallPendingMs_{0};
+    // Set when the USB worker lost time; lets read() skip ahead for a moment.
+    std::atomic<bool> lostTime_{false};
+    unsigned catchUpFrames_=0;
     static void transportEvent(void *ctx,unsigned type,int64_t a,int64_t b,int64_t c) {
         auto *self=static_cast<Output *>(ctx);
         switch (type) {
         case DSDACStatLoopGap: atomicMax(self->window_.maxLoopGap,(uint64_t)a); return;
         case DSDACStatRender: atomicMax(self->window_.maxRender,(uint64_t)a); return;
-        case DSDACEventTransportLate: ++self->transportLate_; break;
+        case DSDACEventTransportLate:
+            ++self->transportLate_;
+            self->lostTime_.store(true,std::memory_order_relaxed);
+            break;
         case DSDACEventFrameError: case DSDACEventEnqueueError: case DSDACEventControlError: ++self->transportErrors_; break;
         case DSDACEventWorkerStall:
             ++self->workerStalls_;
+            self->lostTime_.store(true,std::memory_order_relaxed);
             // The reader runs on this same thread and raises the floor before
             // its next read (see read()).
             atomicMax(self->stallPendingMs_,(uint32_t)std::max<int64_t>(0,a));

@@ -18,8 +18,10 @@ public:
     // New stream on the same DAC: the drift between host and DAC clocks is a
     // property of the hardware, so start from the rate learned last time.
     void restart() { pause(); correction_ = integral_; lastTrough_ = 0; }
-    // Start from a drift saved by an earlier process (ratio - 1).
-    void seed(double offset) { integral_ = correction_ = std::clamp(offset, -.002, .002); }
+    // Start from a drift saved by an earlier process (ratio - 1). Host and DAC
+    // crystals differ by tens of ppm; anything far beyond that is a learning
+    // error, so a saved value is trusted only up to +/-300 ppm.
+    void seed(double offset) { integral_ = correction_ = std::clamp(offset, -.0003, .0003); }
     double learned() const { return integral_; }
 
     // levelSeconds: ring level after a read. floorSeconds: the trough to keep.

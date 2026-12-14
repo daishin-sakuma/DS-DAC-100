@@ -59,6 +59,8 @@ int main() {
     const double ratio = clock.observe(1, 48000, .02, .008);
     clock.pause();
     assert(std::abs(clock.observe(1, 48000, 0, .008) - ratio) < 1e-9);
+    clock.seed(.0015);   // an implausible saved drift is trusted only to 300 ppm
+    assert(clock.learned() == .0003);
     clock.seed(.0003);
     clock.restart();
     assert(std::abs(clock.observe(1, 48000, .008, .008) - 1.0003) < 1e-9);

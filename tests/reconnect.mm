@@ -228,7 +228,11 @@ int main() { @autoreleasepool {
         }
         // At 65 s the USB worker loses 45 ms: it reschedules ahead, so those
         // frames are never read and the read position falls behind.
-        if (fakeTicks==44100ull*65) readClock+=44100*45/1000;
+        if (fakeTicks==44100ull*65) {
+            readClock+=44100*45/1000;
+            // The real worker reports such a gap (well over three batches).
+            eventHandler(eventContext,DSDACEventWorkerStall,53,8,0);
+        }
         if (fakeTicks==settle) {
             NSDictionary *d=CFBridgingRelease(output.copyDiagnostics(false));
             settledRecoveries=[d[@"BufferRecoveries"] unsignedIntValue];
@@ -239,15 +243,64 @@ int main() { @autoreleasepool {
     std::printf("buffer-size switches: %u underruns (%s)\n",switchRecoveries,timelineTest ? "timeline" : "ring level");
     if (timelineTest) {
         assert(switchRecoveries==0 && [timeline[@"HALGapFrames"] intValue]==0);
-        const double lagMs=[timeline[@"LagMs"] doubleValue];
-        assert(lagMs>4 && lagMs<30);
-        bool aligned=false;
-        for (NSDictionary *e in timeline[@"Events"]) aligned|=[e[@"Name"] isEqual:@"align"] && [e[@"A"] intValue]>44100*30/1000;
-        assert(aligned);   // the stall was skipped at once, not drained by the clock
+        // After the stall the floor covers it (53 ms); the read position sits
+        // just above that floor instead of trailing far behind.
+        const double lagMs=[timeline[@"LagMs"] doubleValue], floorMs=[timeline[@"FloorMs"] doubleValue];
+        assert(std::fabs(floorMs-53)<.5);
+        assert(lagMs>floorMs-4 && lagMs<floorMs+20);
     }
     output.OnStopIO();
     output.setHostClock(mach_absolute_time);
     manualTest=false;
+
+    // 192 kHz with 4096-frame HAL cycles and a 30 ms USB worker stall every
+    // 20 s, as on a busy Mac, starting from a badly learned drift of +1500 ppm
+    // saved by an earlier process (seen on a real system). The stalls may be
+    // skipped once each, but the clock correction must settle near the true
+    // drift (zero here) and the ring must not be skipped again and again
+    // between stalls, which once kept the correction near +2000 ppm.
+    {
+        aspl::DeviceParameters fast;
+        fast.SampleRate=192000;
+        auto device192=std::make_shared<Device>(std::make_shared<aspl::Context>(),fast);
+        Output output192(device192,"",simulatedPresence);
+        manualTest=true;
+        output192.setHostClock(fakeClock);
+        output192.seedClock(.0015);
+        assert(output192.OnStartIO()==noErr);
+        double hal=0, next=0;
+        uint64_t readAt=0;
+        std::vector<float> chunk192(2*4096,.25f), sink192(2*256);
+        const unsigned rate=192000, batch=1536, microframe=192;   // 8 ms in 8 reads
+        for (fakeTicks=0;fakeTicks<rate*120ull;++fakeTicks) {
+            const double ratio=output192.clockRate();
+            hal+=ratio;
+            output192.publishAnchor(fakeTicks,hal,1/ratio);
+            while (next<=hal+4096) {
+                output192.OnWriteMixedOutput({},0,next,chunk192.data(),4096*8);
+                next+=4096;
+            }
+            if (fakeTicks>=readAt) {
+                for (unsigned done=0;done<batch;done+=microframe) manualRender(manualContext,sink192.data(),microframe);
+                readAt+=batch;
+            }
+            if (fakeTicks>=rate*10ull && fakeTicks%(rate*20ull)==0) {
+                readAt+=rate*30/1000;                       // the worker lost 30 ms
+                eventHandler(eventContext,DSDACEventWorkerStall,38,8,0);
+            }
+        }
+        NSDictionary *d=CFBridgingRelease(output192.copyDiagnostics(true));
+        unsigned aligns=0;
+        for (NSDictionary *e in d[@"Events"]) aligns+=[e[@"Name"] isEqual:@"align"];
+        const double ppm=[d[@"ClockPPM"] doubleValue];
+        std::printf("192 kHz with stalls: clock %+.1f ppm, %u skips, floor %.1f ms, %u underruns\n",
+                    ppm,aligns,[d[@"FloorMs"] doubleValue],[d[@"BufferRecoveries"] unsignedIntValue]);
+        assert(std::fabs(ppm)<100);
+        assert(aligns<=6);           // at most one per stall (6 stalls)
+        assert([d[@"BufferRecoveries"] intValue]==0);
+        output192.OnStopIO();
+        manualTest=false;
+    }
 
     // A DAC that hangs in USB must not hold HAL's control thread: start gives
     // up after its timeout, stop sets the worker aside, and further starts are
