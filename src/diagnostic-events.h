@@ -28,6 +28,9 @@ enum {
     DSDACEventIOStart = 22,        // a=client id, b=running clients before, c=pid
     DSDACEventIOStop = 23,         // a=client id, b=running clients after, c=pid
     DSDACEventRateChange = 24,     // a=old Hz, b=new Hz, c=0
+    DSDACEventStartTimeout = 25,   // a=timeout ms, b=0, c=0: the DAC did not report a start; IO refused
+    DSDACEventStopTimeout = 26,    // a=timeout ms, b=0, c=0: the USB worker did not return; set aside
+    DSDACEventWorkerStuck = 27,    // a=0, b=0, c=0: a start refused while a stuck worker remains
 
     // USB transport (src/playback.m)
     DSDACEventTransportStart = 40, // a=rate Hz, b=batch ms, c=queue depth
@@ -67,6 +70,9 @@ static inline const char *DSDACEventName(unsigned type) {
     case DSDACEventIOStart: return "io-start";
     case DSDACEventIOStop: return "io-stop";
     case DSDACEventRateChange: return "rate-change";
+    case DSDACEventStartTimeout: return "start-timeout";
+    case DSDACEventStopTimeout: return "stop-timeout";
+    case DSDACEventWorkerStuck: return "worker-stuck";
     case DSDACEventTransportStart: return "transport-start";
     case DSDACEventTransportStop: return "transport-stop";
     case DSDACEventTransportLate: return "transport-late";
@@ -90,6 +96,7 @@ static inline int DSDACEventIsFault(unsigned type) {
     case DSDACEventReconnect: case DSDACEventTransportLate: case DSDACEventFrameError:
     case DSDACEventEnqueueError: case DSDACEventTimeout: case DSDACEventClockLost:
     case DSDACEventErrorsPersisted: case DSDACEventWorkerStall: case DSDACEventControlError:
+    case DSDACEventStartTimeout: case DSDACEventStopTimeout: case DSDACEventWorkerStuck:
         return 1;
     default:
         return 0;

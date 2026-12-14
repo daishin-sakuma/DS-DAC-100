@@ -124,6 +124,8 @@ public:
     }
     ~Output() override {
         OnStopIO();
+        // A worker that never returned from USB is joined only here, at unload.
+        if (stuck_.joinable()) stuck_.join();
         meterStop_=true;
         if (meterThread_.joinable()) meterThread_.join();
         {
@@ -253,6 +255,17 @@ public:
     void requestLoudnessReset() { resetLoudnessRequested_=true; monitorProgramme_=0; }
     OSStatus OnStartIO() override {
         OnStopIO();
+        // HAL calls this on its control thread: never wait on USB without a
+        // limit, or the whole audio system stops answering (coreaudiod waits
+        // on this driver service). A worker stuck in USB keeps the device.
+        if (stuck_.joinable()) {
+            if (!workerDone_.load()) {
+                journal_.post(DSDACEventWorkerStuck,0,0,0);
+                os_log_error(OS_LOG_DEFAULT,"DS-DAC start refused: the previous USB worker has not returned");
+                return kAudioHardwareNotRunningError;
+            }
+            stuck_.join();
+        }
         auto device=device_.lock();
         if (!device) return kAudioHardwareBadDeviceError;
         const unsigned inRate=device->GetNominalSampleRate();
@@ -334,6 +347,7 @@ public:
                settings[@"QueueDepth"],prefillMs,settings[@"Bypass"],policy);
         dacSetEventHandler(transportEvent,this);
         active_=true;
+        workerDone_=false;
         worker_=std::thread([this,rate,retry,settings] {
             auto play=[&] {
                 return settings ? playDACWithSettings(firmware_.c_str(),rate,render,running,started,this,
@@ -359,10 +373,26 @@ public:
                 } while (active_);
                 if (!active_) break;
             }
-            active_=false;
+            {
+                std::lock_guard guard(mutex_);
+                active_=false;
+                workerDone_=true;
+            }
+            readyChanged_.notify_all();
         });
         std::unique_lock lock(mutex_);
-        readyChanged_.wait(lock,[this]{return ready_!=0;});
+        if (!readyChanged_.wait_for(lock,startTimeout_,[this]{return ready_!=0;})) {
+            // The DAC did not answer: give up the start and let the worker
+            // wind down on its own. OnStopIO collects it without blocking HAL.
+            active_=false;
+            lock.unlock();
+            readyChanged_.notify_all();
+            journal_.post(DSDACEventStartTimeout,
+                          (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(startTimeout_).count(),0,0);
+            os_log_error(OS_LOG_DEFAULT,"DS-DAC start timed out after %lld ms",
+                         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(startTimeout_).count());
+            return kAudioHardwareNotRunningError;
+        }
         return ready_>0 ? kAudioHardwareNoError : kAudioHardwareNotRunningError;
     }
     void OnStopIO() override {
@@ -372,6 +402,23 @@ public:
         }
         readyChanged_.notify_all();
         if (worker_.joinable()) {
+            // Wait a bounded time for USB to wind down. A worker that does not
+            // return is set aside (still owned, joined at unload) so HAL's
+            // control thread is never held by a stuck transfer.
+            bool done;
+            {
+                std::unique_lock lock(mutex_);
+                done=readyChanged_.wait_for(lock,stopTimeout_,[this]{return workerDone_.load();});
+            }
+            if (!done) {
+                stuck_=std::move(worker_);
+                journal_.post(DSDACEventStopTimeout,
+                              (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(stopTimeout_).count(),0,0);
+                os_log_error(OS_LOG_DEFAULT,"DS-DAC stop timed out after %lld ms; the USB worker is set aside",
+                             (long long)std::chrono::duration_cast<std::chrono::milliseconds>(stopTimeout_).count());
+                publish();
+                return;
+            }
             worker_.join();
             dacSetEventHandler(nullptr,nullptr);
             if (storage_) storage_->WriteFloat("ClockDriftV1",clock_.learned());
@@ -719,6 +766,7 @@ public:
         return false;
     }
     void setHostClock(uint64_t (*clock)()) { hostNow_=clock; }
+    void setTimeouts(std::chrono::milliseconds start,std::chrono::milliseconds stop) { startTimeout_=start; stopTimeout_=stop; }
 private:
     // Ring index of the next frame to write and its HAL sample time.
     void publishWriteHead(unsigned head,double sample) {
@@ -874,11 +922,12 @@ private:
     std::weak_ptr<aspl::Device> device_;
     std::string firmware_;
     bool (*isPresent_)();
-    std::thread worker_;
+    std::thread worker_, stuck_;
     std::mutex mutex_;
     std::condition_variable readyChanged_;
     int ready_=0;
-    std::atomic<bool> active_{false};
+    std::atomic<bool> active_{false}, workerDone_{true};
+    std::chrono::milliseconds startTimeout_{5000}, stopTimeout_{2000};
     std::array<float,capacity*2> ring_{};
     DriverClock clock_;
     std::atomic<double> clockRate_{1};

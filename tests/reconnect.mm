@@ -4,11 +4,18 @@ using namespace std::chrono_literals;
 static std::atomic<bool> connected{false}, resumed{false};
 static std::atomic<unsigned> probes{0}, attempts{0};
 static bool meterTest=false, manualTest=false;
+static std::atomic<bool> hangTest{false}, hangRelease{false};
 static DACRender manualRender;
 static void *manualContext;
 static bool simulatedPresence() { ++probes; return connected; }
 extern "C" int playDAC(const char *, unsigned, DACRender render, DACRunning running,
                        DACStarted started, void *context) {
+    if (hangTest) {
+        // A DAC that never answers: no start report, and the call does not
+        // return until released, whatever running() says.
+        while (!hangRelease) std::this_thread::sleep_for(1ms);
+        return 1;
+    }
     if (manualTest) {
         manualRender=render;
         manualContext=context;
@@ -170,4 +177,36 @@ int main() { @autoreleasepool {
     output.OnStopIO();
     output.setHostClock(mach_absolute_time);
     manualTest=false;
+
+    // A DAC that hangs in USB must not hold HAL's control thread: start gives
+    // up after its timeout, stop sets the worker aside, and further starts are
+    // refused at once until the worker returns. Then playback works again.
+    output.setTimeouts(200ms,200ms);
+    hangTest=true;
+    auto timed=[&](auto call) {
+        auto t0=std::chrono::steady_clock::now();
+        auto result=call();
+        return std::make_pair(result,std::chrono::steady_clock::now()-t0);
+    };
+    auto [first,firstTime]=timed([&]{ return output.OnStartIO(); });
+    assert(first==kAudioHardwareNotRunningError && firstTime<1s);
+    auto [second,secondTime]=timed([&]{ return output.OnStartIO(); });
+    assert(second==kAudioHardwareNotRunningError && secondTime<1s);
+    auto stopTime=timed([&]{ output.OnStopIO(); return 0; }).second;
+    assert(stopTime<1s);
+    NSDictionary *hung=CFBridgingRelease(output.copyDiagnostics(true));
+    NSMutableSet *hangEvents=[NSMutableSet set];
+    for (NSDictionary *e in hung[@"Events"]) [hangEvents addObject:e[@"Name"]];
+    assert([hangEvents containsObject:@"start-timeout"] && [hangEvents containsObject:@"stop-timeout"] &&
+           [hangEvents containsObject:@"worker-stuck"]);
+    hangRelease=true;
+    hangTest=false;
+    manualTest=true;
+    await([&]{ return output.OnStartIO()==noErr; });
+    output.OnStopIO();
+    manualTest=false;
+    std::printf("stuck USB worker: start %lld ms, refused restart %lld ms, stop %lld ms\n",
+        (long long)std::chrono::duration_cast<std::chrono::milliseconds>(firstTime).count(),
+        (long long)std::chrono::duration_cast<std::chrono::milliseconds>(secondTime).count(),
+        (long long)std::chrono::duration_cast<std::chrono::milliseconds>(stopTime).count());
 } }
