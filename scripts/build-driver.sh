@@ -12,20 +12,31 @@ fi
 d=build/DSDAC.driver/Contents
 mkdir -p "$d/MacOS" "$d/Resources" build/obj
 arch=(-Werror=unguarded-availability -arch arm64 -arch x86_64 -Xarch_arm64 -mmacosx-version-min=11.0 -Xarch_x86_64 -mmacosx-version-min=10.15)
+# Our sources build with all warnings as errors; libASPL's headers are system
+# headers here, so their own warnings do not stop the build.
+warn=(-Wall -Wextra -Werror)
+objects=()
+newest_header=$(ls -t "$lib"/include/aspl/*.hpp | head -1)
 for f in "$lib"/src/*.cpp; do
     o=build/obj/$(basename "$f" .cpp).o
-    if [[ ! -f "$o" || "$f" -nt "$o" || scripts/build-driver.sh -nt "$o" ]]; then
+    objects+=("$o")
+    if [[ ! -f "$o" || "$f" -nt "$o" || "$newest_header" -nt "$o" || scripts/build-driver.sh -nt "$o" ]]; then
         xcrun clang++ -O2 -std=c++17 "${arch[@]}" -I"$lib/include" -c "$f" -o "$o"
     fi
 done
 for f in usb playback driver-settings; do
-    xcrun clang -O2 -fobjc-arc "${arch[@]}" -c "src/$f.m" -o "build/obj/$f.o"
+    xcrun clang -O2 -fobjc-arc "${warn[@]}" "${arch[@]}" -c "src/$f.m" -o "build/obj/$f.o"
+    objects+=("build/obj/$f.o")
 done
 for f in driver-dsp pcm-dsp vu-meter monitor-meter; do
-    xcrun clang -O3 "${arch[@]}" -c "src/$f.c" -o "build/obj/$f.o"
+    xcrun clang -O3 "${warn[@]}" "${arch[@]}" -c "src/$f.c" -o "build/obj/$f.o"
+    objects+=("build/obj/$f.o")
 done
-xcrun clang++ -O2 -std=c++17 -fobjc-arc "${arch[@]}" -I"$lib/include" -c src/driver.mm -o build/obj/dac_entry.o
-xcrun clang++ -bundle "${arch[@]}" build/obj/*.o -framework Foundation -framework IOKit -framework IOUSBHost -framework CoreAudio -framework Accelerate -o "$d/MacOS/DSDAC"
+# Newer SDKs' libc++ warns (#warning) that the macOS 10.15 target is no
+# longer supported; the driver still supports it, so that one stays a warning.
+xcrun clang++ -O2 -std=c++17 -fobjc-arc "${warn[@]}" -Wno-error=#warnings "${arch[@]}" -isystem "$lib/include" -c src/driver.mm -o build/obj/dac_entry.o
+objects+=(build/obj/dac_entry.o)
+xcrun clang++ -bundle "${arch[@]}" "${objects[@]}" -framework Foundation -framework IOKit -framework IOUSBHost -framework CoreAudio -framework Accelerate -o "$d/MacOS/DSDAC"
 cp src/Info.plist "$d/"
 cp config/DriverSettings.plist "$d/Resources/"
 cp build/resources/KORGUA "$d/Resources/"

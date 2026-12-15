@@ -28,6 +28,10 @@ NSDictionary *DSDACSanitizeSettings(id proposed, NSArray<NSDictionary *> *schema
         } else if (choices) {
             result[key]=[choices containsObject:value ?: NSNull.null] ? value : fallback;
         } else if ([value isKindOfClass:[NSNumber class]]) {
+            // A plist <true/> or <false/> is stored as the number 1 or 0, the
+            // way the panel writes switches; the USB settings reader accepts
+            // numbers only, so a boolean would otherwise fall back to default.
+            if (CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID()) value=@([value boolValue] ? 1 : 0);
             double n=[value doubleValue];
             if (!isfinite(n) || n<[item[@"min"] doubleValue] || n>[item[@"max"] doubleValue] ||
                 ([item[@"integer"] boolValue] && floor(n)!=n)) value=fallback;

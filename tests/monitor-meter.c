@@ -93,6 +93,22 @@ int main(void) {
     read=monitorMeasure(&loudness,NULL,NULL,4800,1,0,-18,false);
     assert(read.integratedTenths==MonitorLevelFloor);
 
+    // The rate changes in place mid-window (192 kHz to 44.1 kHz): the windows
+    // start over at the new rate, so the next 20 ms window still completes.
+    {
+        MonitorMeter change={.calibration=vuCalibration(192000),.rate=192000};
+        monitorMeasure(&change,NULL,NULL,3000,1,0,VUReferenceDBFS,false);
+        change.rate=44100;
+        float half=.5f;
+        read=monitorMeasure(&change,&half,NULL,1,1,0,VUReferenceDBFS,false);
+        read=monitorMeasure(&change,NULL,NULL,882-1,1,0,VUReferenceDBFS,false);
+        assert(read.sampleLevelTenths[0]==-60);
+        // Without a rate nothing is measured and nothing breaks.
+        change.rate=0;
+        read=monitorMeasure(&change,&half,NULL,1,1,0,VUReferenceDBFS,false);
+        assert(read.sampleLevelTenths[0]==MonitorLevelFloor && read.integratedTenths==MonitorLevelFloor);
+    }
+
     MonitorMeter ppm=meter();
     for (unsigned i=0;i<frames;++i) samples[2*i]=1;
     read=monitorMeasure(&ppm,samples,NULL,480,2,0,-18,false);

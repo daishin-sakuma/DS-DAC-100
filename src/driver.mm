@@ -183,11 +183,11 @@ public:
             @"HALGapFrames":@(halGapFrames_.load()),@"HALOverlapFrames":@(halOverlapFrames_.load()),
             @"HALResyncs":@(halResyncs_.load()),@"TransportLate":@(transportLate_.load()),
             @"TransportErrors":@(transportErrors_.load()),@"WorkerStalls":@(workerStalls_.load()),
-            @"Reconnects":@(reconnects_.load()),@"LostEvents":@(lostEvents_),
+            @"Reconnects":@(reconnects_.load()),@"LostEvents":@(lostEvents_.load()),
             @"FloorMs":@(floorMicros_.load()/1000.0),@"RefillTargetMs":@(prefillPublished_.load()*1000.0/in),
             @"LevelMs":@(double(head_.load()-tail_.load())*1000.0/in),@"LagMs":@(lagPublished_.load()*1000.0/in),
             @"MaxWriteFrames":@(maxWriteSeen_.load()),@"ClockPPM":@((clockRate()-1)*1e6),
-            @"RingLimitFrames":@(limit_)}];
+            @"RingLimitFrames":@(limit_.load())}];
         std::lock_guard guard(historyMutex_);
         d[@"Settings"]=sessionSettings_ ?: @{};
         if (!detail) return CFBridgingRetain(d);
@@ -403,9 +403,9 @@ public:
             sessionSettings_=settings;
         }
         window_.take();
-        journal_.post(DSDACEventSessionStart,inRate,rate,limit_);
+        journal_.post(DSDACEventSessionStart,inRate,rate,limit_.load());
         os_log(diagnosticsLog(),"DS-DAC session start %u -> %u Hz version=%{public}@ ring=%u refill=%u frames profile=%{public}@ batch=%@ queue=%@ prefill=%u ms bypass=%@ policy=%d",
-               inRate,rate,version_,limit_,prefill_,settings[@"Profile"] ?: @"default",settings[@"BatchMs"],
+               inRate,rate,version_,limit_.load(),prefill_,settings[@"Profile"] ?: @"default",settings[@"BatchMs"],
                settings[@"QueueDepth"],prefillMs,settings[@"Bypass"],policy);
         dacSetEventHandler(transportEvent,this);
         active_=true;
@@ -540,7 +540,8 @@ public:
         atomicMax(maxWriteSeen_,frames);
         unsigned head=head_.load(std::memory_order_relaxed);
         const unsigned used=head-tail_.load(std::memory_order_acquire);
-        unsigned room=limit_-std::min(used,limit_);
+        const unsigned limit=limit_.load(std::memory_order_relaxed);
+        unsigned room=limit-std::min(used,limit);
         // HAL numbers every output frame. A jump forward means HAL skipped an
         // IO cycle; fill it with silence so the ring keeps its timing instead
         // of losing margin. A step back repeats frames already queued.
@@ -581,7 +582,7 @@ public:
         if (count<frames) {
             overrunFrames_.fetch_add(frames-count,std::memory_order_relaxed);
             window_.faults.fetch_add(1,std::memory_order_relaxed);
-            journal_.post(DSDACEventOverrun,frames-count,used,limit_);
+            journal_.post(DSDACEventOverrun,frames-count,used,limit);
         }
         for (unsigned i=0;i<count;++i)
             std::memcpy(&ring_[2*((head+i)%capacity)],samples+2*i,2*sizeof(float));
@@ -850,7 +851,7 @@ private:
         const double in=inputRate_.load(std::memory_order_relaxed);
         unsigned frames=(unsigned)lround((floor_.value+.008)*in)+(timeline ? 0 : maxWriteSeen_.load(std::memory_order_relaxed));
         frames=std::max(frames,prefillSetting_);
-        return std::min(frames,limit_/2);
+        return std::min(frames,limit_.load(std::memory_order_relaxed)/2);
     }
 public:
     // Core Audio timeline, from Device::GetZeroTimeStampImpl. Single writer.
@@ -958,7 +959,10 @@ private:
                 os_log_error(diagnosticsLog(),"DS-DAC event %{public}s a=%lld b=%lld c=%lld",name,r.a,r.b,r.c);
             else
                 os_log(diagnosticsLog(),"DS-DAC event %{public}s a=%lld b=%lld c=%lld",name,r.a,r.b,r.c);
-            [entries addObject:@{@"Time":@(t),@"Type":@(r.type),@"Name":@(name),@"A":@(r.a),@"B":@(r.b),@"C":@(r.c)}];
+            // Index: the journal's sequence number. Times of events posted
+            // together can be equal; readers tell records apart by Index.
+            [entries addObject:@{@"Index":@(r.index),@"Time":@(t),@"Type":@(r.type),@"Name":@(name),
+                                 @"A":@(r.a),@"B":@(r.b),@"C":@(r.c)}];
         }
         const auto w=window_.take();
         const double now=[NSDate date].timeIntervalSince1970;
@@ -968,7 +972,7 @@ private:
         if (active_ || w.writes || w.reads) {
             const double in=std::max(1u,inputRate_.load());
             auto ms=[&](int64_t frames) { return frames*1000.0/in; };
-            second=@{@"Time":@(now),@"Seconds":@(elapsed),@"Writes":@(w.writes),@"WriteFrames":@(w.writeFrames),
+            second=@{@"Index":@(++historyIndex_),@"Time":@(now),@"Seconds":@(elapsed),@"Writes":@(w.writes),@"WriteFrames":@(w.writeFrames),
                 @"MaxWrite":@(w.maxWrite),@"MinWrite":@(w.writes ? w.minWrite : 0),
                 @"MaxWriteGapMs":@(ticksToMs(w.maxWriteGap)),@"MaxLevelMs":@(ms(w.maxLevel)),
                 @"Reads":@(w.reads),@"ReadFrames":@(w.readFrames),
@@ -1011,7 +1015,9 @@ private:
     std::condition_variable publisherWake_;
     std::thread publisher_;
     bool publisherStop_=false;
-    uint64_t journalCursor_=0, lostEvents_=0;
+    uint64_t journalCursor_=0, historyIndex_=0;
+    // Read by copyDiagnostics on HAL threads without the publish lock.
+    std::atomic<uint64_t> lostEvents_{0};
     unsigned quietSeconds_=0;
     double lastPublish_=0;
     std::deque<NSDictionary *> events_, history_;
@@ -1045,7 +1051,8 @@ private:
     std::atomic<bool> meterWanted_{false},meterResetRequested_{true},meterStop_{false};
     std::thread meterThread_;
     float *srcKernel_=nullptr;
-    unsigned srcIndex_=0,srcTaps_=0,limit_=capacity,prefill_=0;
+    unsigned srcIndex_=0,srcTaps_=0,prefill_=0;
+    std::atomic<unsigned> limit_{capacity};   // set on start, read by diagnostics
     SRCHistory srcHistory_;
     int srcAnchor_=0;
     double fraction_=0,step_=1;

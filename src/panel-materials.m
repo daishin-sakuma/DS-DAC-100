@@ -104,6 +104,9 @@ void PMDrawBrushedMetal(NSRect rect, NSView *view, BOOL black) {
     if (pixels.width < 1 || pixels.height < 1) return;
     const double pixelsPerUnit = pixels.width / fmax(1, NSWidth(rect));
     const BOOL matches = brushedImage && brushedBlack == black && fabs(brushedSize.width - pixels.width) < 1 && fabs(brushedSize.height - pixels.height) < 1;
+    // Back at the size already drawn: forget any size still waiting, or the
+    // pending regeneration would replace this texture with a stale one.
+    if (matches) brushedPending = pixels;
     if (!matches && (!brushedImage || brushedBlack != black || pixels.width * pixels.height < 64 * 64)) {
         brushedBlack = black;
         brushedImage = brushedTexture((size_t)pixels.width, (size_t)pixels.height, pixelsPerUnit, black);
@@ -128,6 +131,7 @@ void PMDrawBrushedMetal(NSRect rect, NSView *view, BOOL black) {
                 }
                 brushedScheduled = NO;
                 settle = nil;
+                if (fabs(requested.width - brushedSize.width) < 1 && fabs(requested.height - brushedSize.height) < 1) return;
                 brushedImage = brushedTexture((size_t)requested.width, (size_t)requested.height, brushedPixelsPerUnit, brushedBlack);
                 brushedSize = requested;
                 target.needsDisplay = YES;
@@ -155,6 +159,7 @@ static NSImage *spunTexture(size_t diameter, double tone) {
     const size_t coarseRings = 30, fineRings = (size_t)ceil(radius * 1.25) + 2;
     double *coarse = malloc((coarseRings + 2) * sizeof(double));
     double *fine = malloc((fineRings + 2) * sizeof(double));
+    if (!coarse || !fine) { free(coarse); free(fine); free(pixels); return nil; }
     for (size_t i = 0; i < coarseRings + 2; ++i) coarse[i] = hashGauss(0xc0a5ull + i) * .58 * .7;
     // Fine radial streaks: the grooves are not perfectly round, so the
     // sheen breaks into rays running out from the centre.
@@ -187,7 +192,9 @@ static NSImage *spunTexture(size_t diameter, double tone) {
             // Grooves: strongest where the sheen is, as in the photograph.
             const double contrast = 1.2 + 2.6 * lobe;
             const double cp = r * coarseRings, fp = r * radius;
-            const size_t ci = (size_t)cp, fi = (size_t)fp;
+            // The antialiased rim reaches slightly past r = 1: keep the coarse
+            // index within the table (it reads ci and ci + 1).
+            const size_t ci = cp < coarseRings ? (size_t)cp : coarseRings, fi = (size_t)fp;
             double cf = cp - ci;
             cf = cf * cf * (3 - 2 * cf);
             (void)fi;

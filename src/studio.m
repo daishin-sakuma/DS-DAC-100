@@ -50,6 +50,8 @@ typedef struct {
     VUCalibration vu;
     VUMeter meters[2];
 } Session;
+// Long conversions stop as soon as playback is stopped or the app quits.
+static bool sessionRunning(void *context) { return !atomic_load(&((Session *)context)->stop); }
 
 static int keepPlaying(void *context) {
     Session *s=context;
@@ -186,7 +188,9 @@ static NSData *decode(NSURL *url,double *rate,NSString **message) {
     return data;
 }
 
-static BOOL applyImpulse(PCMResult *pcm,NSURL *url,unsigned rate,NSString **message) {
+static bool sessionRunning(void *context);
+
+static BOOL applyImpulse(PCMResult *pcm,NSURL *url,unsigned rate,void *session,NSString **message) {
     if (!url) return YES;
     double sourceRate;
     NSData *data=decode(url,&sourceRate,message);
@@ -195,11 +199,18 @@ static BOOL applyImpulse(PCMResult *pcm,NSURL *url,unsigned rate,NSString **mess
         *message=@"補正IRは出力レート換算で16,384フレーム以下にしてください。";
         return NO;
     }
-    PCMProfile neutral={.bandwidth=94,.attenuation=100,.eqHz=1000,.eqQ=0.707,.taps=128};
-    PCMResult ir=pcmProcess(data.bytes,data.length/8,sourceRate,rate,neutral);
-    BOOL ok=pcmConvolve(pcm,&ir);
+    // Resampled with its gain kept and its start padded, so a minimum-phase
+    // response is neither cut nor made louder or quieter by the rate change.
+    size_t lead=0;
+    PCMResult ir=pcmResampleImpulse(data.bytes,data.length/8,sourceRate,rate,&lead);
+    if (ir.frames>16384) {
+        free(ir.samples);
+        *message=@"補正IRは出力レート換算で16,384フレーム以下にしてください。";
+        return NO;
+    }
+    BOOL ok=ir.samples && pcmConvolveWhile(pcm,&ir,lead,sessionRunning,session);
     free(ir.samples);
-    if (!ok) *message=@"補正IRを適用できませんでした。";
+    if (!ok && sessionRunning(session)) *message=@"補正IRを適用できませんでした。";
     return ok;
 }
 
@@ -388,7 +399,7 @@ static PanelToggle *panelToggle(NSString *title,NSString *off,NSString *on,
 @property NSPopUpButton *vuPosition,*vuReference;
 @property NSSlider *vuTrim;
 @property NSTextField *vuTrimLabel;
-@property NSTextField *status,*detailStatus;
+@property NSTextField *detailStatus;
 @property FrontPanel *panel;
 @property NSTimer *panelTimer;
 @property NSPopUpButton *rate,*transfer;
@@ -470,7 +481,6 @@ static PanelToggle *panelToggle(NSString *title,NSString *off,NSString *on,
         [meterControls.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-54]
     ]];
     [self meterOptionsChanged:nil];
-    self.status=label(@"DS-DAC-100をUSBで接続し、ほかのアプリでのDAC再生を停止してください。");
     self.detailStatus=label(@"");
     self.graph=[ResponseView new];
     self.frequency=[ResponseView new];
@@ -554,6 +564,8 @@ static PanelToggle *panelToggle(NSString *title,NSString *off,NSString *on,
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
     (void)app; (void)visible;
+    // Quitting waits for playback to wind down; the windows stay closed.
+    if (self.terminating) return NO;
     [self showPlayer:nil];
     return YES;
 }
@@ -674,8 +686,10 @@ static PanelToggle *panelToggle(NSString *title,NSString *off,NSString *on,
     if (self.session) return;
     NSOpenPanel *panel=[NSOpenPanel openPanel];
     panel.allowsMultipleSelection=NO;
-    [panel beginWithCompletionHandler:^(NSModalResponse response) {
-        if (response!=NSModalResponseOK) return;
+    // A sheet on the player window: playback cannot start while it is open,
+    // and a choice made later never replaces a file that is playing.
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response!=NSModalResponseOK || self.session) return;
         self.url=panel.URL;
         self.panel.track=panel.URL.lastPathComponent;
         self.panel.notice=nil;
@@ -789,7 +803,7 @@ static PanelToggle *panelToggle(NSString *title,NSString *off,NSString *on,
     self.panel.progress=0;
     self.panel.peakMask=self.panel.clipMask=self.panel.overMask=0;
     [self.panel setNeedsDisplay:YES];
-    self.status.stringValue=dsd ? @"ネイティブDSDを準備しています…" : @"音源を読み込み、A/BのPCMを処理しています…";
+    self.detailStatus.stringValue=dsd ? @"ネイティブDSDを準備しています…" : @"音源を読み込み、A/BのPCMを処理しています…";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{ @autoreleasepool {
         NSString *message=nil;
         BOOL completed=NO;
@@ -806,21 +820,29 @@ static PanelToggle *panelToggle(NSString *title,NSString *off,NSString *on,
             session->rate=rate;
             session->vu=vuCalibration(rate);
             if (data && !atomic_load(&session->stop)) {
-                session->pcm[0]=pcmProcess(data.bytes,data.length/8,sourceRate,rate,a);
-                if (!atomic_load(&session->stop)) session->pcm[1]=pcmProcess(data.bytes,data.length/8,sourceRate,rate,b);
+                if (ceil(data.length/8.0*rate/sourceRate)>PCMMaxOutputFrames) {
+                    message=[NSString stringWithFormat:@"%.1f kHzでの再生は約%.0f分までです。出力レートを下げるか、短い音源を選んでください。",
+                             rate/1000.0,floor(PCMMaxOutputFrames/(double)rate/60)];
+                } else {
+                    session->pcm[0]=pcmProcessWhile(data.bytes,data.length/8,sourceRate,rate,a,sessionRunning,session);
+                    if (!atomic_load(&session->stop))
+                        session->pcm[1]=pcmProcessWhile(data.bytes,data.length/8,sourceRate,rate,b,sessionRunning,session);
+                }
             }
             if (session->pcm[0].samples && session->pcm[1].samples && !atomic_load(&session->stop) &&
-                applyImpulse(&session->pcm[0],impulseA,rate,&message) &&
-                applyImpulse(&session->pcm[1],impulseB,rate,&message) && !atomic_load(&session->stop)) {
+                applyImpulse(&session->pcm[0],impulseA,rate,session,&message) &&
+                applyImpulse(&session->pcm[1],impulseB,rate,session,&message) && !atomic_load(&session->stop)) {
                 double levelA=rms(session->pcm[0]),levelB=rms(session->pcm[1]);
                 session->trim[0]=match && levelA>0 && levelB>0 ? fmin(1,levelB/levelA) : 1;
                 session->trim[1]=match && levelA>0 && levelB>0 ? fmin(1,levelA/levelB) : 1;
+                NSString *(^peakText)(double)=^NSString *(double peak) {
+                    return peak>0 ? [NSString stringWithFormat:@"%.1f dBFS",20*log10(peak)] : @"無音";
+                };
                 NSString *metrics=[NSString stringWithFormat:
-                    @"%.1f → %.1f kHz ／ A peak %.1f dBFS・クリップ候補 %zu ／ B peak %.1f dBFS・クリップ候補 %zu",
-                    sourceRate/1000.0,rate/1000.0,20*log10(session->pcm[0].peak*session->trim[0]),session->pcm[0].clipped,
-                    20*log10(session->pcm[1].peak*session->trim[1]),session->pcm[1].clipped];
+                    @"%.1f → %.1f kHz ／ A peak %@・クリップ候補 %zu ／ B peak %@・クリップ候補 %zu",
+                    sourceRate/1000.0,rate/1000.0,peakText(session->pcm[0].peak*session->trim[0]),session->pcm[0].clipped,
+                    peakText(session->pcm[1].peak*session->trim[1]),session->pcm[1].clipped];
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    self.status.stringValue=metrics;
                     self.detailStatus.stringValue=metrics;
                     self.panel.format=[NSString stringWithFormat:@"PCM 24 bit    %.1f kHz",rate/1000.0];
                     [self.panel setNeedsDisplay:YES];
@@ -855,7 +877,6 @@ static PanelToggle *panelToggle(NSString *title,NSString *off,NSString *on,
             self.startButton.engraving=@"▶";
             self.startButton.title=@"再生";
             [self.panel setNeedsDisplay:YES];
-            self.status.stringValue=message;
             self.detailStatus.stringValue=message;
             self.openButton.enabled=self.startButton.enabled=YES;
             self.stopButton.enabled=NO;

@@ -2,7 +2,14 @@
 #include <assert.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
+static bool stopAtOnce(void *context) { (void)context; return false; }
+static double peakFrom(const PCMResult *result,size_t start,unsigned channel) {
+    double peak=0;
+    for (size_t i=start;i<result->frames;++i) peak=fmax(peak,fabs(result->samples[2*i+channel]));
+    return peak;
+}
 static double rms(const PCMResult *result,size_t skip) {
     double sum=0;
     for (size_t i=skip;i<result->frames-skip;++i) sum+=pow(result->samples[2*i],2);
@@ -51,6 +58,77 @@ int main(void) {
     PCMResult ir={.samples=impulse,.frames=2};
     assert(pcmConvolve(&samples,&ir));
     assert(fabs(input[2*4095]-0.25)<1e-6 && fabs(input[2*4095+1])<1e-6);
+    // The right channel convolves with its own impulse.
+    memset(input,0,sizeof input);
+    input[2*4094+1]=1;
+    PCMResult rightSamples={.samples=input,.frames=length};
+    float rightImpulse[]={0,0.5f,0,0.25f};
+    PCMResult rightIR={.samples=rightImpulse,.frames=2};
+    assert(pcmConvolve(&rightSamples,&rightIR));
+    assert(fabs(input[2*4094+1]-0.5)<1e-6 && fabs(input[2*4095+1]-0.25)<1e-6 && fabs(input[2*4095])<1e-6);
+
+    // Non-integer ratios use the interpolation between polyphase rows.
+    const double ratios[][2]={{44100,48000},{48000,44100},{44100,192000}};
+    for (unsigned r=0;r<3;++r) {
+        for (size_t i=0;i<length;++i) input[2*i]=input[2*i+1]=(float)(0.2*sin(2*M_PI*1000*i/ratios[r][0]));
+        PCMResult converted=pcmProcess(input,length,ratios[r][0],(unsigned)ratios[r][1],profile);
+        assert(converted.samples && fabs(rms(&converted,600)-0.2/sqrt(2))<0.003);
+        free(converted.samples);
+    }
+
+    profile.bandwidth=94;
+    // A non-finite source sample is silence, not a NaN in every later sample.
+    for (size_t i=0;i<length;++i) input[2*i]=input[2*i+1]=(float)(0.2*sin(2*M_PI*1000*i/48000));
+    input[2*100]=NAN;
+    input[2*200+1]=INFINITY;
+    for (unsigned r=0;r<2;++r) {
+        PCMResult clean=pcmProcess(input,length,48000,r ? 96000 : 48000,profile);
+        assert(clean.samples);
+        for (size_t i=0;i<clean.frames*2;++i) assert(isfinite(clean.samples[i]));
+        free(clean.samples);
+    }
+    // A conversion that is told to stop returns nothing.
+    assert(!pcmProcessWhile(input,length,48000,96000,profile,stopAtOnce,NULL).samples);
+
+    // Kernel arguments outside the design's range are refused.
+    int anchor=0;
+    PCMProfile bad=profile;
+    bad.taps=512; assert(!pcmResamplingKernels(bad,2,&anchor));
+    bad=profile; bad.taps=0; assert(!pcmResamplingKernels(bad,2,&anchor));
+    bad=profile; bad.attenuation=20; assert(!pcmResamplingKernels(bad,2,&anchor));
+    bad=profile; bad.bandwidth=0; assert(!pcmResamplingKernels(bad,2,&anchor));
+    assert(!pcmResamplingKernels(profile,NAN,&anchor) && !pcmResamplingKernels(profile,2,NULL));
+    float *table=pcmResamplingKernels(profile,2,&anchor);
+    assert(table);
+    free(table);
+
+    // A correction impulse keeps its gain across rate changes: a unit impulse
+    // (at time zero, as a minimum-phase response starts) passes a -6 dBFS sine
+    // at the same level whether it was made at a lower or a higher rate.
+    const double irRates[][2]={{44100,192000},{192000,44100},{48000,96000}};
+    for (unsigned r=0;r<3;++r) {
+        float unit[2*64]={0};
+        unit[0]=unit[1]=1;
+        size_t lead=0;
+        PCMResult ir=pcmResampleImpulse(unit,64,irRates[r][0],(unsigned)irRates[r][1],&lead);
+        assert(ir.samples && lead>0);
+        double sum[2]={0};
+        for (size_t i=0;i<ir.frames;++i) for (unsigned c=0;c<2;++c) sum[c]+=ir.samples[2*i+c];
+        assert(fabs(sum[0]-1)<0.01 && fabs(sum[1]-1)<0.01);
+        const unsigned rate=(unsigned)irRates[r][1];
+        const size_t frames=rate/4;
+        PCMResult sine={.samples=malloc(frames*2*sizeof(float)),.frames=frames};
+        assert(sine.samples);
+        for (size_t i=0;i<frames;++i) sine.samples[2*i]=sine.samples[2*i+1]=(float)(0.5*sin(2*M_PI*1000*i/rate));
+        assert(pcmConvolveWhile(&sine,&ir,lead,NULL,NULL));
+        assert(sine.frames==frames);
+        assert(fabs(peakFrom(&sine,frames/2,0)-0.5)<0.01 && fabs(peakFrom(&sine,frames/2,1)-0.5)<0.01);
+        // Time zero stays put: the output follows the input, not `lead` behind.
+        const double expected=0.5*sin(2*M_PI*1000*(frames/2)/(double)rate);
+        assert(fabs(sine.samples[2*(frames/2)]-expected)<0.02);
+        free(sine.samples);
+        free(ir.samples);
+    }
     profile.bandwidth=101;
     assert(!pcmProcess(input,length,48000,96000,profile).samples);
 }

@@ -10,7 +10,8 @@ static AudioObjectID driverObject(void) {
     AudioObjectPropertyAddress address = {kAudioHardwarePropertyTranslateBundleIDToPlugIn,
         kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
     UInt32 size = sizeof object;
-    AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, sizeof bundle, &bundle, &size, &object);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, sizeof bundle, &bundle, &size, &object) ||
+        size != sizeof object) return kAudioObjectUnknown;
     return object;
 }
 
@@ -19,8 +20,9 @@ static NSDictionary *readProperty(AudioObjectID object, AudioObjectPropertySelec
     AudioObjectPropertyAddress address = {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
     CFPropertyListRef value = NULL;
     UInt32 size = sizeof value;
-    if (AudioObjectGetPropertyData(object, &address, 0, NULL, &size, &value)) return nil;
+    if (AudioObjectGetPropertyData(object, &address, 0, NULL, &size, &value) || !value) return nil;
     id result = CFBridgingRelease(value);
+    if (size != sizeof value) return nil;   // not a property list reference
     return [result isKindOfClass:NSDictionary.class] ? result : nil;
 }
 
@@ -1249,7 +1251,13 @@ static BOOL gainFilter(NSInteger type) {
 - (void)searchChanged:(id)sender {
     (void)sender;
     NSString *query = [self.search.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if ([query isEqual:self.query] || ![self collect]) return;
+    if ([query isEqual:self.query]) return;
+    // An invalid value is still in a field (collect shows why). Keep the search
+    // box on the filter actually shown, so the two never disagree.
+    if (![self collect]) {
+        self.search.stringValue = self.query ?: @"";
+        return;
+    }
     self.query = query;
     self.status.stringValue = @"";
     [self render];
@@ -1350,16 +1358,19 @@ static BOOL gainFilter(NSInteger type) {
     for (NSString *key in known) {
         if (![known[key] isEqual:validated[key]]) {
             self.status.stringValue = [NSString stringWithFormat:@"設定ファイルの値が範囲外です（%@）。", key];
+            self.status.textColor = panelColor(destructive);
             return;
         }
     }
     if (!known.count) {
         self.status.stringValue = @"設定ファイルを読み込めませんでした。";
+        self.status.textColor = panelColor(destructive);
         return;
     }
     self.draft = [settingsWithUpdatedEQDefaults(validated, self.schema) mutableCopy];
     [self render];
     self.status.stringValue = @"設定ファイルを読み込みました。反映するには適用してください。";
+    self.status.textColor = panelColor(secondary);
 }
 
 - (void)exportSettings:(id)sender {
@@ -1368,8 +1379,9 @@ static BOOL gainFilter(NSInteger type) {
     NSSavePanel *dialog = NSSavePanel.savePanel;
     dialog.nameFieldStringValue = @"DS-DAC-100.plist";
     if ([dialog runModal] != NSModalResponseOK) return;
-    self.status.stringValue = [self.draft writeToURL:dialog.URL atomically:YES] ?
-        @"設定ファイルを保存しました。" : @"設定ファイルを保存できませんでした。";
+    const BOOL saved = [self.draft writeToURL:dialog.URL atomically:YES];
+    self.status.stringValue = saved ? @"設定ファイルを保存しました。" : @"設定ファイルを保存できませんでした。";
+    self.status.textColor = panelColor(saved ? secondary : destructive);
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {

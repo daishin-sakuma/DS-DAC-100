@@ -5,5 +5,7 @@
 
 static inline int32_t pcm24Sample(float sample) {
     if (!isfinite(sample)) return 0;
-    return (int32_t)fminf(8388607.0f,fmaxf(-8388608.0f,sample*8388608.0f));
+    // Round to the nearest step: truncation toward zero leaves a one-step dead
+    // band around zero.
+    return (int32_t)lrintf(fminf(8388607.0f,fmaxf(-8388608.0f,sample*8388608.0f)));
 }

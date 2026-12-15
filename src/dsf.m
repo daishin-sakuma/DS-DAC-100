@@ -48,10 +48,17 @@ static void started(void *ctx,int ok) {
     if (s->notify) s->notify(s->context,ok);
 }
 
-int playDSFFileWhileRunning(const char *firmware,NSURL *url,DACRunning keepPlaying,
-                           DACStarted notify,void *context) {
-    NSData * __attribute__((objc_precise_lifetime)) file=
-        [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:NULL];
+// Reads and checks a stereo DSD64/128 DSF file into memory (see the header).
+int dsfLoad(NSURL *url,DSFStream *stream) {
+    *stream=(DSFStream){0};
+    // Read the whole file into memory first. The USB thread runs at real-time
+    // priority: reading a mapped file there would wait on the disk at every
+    // page fault and crash (SIGBUS) if the disk went away or the file shrank.
+    // 2 GiB holds about 24 minutes of DSD128 or 48 of DSD64.
+    NSNumber *size=nil;
+    [url getResourceValue:&size forKey:NSURLFileSizeKey error:NULL];
+    if (!size || size.unsignedLongLongValue>(2ull<<30)) return 1;
+    NSData *file=[NSData dataWithContentsOfURL:url options:NSDataReadingUncached error:NULL];
     const uint8_t *p=file.bytes;
     if (file.length<92 || memcmp(p,"DSD ",4) || le64(p+4)!=28 ||
         le64(p+12)!=file.length || memcmp(p+28,"fmt ",4) || le64(p+32)!=52 ||
@@ -62,8 +69,26 @@ int playDSFFileWhileRunning(const char *firmware,NSURL *url,DACRunning keepPlayi
     if ((rate!=2822400 && rate!=5644800) || (order!=1 && order!=8) ||
         !bits || bits>UINT64_MAX-32768 || data<12 || data>file.length-80 ||
         (bits+32767)/32768>(data-12)/8192) return 1;
-    DSF s={p+92,bits,0,order==1,keepPlaying,notify,context};
-    return playDSD(firmware,rate,render,running,started,&s);
+    stream->file=file;
+    stream->rate=rate;
+    stream->bits=bits;
+    stream->lsbFirst=order==1;
+    return 0;
+}
+
+void dsfRender(const DSFStream *stream,uint64_t *offset,uint32_t *words,unsigned frames) {
+    DSF s={(const uint8_t *)stream->file.bytes+92,stream->bits,*offset,stream->lsbFirst,NULL,NULL,NULL};
+    render(&s,words,frames);
+    *offset=s.offset;
+}
+
+int playDSFFileWhileRunning(const char *firmware,NSURL *url,DACRunning keepPlaying,
+                           DACStarted notify,void *context) {
+    DSFStream stream;
+    if (dsfLoad(url,&stream)) return 1;
+    NSData * __attribute__((objc_precise_lifetime)) file=stream.file;
+    DSF s={(const uint8_t *)file.bytes+92,stream.bits,0,stream.lsbFirst,keepPlaying,notify,context};
+    return playDSD(firmware,stream.rate,render,running,started,&s);
 }
 
 int playDSFFile(const char *firmware,NSURL *url) {

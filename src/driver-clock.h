@@ -26,6 +26,7 @@ public:
 
     // levelSeconds: ring level after a read. floorSeconds: the trough to keep.
     double observe(unsigned frames, unsigned outputRate, double levelSeconds, double floorSeconds) {
+        if (!outputRate) return 1 + correction_;
         frames_ += frames;
         trough_ = std::min(trough_, levelSeconds);
         if (frames_ >= outputRate) {

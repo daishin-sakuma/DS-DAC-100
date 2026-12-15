@@ -81,6 +81,8 @@ void driverEQResponse(const DriverBiquad *filters,unsigned count,double hz,doubl
 
 void driverDSPInit(DriverDSP *d,DriverDSPSettings p,unsigned rate) {
     memset(d,0,sizeof *d);
+    // The FIR history holds DSDACFIRCapacity taps; never trust a caller's count.
+    for (unsigned c=0;c<4;++c) if (p.firCount[c]>DSDACFIRCapacity) p.firCount[c]=DSDACFIRCapacity;
     d->settings=p;
     d->rate=rate;
     d->inputGain=gain(p.inputGain);

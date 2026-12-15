@@ -1,5 +1,6 @@
 #include "monitor-meter.h"
 #include <math.h>
+#include <string.h>
 
 static int dbTenths(double power,double offset) {
     if (power<=0) return MonitorLevelFloor;
@@ -18,7 +19,11 @@ void monitorResetLoudness(MonitorMeter *meter) {
     k=tan(M_PI*38.13547087602444/meter->rate);
     q=.5003270373238773;
     d=1+k/q+k*k;
-    l->highPass=(MonitorWeightFilter){.b0=1,.b1=-2,.b2=1,.a1=2*(k*k-1)/d,.a2=(1-k/q+k*k)/d};
+    // BS.1770 gives this stage at 48 kHz with an unscaled numerator, which
+    // leaves a gain of d(48 kHz) above the cutoff. Keep that same gain at
+    // every rate instead of letting it drift with d.
+    const double k48=tan(M_PI*38.13547087602444/48000), d48=1+k48/q+k48*k48, n=d48/d;
+    l->highPass=(MonitorWeightFilter){.b0=n,.b1=-2*n,.b2=n,.a1=2*(k*k-1)/d,.a2=(1-k/q+k*k)/d};
 }
 
 static double weighted(MonitorWeightFilter *filter,unsigned channel,double x) {
@@ -59,12 +64,33 @@ static void loudnessBlock(MonitorLoudness *l,double power) {
     }
 }
 
+// A new sample rate (or the first call): every window, hold and ballistic
+// state was sized for the old rate, so all of them start over.
+static void resetForRate(MonitorMeter *meter) {
+    monitorResetLoudness(meter);
+    meter->calibration=vuCalibration(meter->rate);
+    memset(meter->meters,0,sizeof meter->meters);
+    memset(meter->clockHold,0,sizeof meter->clockHold);
+    memset(meter->blockPeak,0,sizeof meter->blockPeak);
+    memset(meter->completedPeak,0,sizeof meter->completedPeak);
+    memset(meter->rmsEnergy,0,sizeof meter->rmsEnergy);
+    memset(meter->rmsWindows,0,sizeof meter->rmsWindows);
+    memset(meter->ppm,0,sizeof meter->ppm);
+    memset(meter->ppmPeak,0,sizeof meter->ppmPeak);
+    meter->peakFrames=meter->rmsOffset=meter->rmsFilled=meter->ppmFrames=0;
+    meter->configuredRate=meter->rate;
+}
+
 MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float *right,
                               size_t frames,unsigned stride,double trimDB,int referenceDB,bool truePeak) {
-    if (meter->configuredRate!=meter->rate) {
-        monitorResetLoudness(meter);
-        meter->configuredRate=meter->rate;
+    if (!meter->rate) {
+        // Nothing can be measured without a rate: report silence.
+        MonitorReading idle={.vuTenths={-600,-600},.sampleLevelTenths={MonitorLevelFloor,MonitorLevelFloor},
+            .rmsTenths={MonitorLevelFloor,MonitorLevelFloor},.ppmTenths={MonitorLevelFloor,MonitorLevelFloor},
+            .momentaryTenths=MonitorLevelFloor,.shortTermTenths=MonitorLevelFloor,.integratedTenths=MonitorLevelFloor};
+        return idle;
     }
+    if (meter->configuredRate!=meter->rate) resetForRate(meter);
     if (meter->truePeak!=truePeak) {
         for (unsigned c=0;c<2;++c) meter->clockHold[c][0]=meter->clockHold[c][2]=0;
         meter->truePeak=truePeak;

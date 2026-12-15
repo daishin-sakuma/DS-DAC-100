@@ -18,9 +18,16 @@ IOUSBHostInterface *openInterface(IOUSBHostDevice *device,unsigned number);
 
 static _Atomic(DACEventHandler) eventHandler;
 static _Atomic(void *) eventContext;
+// Setting stores the context before the handler; clearing removes the handler
+// first, so a reader never pairs a handler with a missing context.
 void dacSetEventHandler(DACEventHandler handler,void *context) {
-    atomic_store(&eventContext,context);
-    atomic_store(&eventHandler,handler);
+    if (handler) {
+        atomic_store(&eventContext,context);
+        atomic_store(&eventHandler,handler);
+    } else {
+        atomic_store(&eventHandler,handler);
+        atomic_store(&eventContext,context);
+    }
 }
 static void dacEvent(unsigned type,int64_t a,int64_t b,int64_t c) {
     DACEventHandler handler=atomic_load(&eventHandler);
@@ -175,6 +182,9 @@ static BOOL queueBatch(Batch *batch, IOUSBHostPipe *input, IOUSBHostPipe *output
             unsigned bytes=batch->rx[i].completeCount-4;
             if (bytes && bytes%blockSize==0 && bytes+4<=rate->maxPacket) frames=bytes/blockSize;
         }
+        // A PCM packet holds at most 25 stereo frames (204 bytes at 192 kHz),
+        // the size of the sample buffer below; never ask for more.
+        if (!dsd && frames>25) frames=25;
         uint32_t *words=(uint32_t *)(dst+offset);
         words[0]=0xaaaa | (frames<<16);
         if (dsd) {
@@ -273,7 +283,12 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
     Commands *c=[Commands new];
     c.output=[control copyPipeWithAddress:1 error:&error];
     c.input=[control copyPipeWithAddress:0x81 error:&error];
-    if (!c.input || !c.output || !audio) { transportError("Missing runtime interfaces"); return NO; }
+    if (!c.input || !c.output || !audio) {
+        transportError("Missing runtime interfaces");
+        [audio destroy];
+        [control destroy];
+        return NO;
+    }
     const uint8_t high[]={4,1},out[]={4,8},in[]={3,0};
     BOOL dsd=rate->alternate>=5;
     BOOL ok=command(c,0x22,high,2) && command(c,0x20,out,2) && command(c,0x20,in,2)

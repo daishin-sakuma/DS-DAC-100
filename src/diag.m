@@ -33,7 +33,8 @@ static AudioObjectID driverObject(void) {
     AudioObjectPropertyAddress address={kAudioHardwarePropertyTranslateBundleIDToPlugIn,
         kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
     UInt32 size=sizeof object;
-    AudioObjectGetPropertyData(kAudioObjectSystemObject,&address,sizeof bundle,&bundle,&size,&object);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject,&address,sizeof bundle,&bundle,&size,&object) ||
+        size!=sizeof object) return kAudioObjectUnknown;
     return object;
 }
 
@@ -43,7 +44,8 @@ static id readPlist(AudioObjectID object,AudioObjectPropertySelector selector) {
     CFPropertyListRef data=NULL;
     UInt32 size=sizeof data;
     if (AudioObjectGetPropertyData(object,&address,0,NULL,&size,&data) || !data) return nil;
-    return CFBridgingRelease(data);
+    id result=CFBridgingRelease(data);
+    return size==sizeof data ? result : nil;
 }
 
 static NSDictionary *diagnostics(void) {
@@ -158,19 +160,33 @@ static int status(void) {
     return 0;
 }
 
+// New records by their Index (driver 0.3.17 and later): events posted in the
+// same instant share a Time, so comparing times would drop all but one.
+static BOOL isNew(NSDictionary *record,uint64_t *lastIndex,double *lastTime) {
+    if ([record[@"Index"] isKindOfClass:NSNumber.class]) {
+        const uint64_t next=[record[@"Index"] unsignedLongLongValue]+1;   // 0 means none seen yet
+        if (next<=*lastIndex) return NO;
+        *lastIndex=next;
+        return YES;
+    }
+    const double time=[record[@"Time"] doubleValue];
+    if (time<=*lastTime) return NO;
+    *lastTime=time;
+    return YES;
+}
+
 static int watch(void) {
+    uint64_t eventIndex=0, secondIndex=0;
     double lastEvent=0, lastSecond=0;
     for (;;) @autoreleasepool {
         NSDictionary *d=diagnostics();
         if (!d) { fputs("waiting for the driver...\n",stderr); [NSThread sleepForTimeInterval:2]; continue; }
         for (NSDictionary *e in d[@"Events"]) {
-            if ([e[@"Time"] doubleValue]<=lastEvent) continue;
-            lastEvent=[e[@"Time"] doubleValue];
+            if (!isNew(e,&eventIndex,&lastEvent)) continue;
             printf("%s\n",describe(e).UTF8String);
         }
         for (NSDictionary *s in d[@"History"]) {
-            if ([s[@"Time"] doubleValue]<=lastSecond) continue;
-            lastSecond=[s[@"Time"] doubleValue];
+            if (!isNew(s,&secondIndex,&lastSecond)) continue;
             printf("  %s\n",describeSecond(s).UTF8String);
         }
         fflush(stdout);

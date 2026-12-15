@@ -158,7 +158,7 @@ static int bootDACLocked(const char *path) {
             NSMutableData *identity = [NSMutableData dataWithLength:8];
             BOOL ok = transfer(device,0xc0,1,0,identity);
             const uint8_t *id = identity.bytes;
-            if (!ok || memcmp(id,"\xeb\xaa\x55",3)) return 1;
+            if (!ok || memcmp(id,"\xeb\xaa\x55",3)) { [device destroy]; return 1; }
             printf("Boot stage %u\n",id[3]);
             if (id[3]==1) {
                 ok = loadRAM(device,[image subdataWithRange:NSMakeRange(0x26e70,8083)],nil);

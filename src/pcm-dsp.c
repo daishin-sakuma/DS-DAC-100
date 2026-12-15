@@ -38,6 +38,12 @@ static double bessel(double x) {
 }
 
 float *pcmResamplingKernels(PCMProfile profile,double ratio,int *anchor) {
+    // The design runs in one fftSize buffer and reads taps*phases+1 points of
+    // it, so taps stays below fftSize/phases. Kaiser's formula needs at least
+    // 21 dB, and the cutoff a bandwidth within (0, 100] %.
+    if (!anchor || profile.taps<8 || (size_t)profile.taps*phases>=fftSize || profile.phase>2 ||
+        !(isfinite(ratio) && ratio>0) || !(profile.bandwidth>0 && profile.bandwidth<=100) ||
+        !(isfinite(profile.attenuation) && profile.attenuation>=21)) return NULL;
     unsigned taps=profile.taps;
     size_t length=(size_t)taps*phases;
     double complex *impulse=calloc(fftSize,sizeof *impulse);
@@ -88,6 +94,10 @@ float *pcmResamplingKernels(PCMProfile profile,double ratio,int *anchor) {
     return table;
 }
 PCMResult pcmProcess(const float *input,size_t frames,double inputRate,unsigned rate,PCMProfile p) {
+    return pcmProcessWhile(input,frames,inputRate,rate,p,NULL,NULL);
+}
+PCMResult pcmProcessWhile(const float *input,size_t frames,double inputRate,unsigned rate,PCMProfile p,
+                          PCMContinue keepGoing,void *context) {
     PCMResult result={0};
     if (!input || !frames || !isfinite(inputRate) || inputRate<8000 || rate<8000 ||
         p.taps<32 || p.taps>256 || p.phase>2 || !(p.bandwidth>=70 && p.bandwidth<=99) ||
@@ -97,7 +107,7 @@ PCMResult pcmProcess(const float *input,size_t frames,double inputRate,unsigned 
         !(p.balance>=-12 && p.balance<=12)) return result;
     double ratio=rate/inputRate;
     double outputFrames=ceil(frames*ratio);
-    if (outputFrames<1 || outputFrames>32000000) return result;
+    if (outputFrames<1 || outputFrames>PCMMaxOutputFrames) return result;
     int anchor=0;
     float *table=inputRate!=rate ? pcmResamplingKernels(p,ratio,&anchor) : NULL;
     if (inputRate!=rate && !table) return result;
@@ -113,6 +123,10 @@ PCMResult pcmProcess(const float *input,size_t frames,double inputRate,unsigned 
     double smoothing=1-exp(-2*M_PI*700/rate);
     double balance[2]={pow(10,-fmax(0,p.balance)/20),pow(10,fmin(0,p.balance)/20)};
     for (size_t n=0;n<result.frames;++n) {
+        if (keepGoing && !(n&65535) && !keepGoing(context)) {
+            free(table); free(result.samples);
+            return (PCMResult){0};
+        }
         double position=n/ratio;
         int64_t index=(int64_t)position;
         double phasePosition=(position-index)*phases;
@@ -124,12 +138,14 @@ PCMResult pcmProcess(const float *input,size_t frames,double inputRate,unsigned 
             if (table) {
                 for (unsigned k=0;k<p.taps;++k) {
                     int64_t i=index+anchor-(int64_t)k;
-                    if (i>=0 && (uint64_t)i<frames) {
+                    // A NaN or infinity in the source would spread through the
+                    // filters to every later sample; treat it as silence.
+                    if (i>=0 && (uint64_t)i<frames && isfinite(input[2*i+c])) {
                         const float *weights=table+phase*p.taps+k;
                         x+=input[2*i+c]*(weights[0]+fraction*(weights[p.taps]-weights[0]));
                     }
                 }
-            } else if ((uint64_t)index<frames) x=input[2*index+c];
+            } else if ((uint64_t)index<frames && isfinite(input[2*index+c])) x=input[2*index+c];
             x*=gain;
             if (p.eqGain!=0) {
                 double y=b0*x+z1[c];
@@ -155,7 +171,21 @@ PCMResult pcmProcess(const float *input,size_t frames,double inputRate,unsigned 
 }
 
 bool pcmConvolve(PCMResult *audio,const PCMResult *impulse) {
-    if (!audio->samples || !impulse->samples || !impulse->frames || impulse->frames>16384) return false;
+    return pcmConvolveWhile(audio,impulse,0,NULL,NULL);
+}
+bool pcmConvolveWhile(PCMResult *audio,const PCMResult *impulse,size_t lead,PCMContinue keepGoing,void *context) {
+    if (!audio || !impulse || !audio->samples || !audio->frames || !impulse->samples || !impulse->frames ||
+        impulse->frames>16384 || lead>=impulse->frames) return false;
+    // With a lead, run `lead` frames past the end on silence and drop the
+    // first `lead` output frames, so the result lines up with the input.
+    const size_t frames=audio->frames;
+    if (lead) {
+        float *longer=realloc(audio->samples,(frames+lead)*2*sizeof(float));
+        if (!longer) return false;
+        memset(longer+2*frames,0,lead*2*sizeof(float));
+        audio->samples=longer;
+        audio->frames=frames+lead;
+    }
     size_t n=4096;
     while (n<2*impulse->frames) n*=2;
     size_t history=impulse->frames-1, block=n-history;
@@ -173,6 +203,11 @@ bool pcmConvolve(PCMResult *audio,const PCMResult *impulse) {
         for (size_t i=0;i<impulse->frames;++i) filter[i]=impulse->samples[2*i+c];
         fft(filter,n,false);
         for (size_t position=0;position<audio->frames;position+=block) {
+            if (keepGoing && !keepGoing(context)) {
+                free(previous); free(signal); free(filter);
+                audio->frames=frames;
+                return false;
+            }
             size_t count=audio->frames-position;
             if (count>block) count=block;
             memset(signal,0,n*sizeof *signal);
@@ -191,5 +226,52 @@ bool pcmConvolve(PCMResult *audio,const PCMResult *impulse) {
         }
     }
     free(previous); free(signal); free(filter);
+    if (lead) {
+        memmove(audio->samples,audio->samples+2*lead,frames*2*sizeof(float));
+        audio->frames=frames;
+        audio->peak=0;
+        audio->clipped=0;
+        for (size_t i=0;i<frames*2;++i) {
+            const double x=audio->samples[i];
+            audio->peak=fmax(audio->peak,fabs(x));
+            audio->clipped+=x<-1 || x>=1;
+        }
+    }
     return true;
+}
+
+PCMResult pcmResampleImpulse(const float *impulse,size_t frames,double sourceRate,unsigned rate,size_t *lead) {
+    PCMResult result={0};
+    if (lead) *lead=0;
+    if (!impulse || !frames || !lead || !isfinite(sourceRate) || sourceRate<8000 || rate<8000) return result;
+    const PCMProfile neutral={.bandwidth=94,.attenuation=100,.eqHz=1000,.eqQ=0.707,.taps=128};
+    if (sourceRate==rate) return pcmProcess(impulse,frames,sourceRate,rate,neutral);
+    // At least half the kernel of silence on each side keeps the resampler's
+    // ringing around the first and last taps. When the rates allow it, the
+    // pad is a whole number of frames at both rates, so time zero lands
+    // exactly on an output frame instead of up to half a frame off.
+    size_t pad=neutral.taps/2;
+    const double whole=rint(sourceRate);
+    if (whole==sourceRate) {
+        uint64_t a=(uint64_t)whole, b=rate;
+        while (b) { const uint64_t t=a%b; a=b; b=t; }
+        const uint64_t step=(uint64_t)whole/a;          // source frames per whole output frame
+        if (step<=4096) pad=(size_t)((pad+step-1)/step*step);
+    }
+    float *padded=calloc((frames+2*pad)*2,sizeof(float));
+    if (!padded) return result;
+    memcpy(padded+2*pad,impulse,frames*2*sizeof(float));
+    result=pcmProcess(padded,frames+2*pad,sourceRate,rate,neutral);
+    free(padded);
+    if (!result.samples) return result;
+    // The resampler preserves a waveform's amplitude, so n times the rate
+    // gives n times the samples, and the filter's gain (its sum) grows n-fold.
+    const double scale=sourceRate/rate;
+    result.peak=0;
+    for (size_t i=0;i<result.frames*2;++i) {
+        result.samples[i]=(float)(result.samples[i]*scale);
+        result.peak=fmax(result.peak,fabs(result.samples[i]));
+    }
+    *lead=(size_t)llround(pad*rate/sourceRate);
+    return result;
 }

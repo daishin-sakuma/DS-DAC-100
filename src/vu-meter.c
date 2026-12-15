@@ -78,7 +78,7 @@ void vuStep(VUMeter *meter,const VUCalibration *calibration,double sample,double
 double vuStepPeak(VUMeter *meter,const VUCalibration *calibration,double sample,double trim) {
     double values[VUReconstructionPhases];
     reconstruct(&meter->input,calibration,sample,values);
-    double peak=fabs(sample);
+    double peak=isfinite(sample) ? fabs(sample) : 0;   // reconstruct() treats it as silence too
     for (unsigned i=0;i<VUReconstructionPhases;++i) {
         rectify(meter,calibration,values[i],trim);
         peak=fmax(peak,fabs(values[i]));
@@ -89,7 +89,7 @@ double vuStepPeak(VUMeter *meter,const VUCalibration *calibration,double sample,
 double reconstructedPeak(PCMReconstruction *state,const VUCalibration *calibration,double sample) {
     double values[VUReconstructionPhases];
     reconstruct(state,calibration,sample,values);
-    double peak=fabs(sample);
+    double peak=isfinite(sample) ? fabs(sample) : 0;   // reconstruct() treats it as silence too
     for (unsigned i=0;i<VUReconstructionPhases;++i) peak=fmax(peak,fabs(values[i]));
     return peak;
 }
