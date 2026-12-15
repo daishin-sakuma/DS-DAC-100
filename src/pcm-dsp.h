@@ -34,7 +34,8 @@ PCMResult pcmProcessWhile(const float *input,size_t frames,double inputRate,unsi
 // Apply a stereo FIR in place, keeping the original playback duration.
 bool pcmConvolve(PCMResult *audio,const PCMResult *impulse);
 // As pcmConvolve, for an impulse whose time zero sits `lead` frames in: the
-// output is advanced by `lead` so the audio keeps its timing.
+// output is advanced by `lead` so the audio keeps its timing. The impulse may
+// be up to 16384 frames plus `lead` frames of padding on each side.
 bool pcmConvolveWhile(PCMResult *audio,const PCMResult *impulse,size_t lead,PCMContinue keepGoing,void *context);
 
 // An impulse response (stereo, interleaved) brought to `outputRate` for

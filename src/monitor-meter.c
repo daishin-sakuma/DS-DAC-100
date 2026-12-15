@@ -78,6 +78,7 @@ static void resetForRate(MonitorMeter *meter) {
     memset(meter->ppm,0,sizeof meter->ppm);
     memset(meter->ppmPeak,0,sizeof meter->ppmPeak);
     meter->peakFrames=meter->rmsOffset=meter->rmsFilled=meter->ppmFrames=0;
+    meter->signalHoldFrames=0;   // counted in frames of the old rate
     meter->configuredRate=meter->rate;
 }
 

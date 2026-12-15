@@ -16,22 +16,28 @@
 IOUSBHostDevice *openDevice(void);
 IOUSBHostInterface *openInterface(IOUSBHostDevice *device,unsigned number);
 
+// The handler and its context change together under a sequence count (odd
+// while changing): a reader takes a pair only when the count was even and the
+// same before and after, so it never calls a handler with another context.
 static _Atomic(DACEventHandler) eventHandler;
 static _Atomic(void *) eventContext;
-// Setting stores the context before the handler; clearing removes the handler
-// first, so a reader never pairs a handler with a missing context.
+static atomic_uint eventSequence;
 void dacSetEventHandler(DACEventHandler handler,void *context) {
-    if (handler) {
-        atomic_store(&eventContext,context);
-        atomic_store(&eventHandler,handler);
-    } else {
-        atomic_store(&eventHandler,handler);
-        atomic_store(&eventContext,context);
-    }
+    atomic_fetch_add(&eventSequence,1);
+    atomic_store(&eventHandler,handler);
+    atomic_store(&eventContext,context);
+    atomic_fetch_add(&eventSequence,1);
 }
 static void dacEvent(unsigned type,int64_t a,int64_t b,int64_t c) {
-    DACEventHandler handler=atomic_load(&eventHandler);
-    if (handler) handler(atomic_load(&eventContext),type,a,b,c);
+    for (unsigned tries=0;tries<64;++tries) {
+        const unsigned before=atomic_load(&eventSequence);
+        if (before&1) continue;
+        DACEventHandler handler=atomic_load(&eventHandler);
+        void *context=atomic_load(&eventContext);
+        if (atomic_load(&eventSequence)!=before) continue;
+        if (handler) handler(context,type,a,b,c);
+        return;
+    }
 }
 static double ticksToMs(uint64_t ticks) {
     static mach_timebase_info_data_t timebase;

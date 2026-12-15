@@ -6,15 +6,19 @@ int playDSFFile(const char *firmware,NSURL *url);
 int playDSFFileWhileRunning(const char *firmware,NSURL *url,DACRunning keepPlaying,
                            DACStarted notify,void *context);
 
-// A checked DSF file held in memory: stereo, DSD64 or DSD128, 4096-byte blocks.
-typedef struct {
-    NSData *file;
-    unsigned rate;
-    uint64_t bits;
-    BOOL lsbFirst;
-} DSFStream;
-// 0 when `url` is such a file (at most 2 GiB); the stream keeps the data.
-int dsfLoad(NSURL *url,DSFStream *stream);
+// A stereo DSD64 or DSD128 DSF file (4096-byte blocks), read by its own thread
+// into a ring of a few seconds while it plays, so files of any length play and
+// the real-time USB thread never waits on the disk.
+typedef struct DSFStream DSFStream;
+// Checks the file and starts reading it; NULL when it is not such a file.
+DSFStream *dsfOpen(NSURL *url);
+unsigned dsfRate(const DSFStream *stream);
+// Waits until the reader is ahead; NO if reading failed or keepPlaying said stop.
+BOOL dsfWaitReady(DSFStream *stream,DACRunning keepPlaying,void *context);
 // The DAC words for `frames` frames from `*offset` (bytes per channel), as sent
-// over USB; past the end, the DSD silence pattern 0x69.
-void dsfRender(const DSFStream *stream,uint64_t *offset,uint32_t *words,unsigned frames);
+// over USB; past the end, or where the reader has not arrived, the DSD silence
+// pattern 0x69.
+void dsfRender(DSFStream *stream,uint64_t *offset,uint32_t *words,unsigned frames);
+// Whether audio remains at `offset`.
+BOOL dsfPlaying(const DSFStream *stream,uint64_t offset);
+void dsfClose(DSFStream *stream);

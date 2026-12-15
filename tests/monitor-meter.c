@@ -103,6 +103,16 @@ int main(void) {
         read=monitorMeasure(&change,&half,NULL,1,1,0,VUReferenceDBFS,false);
         read=monitorMeasure(&change,NULL,NULL,882-1,1,0,VUReferenceDBFS,false);
         assert(read.sampleLevelTenths[0]==-60);
+        // The signal hold does not carry over from the old rate: after a
+        // 192 kHz signal, 0.4 s of silence at 44.1 kHz clears it.
+        float loud[2048];
+        for (unsigned i=0;i<2048;++i) loud[i]=i%2 ? .5f : -.5f;
+        MonitorMeter hold={.calibration=vuCalibration(192000),.rate=192000};
+        read=monitorMeasure(&hold,loud,NULL,2048,1,0,VUReferenceDBFS,false);
+        assert(read.signal);
+        hold.rate=44100;
+        read=monitorMeasure(&hold,NULL,NULL,44100*4/10,1,0,VUReferenceDBFS,false);
+        assert(!read.signal);
         // Without a rate nothing is measured and nothing breaks.
         change.rate=0;
         read=monitorMeasure(&change,&half,NULL,1,1,0,VUReferenceDBFS,false);

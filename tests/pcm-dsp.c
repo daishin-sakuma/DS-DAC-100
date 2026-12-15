@@ -129,6 +129,20 @@ int main(void) {
         free(sine.samples);
         free(ir.samples);
     }
+    // A response just within 16384 frames at the output rate is accepted
+    // although its padding takes it past that.
+    {
+        const size_t frames=3600;   // 15,673 frames at 192 kHz, plus padding
+        float *longIR=calloc(frames*2,sizeof(float));
+        assert(longIR);
+        longIR[0]=longIR[1]=1;
+        size_t lead=0;
+        PCMResult ir=pcmResampleImpulse(longIR,frames,44100,192000,&lead);
+        assert(ir.samples && ir.frames>16384 && ir.frames-2*lead<=16384);
+        PCMResult audio={.samples=calloc(8192*2,sizeof(float)),.frames=8192};
+        assert(audio.samples && pcmConvolveWhile(&audio,&ir,lead,NULL,NULL));
+        free(audio.samples); free(ir.samples); free(longIR);
+    }
     profile.bandwidth=101;
     assert(!pcmProcess(input,length,48000,96000,profile).samples);
 }

@@ -203,7 +203,7 @@ static BOOL applyImpulse(PCMResult *pcm,NSURL *url,unsigned rate,void *session,N
     // response is neither cut nor made louder or quieter by the rate change.
     size_t lead=0;
     PCMResult ir=pcmResampleImpulse(data.bytes,data.length/8,sourceRate,rate,&lead);
-    if (ir.frames>16384) {
+    if (ir.frames>16384+2*lead) {   // the padding does not count toward the limit
         free(ir.samples);
         *message=@"補正IRは出力レート換算で16,384フレーム以下にしてください。";
         return NO;

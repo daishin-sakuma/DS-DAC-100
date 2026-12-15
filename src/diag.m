@@ -175,12 +175,26 @@ static BOOL isNew(NSDictionary *record,uint64_t *lastIndex,double *lastTime) {
     return YES;
 }
 
+// One past the highest Index in `records`; 0 when there is none or the driver
+// does not number its records.
+static uint64_t newestIndex(NSArray *records) {
+    uint64_t newest=0;
+    for (NSDictionary *r in records)
+        if ([r[@"Index"] isKindOfClass:NSNumber.class]) newest=MAX(newest,[r[@"Index"] unsignedLongLongValue]+1);
+    return newest ? newest : UINT64_MAX;
+}
+
 static int watch(void) {
     uint64_t eventIndex=0, secondIndex=0;
     double lastEvent=0, lastSecond=0;
     for (;;) @autoreleasepool {
         NSDictionary *d=diagnostics();
         if (!d) { fputs("waiting for the driver...\n",stderr); [NSThread sleepForTimeInterval:2]; continue; }
+        // The driver restarted (Core Audio restarted, or a new version was
+        // installed): its numbering began again below what was seen, so read
+        // from the start of its records again.
+        if (newestIndex(d[@"Events"])<eventIndex) eventIndex=0;
+        if (newestIndex(d[@"History"])<secondIndex) secondIndex=0;
         for (NSDictionary *e in d[@"Events"]) {
             if (!isNew(e,&eventIndex,&lastEvent)) continue;
             printf("%s\n",describe(e).UTF8String);

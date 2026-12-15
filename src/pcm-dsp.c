@@ -175,7 +175,7 @@ bool pcmConvolve(PCMResult *audio,const PCMResult *impulse) {
 }
 bool pcmConvolveWhile(PCMResult *audio,const PCMResult *impulse,size_t lead,PCMContinue keepGoing,void *context) {
     if (!audio || !impulse || !audio->samples || !audio->frames || !impulse->samples || !impulse->frames ||
-        impulse->frames>16384 || lead>=impulse->frames) return false;
+        impulse->frames>16384+2*lead || lead>=impulse->frames) return false;   // padding is on top of the limit
     // With a lead, run `lead` frames past the end on silence and drop the
     // first `lead` output frames, so the result lines up with the input.
     const size_t frames=audio->frames;
@@ -256,7 +256,7 @@ PCMResult pcmResampleImpulse(const float *impulse,size_t frames,double sourceRat
         uint64_t a=(uint64_t)whole, b=rate;
         while (b) { const uint64_t t=a%b; a=b; b=t; }
         const uint64_t step=(uint64_t)whole/a;          // source frames per whole output frame
-        if (step<=4096) pad=(size_t)((pad+step-1)/step*step);
+        if (step<=1024) pad=(size_t)((pad+step-1)/step*step);   // every pair of common rates fits (192 kHz to 44.1 kHz needs 640)
     }
     float *padded=calloc((frames+2*pad)*2,sizeof(float));
     if (!padded) return result;
