@@ -3,6 +3,23 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+
+// BS.1770 integrated loudness of 100 ms block powers: 400 ms momentary
+// blocks, absolute -70 LUFS gate, then relative -10 LU gate.
+static double exactIntegrated(const double *powers,size_t count) {
+    static double momentary[1000];
+    size_t n=0;
+    for (size_t i=3;i<count;++i) momentary[n++]=(powers[i]+powers[i-1]+powers[i-2]+powers[i-3])/4;
+    double total=0;
+    size_t blocks=0;
+    for (size_t i=0;i<n;++i) if (momentary[i]>pow(10,(-70+.691)/10)) { total+=momentary[i]; ++blocks; }
+    if (!blocks) return -100;
+    const double relative=total/blocks/10;
+    total=0; blocks=0;
+    for (size_t i=0;i<n;++i) if (momentary[i]>pow(10,(-70+.691)/10) && momentary[i]>relative) { total+=momentary[i]; ++blocks; }
+    return blocks ? 10*log10(total/blocks)-.691 : -100;
+}
 
 static MonitorMeter meter(void) {
     return (MonitorMeter){.calibration=vuCalibration(48000),.rate=48000};
@@ -117,6 +134,59 @@ int main(void) {
         change.rate=0;
         read=monitorMeasure(&change,&half,NULL,1,1,0,VUReferenceDBFS,false);
         assert(read.sampleLevelTenths[0]==MonitorLevelFloor && read.integratedTenths==MonitorLevelFloor);
+    }
+
+    // Peak maxima since the reset; a reset clears them and puts the lamps out.
+    {
+        MonitorMeter peaks=meter();
+        static float tone[4800*2];
+        for (unsigned i=0;i<4800;++i) tone[2*i]=tone[2*i+1]=(float)(0.85*sin(2*M_PI*997*i/48000));   // about -1.4 dB
+        read=monitorMeasure(&peaks,tone,tone+1,4800,2,0,VUReferenceDBFS,false);
+        assert(abs(read.maxSamplePeakTenths+14)<=1 && read.maxTruePeakTenths==MonitorLevelFloor);
+        read=monitorMeasure(&peaks,tone,tone+1,4800,2,0,VUReferenceDBFS,true);
+        assert(read.maxTruePeakTenths>=read.maxSamplePeakTenths-1 && read.maxTruePeakTenths<=-12);
+        float hit[2]={1,1};
+        read=monitorMeasure(&peaks,hit,hit+1,1,2,0,VUReferenceDBFS,true);
+        assert(read.clipMask==3 && read.maxSamplePeakTenths==0);
+        monitorResetPeaks(&peaks);
+        read=monitorMeasure(&peaks,NULL,NULL,480,1,0,VUReferenceDBFS,true);
+        assert(!read.peakMask && !read.clipMask && !read.overMask && !read.samplePeakMask);
+        assert(read.maxSamplePeakTenths==MonitorLevelFloor && read.maxTruePeakTenths==MonitorLevelFloor);
+    }
+
+    // A restart after a pause starts the movement over and keeps the records.
+    {
+        MonitorMeter paused=meter();
+        static float tone[48000*2];
+        for (unsigned i=0;i<48000;++i) tone[2*i]=tone[2*i+1]=(float)(pow(10,-20.0/20)*sin(2*M_PI*997*i/48000));
+        MonitorReading before=monitorMeasure(&paused,tone,tone+1,48000,2,0,VUReferenceDBFS,true);
+        assert(before.integratedTenths>MonitorLevelFloor && before.maxSamplePeakTenths>MonitorLevelFloor);
+        monitorRestart(&paused);
+        read=monitorMeasure(&paused,NULL,NULL,480,1,0,VUReferenceDBFS,true);
+        assert(read.integratedTenths==before.integratedTenths);
+        assert(read.maxSamplePeakTenths==before.maxSamplePeakTenths && read.maxTruePeakTenths==before.maxTruePeakTenths);
+        assert(read.vuTenths[0]==-600 && read.momentaryTenths==MonitorLevelFloor && !read.signal);
+    }
+
+    // Relative gate: quiet programme sitting just above the -10 LU threshold
+    // must count. Sweep the quiet level across the threshold and compare with
+    // the exact BS.1770 computation.
+    {
+        static MonitorLoudness gate;
+        static double powers[520];
+        for (double quiet=-40;quiet<=-30;quiet+=.0131) {
+            memset(&gate,0,sizeof gate);
+            gate.momentary=gate.shortTerm=gate.integrated=MonitorLevelFloor;
+            size_t count=0;
+            for (unsigned i=0;i<60;++i) powers[count++]=pow(10,(-20+.691)/10);
+            for (unsigned i=0;i<450;++i) powers[count++]=pow(10,(quiet+.691)/10);
+            for (size_t i=0;i<count;++i) monitorLoudnessBlock(&gate,powers[i]);
+            int expected=(int)lround(10*exactIntegrated(powers,count));
+            if (abs(gate.integrated-expected)>1) {
+                fprintf(stderr,"gate: quiet %.4f LUFS: %d, expected %d\n",quiet,gate.integrated,expected);
+                return 1;
+            }
+        }
     }
 
     MonitorMeter ppm=meter();

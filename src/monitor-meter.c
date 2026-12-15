@@ -34,7 +34,7 @@ static double weighted(MonitorWeightFilter *filter,unsigned channel,double x) {
     return y;
 }
 
-static void loudnessBlock(MonitorLoudness *l,double power) {
+void monitorLoudnessBlock(MonitorLoudness *l,double power) {
     l->windows[l->offset]=power;
     l->offset=(l->offset+1)%30;
     if (l->filled<30) ++l->filled;
@@ -48,20 +48,63 @@ static void loudnessBlock(MonitorLoudness *l,double power) {
     momentary/=4;
     l->momentary=dbTenths(momentary,-6.91);
     if (l->filled==30) l->shortTerm=dbTenths(shortTerm/30,-6.91);
-    // Absolute -70 LUFS gate, then relative -10 LU gate. Keep sums in linear power.
-    if (momentary>=pow(10,(-70+.691)/10)) {
+    // Absolute -70 LUFS gate, then relative -10 LU gate (BS.1770: blocks above
+    // both). Sums stay in linear power, in 0.1 LU bins. Bins above the
+    // relative threshold pass whole; the bin holding it passes when its
+    // blocks' mean power is above it, so the decision is off only for blocks
+    // within 0.1 LU of the threshold.
+    if (momentary>pow(10,(-70+.691)/10)) {
         unsigned bin=(unsigned)fmin(MonitorLoudnessBins-1,fmax(0,floor(100*log10(momentary)-6.91+700)));
         l->sum[bin]+=momentary;
         ++l->count[bin];
+        l->gatedTotal+=momentary;
+        ++l->gatedBlocks;
+        const double relative=l->gatedTotal/l->gatedBlocks/10;
+        unsigned gate=(unsigned)fmin(MonitorLoudnessBins-1,fmax(0,floor(100*log10(relative)-6.91+700)));
         double total=0;
         uint64_t blocks=0;
-        for (unsigned i=0;i<MonitorLoudnessBins;++i) {total+=l->sum[i];blocks+=l->count[i];}
-        double relative=100*log10(total/blocks)-6.91+600;
-        unsigned gate=(unsigned)fmin(MonitorLoudnessBins-1,fmax(0,ceil(relative)));
-        total=0; blocks=0;
-        for (unsigned i=gate;i<MonitorLoudnessBins;++i) {total+=l->sum[i];blocks+=l->count[i];}
+        for (unsigned i=gate;i<MonitorLoudnessBins;++i) {
+            if (!l->count[i] || (i==gate && l->sum[i]/l->count[i]<=relative)) continue;
+            total+=l->sum[i];
+            blocks+=l->count[i];
+        }
         if (blocks) l->integrated=dbTenths(total/blocks,-6.91);
     }
+}
+
+void monitorResetPeaks(MonitorMeter *meter) {
+    meter->heldSamplePeak=meter->heldTruePeak=0;
+    // A lamp still held from before the reset would light again.
+    memset(meter->clockHold,0,sizeof meter->clockHold);
+    // The reconstruction filter still holds the audio from before the reset.
+    meter->truePeakSettle=VUReconstructionTaps;
+}
+
+static int peakTenths(double peak) {
+    return peak>0 ? (int)lround(fmax(MonitorLevelFloor,fmin(200,200*log10(peak)))) : MonitorLevelFloor;
+}
+
+void monitorRestart(MonitorMeter *meter) {
+    // The movement and every short window start from rest; the integrated
+    // histogram and the peak maxima stay.
+    memset(meter->meters,0,sizeof meter->meters);
+    memset(meter->clockHold,0,sizeof meter->clockHold);
+    memset(meter->blockPeak,0,sizeof meter->blockPeak);
+    memset(meter->completedPeak,0,sizeof meter->completedPeak);
+    memset(meter->rmsEnergy,0,sizeof meter->rmsEnergy);
+    memset(meter->rmsWindows,0,sizeof meter->rmsWindows);
+    memset(meter->ppm,0,sizeof meter->ppm);
+    memset(meter->ppmPeak,0,sizeof meter->ppmPeak);
+    meter->peakFrames=meter->rmsOffset=meter->rmsFilled=meter->ppmFrames=0;
+    meter->signalHoldFrames=0;
+    meter->truePeakSettle=0;   // the reconstruction filter starts from silence
+    MonitorLoudness *l=&meter->loudness;
+    memset(l->windows,0,sizeof l->windows);
+    memset(l->shelf.state,0,sizeof l->shelf.state);
+    memset(l->highPass.state,0,sizeof l->highPass.state);
+    l->energy=0;
+    l->offset=l->filled=l->frames=0;
+    l->momentary=l->shortTerm=MonitorLevelFloor;
 }
 
 // A new sample rate (or the first call): every window, hold and ballistic
@@ -79,6 +122,7 @@ static void resetForRate(MonitorMeter *meter) {
     memset(meter->ppmPeak,0,sizeof meter->ppmPeak);
     meter->peakFrames=meter->rmsOffset=meter->rmsFilled=meter->ppmFrames=0;
     meter->signalHoldFrames=0;   // counted in frames of the old rate
+    meter->truePeakSettle=0;     // the reconstruction filter starts from silence
     meter->configuredRate=meter->rate;
 }
 
@@ -88,13 +132,15 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
         // Nothing can be measured without a rate: report silence.
         MonitorReading idle={.vuTenths={-600,-600},.sampleLevelTenths={MonitorLevelFloor,MonitorLevelFloor},
             .rmsTenths={MonitorLevelFloor,MonitorLevelFloor},.ppmTenths={MonitorLevelFloor,MonitorLevelFloor},
-            .momentaryTenths=MonitorLevelFloor,.shortTermTenths=MonitorLevelFloor,.integratedTenths=MonitorLevelFloor};
+            .momentaryTenths=MonitorLevelFloor,.shortTermTenths=MonitorLevelFloor,.integratedTenths=MonitorLevelFloor,
+            .maxSamplePeakTenths=MonitorLevelFloor,.maxTruePeakTenths=MonitorLevelFloor};
         return idle;
     }
     if (meter->configuredRate!=meter->rate) resetForRate(meter);
     if (meter->truePeak!=truePeak) {
         for (unsigned c=0;c<2;++c) meter->clockHold[c][0]=meter->clockHold[c][2]=0;
         meter->truePeak=truePeak;
+        meter->heldTruePeak=0;   // a maximum measured in only part of the time would mislead
     }
     double gain=pow(10,(trimDB+VUReferenceDBFS-referenceDB)/20);
     MonitorReading reading={0};
@@ -137,8 +183,12 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
             bool fullScale=samplePeak>=8388607.0/8388608;
             // The VU and peak meters see the same mix but use separate gain and thresholds.
             double peak=samplePeak;
-            if (truePeak) peak=vuStepPeak(&meter->meters[c],&meter->calibration,x,gain);
-            else vuStep(&meter->meters[c],&meter->calibration,x,gain);
+            if (truePeak) {
+                double reconstructed=vuStepPeak(&meter->meters[c],&meter->calibration,x,gain);
+                if (!meter->truePeakSettle || i>=meter->truePeakSettle) peak=reconstructed;
+            } else vuStep(&meter->meters[c],&meter->calibration,x,gain);
+            meter->heldSamplePeak=fmax(meter->heldSamplePeak,samplePeak);
+            if (truePeak) meter->heldTruePeak=fmax(meter->heldTruePeak,peak);
             bool lit[]={peak>=.8912509381337456,fullScale,truePeak && peak>1.0+1e-9,samplePeak>=.8912509381337456};
             for (unsigned k=0;k<4;++k) {
                 if (lit[k]) meter->clockHold[c][k]=lampHold;
@@ -162,6 +212,7 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
         if (meter->clockHold[c][2]) reading.overMask|=1u<<c;
         if (meter->clockHold[c][3]) reading.samplePeakMask|=1u<<c;
     }
+    meter->truePeakSettle=frames>=meter->truePeakSettle ? 0 : meter->truePeakSettle-(unsigned)frames;
     size_t windows=(meter->peakFrames+frames)/peakPeriod;
     meter->rmsOffset=(meter->rmsOffset+windows)%15;
     meter->rmsFilled=(unsigned)fmin(15,meter->rmsFilled+windows);
@@ -177,11 +228,13 @@ MonitorReading monitorMeasure(MonitorMeter *meter,const float *left,const float 
             l->energy+=y*y;
         }
         if (++l->frames==loudnessPeriod) {
-            loudnessBlock(l,l->energy/loudnessPeriod);
+            monitorLoudnessBlock(l,l->energy/loudnessPeriod);
             l->energy=0;
             l->frames=0;
         }
     }
+    reading.maxSamplePeakTenths=peakTenths(meter->heldSamplePeak);
+    reading.maxTruePeakTenths=truePeak ? peakTenths(meter->heldTruePeak) : MonitorLevelFloor;
     reading.momentaryTenths=l->momentary;
     reading.shortTermTenths=l->shortTerm;
     reading.integratedTenths=l->integrated;

@@ -287,7 +287,7 @@ public:
     CFPropertyListRef copyMeter() {
         monitorRequestedUntil_=monitorClock()+500;
         uint64_t reading=monitorReading_.load();
-        uint64_t dynamics=monitorDynamics_.load(), programme=monitorProgramme_.load();
+        uint64_t dynamics=monitorDynamics_.load(), programme=monitorProgramme_.load(), peaks=monitorPeaks_.load();
         auto measurement=[](uint64_t value,unsigned shift) { return (int)((value>>shift)&2047)-1000; };
         return CFBridgingRetain(@{
             @"Running":@(active_.load() && reading!=0),@"Rate":@(outputRate_.load()),
@@ -298,10 +298,15 @@ public:
             @"RMSLeft":@(measurement(dynamics,0)),@"RMSRight":@(measurement(dynamics,11)),
             @"PPMLeft":@(measurement(dynamics,22)),@"PPMRight":@(measurement(dynamics,33)),
             @"Momentary":@(measurement(programme,0)),@"ShortTerm":@(measurement(programme,11)),
-            @"Integrated":@(measurement(programme,22))
+            @"Integrated":@(measurement(programme,22)),
+            // Since the last reset: the highest peaks and the lamps that lit.
+            @"MaxSamplePeak":@(measurement(peaks,0)),@"MaxTruePeak":@(measurement(peaks,11)),
+            @"SamplePeakSeen":@((peaks>>22)&3),@"TruePeakSeen":@((peaks>>24)&3),
+            @"ClipSeen":@((peaks>>26)&3),@"OverSeen":@((peaks>>28)&3)
         });
     }
-    void requestLoudnessReset() { resetLoudnessRequested_=true; monitorProgramme_=0; }
+    // Ballistics' RESET: the integrated loudness, the peak maxima and the lamp history.
+    void requestLoudnessReset() { resetLoudnessRequested_=true; monitorProgramme_=0; monitorPeaks_=0; }
     OSStatus OnStartIO() override {
         OnStopIO();
         // HAL calls this on its control thread: never wait on USB without a
@@ -641,7 +646,16 @@ private:
         monitor_={};
         monitor_.rate=rate;
         monitor_.calibration=vuCalibration(rate ? rate : 48000);
-        monitorReading_=monitorDynamics_=monitorProgramme_=0;
+        monitorReading_=monitorDynamics_=monitorProgramme_=monitorPeaks_=0;
+        monitorSeen_=0;
+        monitoring_=false;
+    }
+    // Meter thread only. Nobody is asking: nothing is measured until someone
+    // asks again. The needles start over then, but what was recorded since the
+    // last reset (integrated loudness, peak maxima, lamp history) carries on.
+    void pauseMonitor() {
+        monitorRestart(&monitor_);
+        monitorReading_=monitorDynamics_=0;
         monitoring_=false;
     }
     // USB worker: hand the sent PCM to the meter thread. Copying only.
@@ -665,7 +679,7 @@ private:
             meterTail_.store(meterHead_.load(std::memory_order_acquire),std::memory_order_release);
         }
         if (!meterWanted_.load(std::memory_order_relaxed)) {
-            if (monitoring_) resetMonitor();
+            if (monitoring_) pauseMonitor();
             meterTail_.store(meterHead_.load(std::memory_order_acquire),std::memory_order_release);
             return;
         }
@@ -673,7 +687,11 @@ private:
         unsigned tail=meterTail_.load(std::memory_order_relaxed);
         if (head==tail) return;
         monitoring_=true;
-        if (resetLoudnessRequested_.exchange(false)) monitorResetLoudness(&monitor_);
+        if (resetLoudnessRequested_.exchange(false)) {
+            monitorResetLoudness(&monitor_);
+            monitorResetPeaks(&monitor_);
+            monitorSeen_=0;
+        }
         MonitorReading reading{};
         while (tail!=head) {
             float packed[64];
@@ -681,6 +699,8 @@ private:
             for (unsigned i=0;i<2*count;++i)
                 packed[i]=pcm24Sample(meterRing_[(2*((tail+i/2)%meterCapacity))+(i&1)])/8388608.0f;
             reading=monitorMeasure(&monitor_,packed,packed+1,count,2,0,VUReferenceDBFS,true);
+            // Every lamp that lit in any block of this pass, not only the last.
+            monitorSeen_|=reading.samplePeakMask|(reading.peakMask<<2)|(reading.clipMask<<4)|(reading.overMask<<6);
             tail+=count;
         }
         meterTail_.store(tail,std::memory_order_release);
@@ -692,6 +712,10 @@ private:
             (measure(reading.ppmTenths[0])<<22)|(measure(reading.ppmTenths[1])<<33);
         monitorProgramme_=measure(reading.momentaryTenths)|(measure(reading.shortTermTenths)<<11)|
             (measure(reading.integratedTenths)<<22);
+        monitorPeaks_=measure(reading.maxSamplePeakTenths)|(measure(reading.maxTruePeakTenths)<<11)|(uint64_t(monitorSeen_)<<22);
+        // A reset that came in during this pass is applied on the next one;
+        // until then, publish it as cleared rather than the old values.
+        if (resetLoudnessRequested_.load()) monitorProgramme_=monitorPeaks_=0;
         monitorReading_=level(0)|(level(1)<<16)|(uint64_t(reading.samplePeakMask)<<32)|
             (uint64_t(reading.peakMask)<<34)|(uint64_t(reading.clipMask)<<36)|
             (uint64_t(reading.overMask)<<38)|(uint64_t(reading.signal)<<40)|
@@ -1042,7 +1066,8 @@ private:
     DriverDSP dsp_{};
     MonitorMeter monitor_{};
     std::atomic<int64_t> monitorRequestedUntil_{0};
-    std::atomic<uint64_t> monitorReading_{0},monitorDynamics_{0},monitorProgramme_{0};
+    std::atomic<uint64_t> monitorReading_{0},monitorDynamics_{0},monitorProgramme_{0},monitorPeaks_{0};
+    unsigned monitorSeen_=0;   // meter thread only: lamps lit since the reset
     std::atomic<bool> resetLoudnessRequested_{false};
     bool monitoring_=false;
     static constexpr unsigned meterCapacity=32768;
