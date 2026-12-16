@@ -98,6 +98,7 @@ static NSString *describe(NSDictionary *e) {
     case DSDACEventErrorsPersisted: detail=[NSString stringWithFormat:@"%lld ms of failing batches (%lld total)",a,b]; break;
     case DSDACEventRealtime: detail=[NSString stringWithFormat:@"%@ (period %lld us, computation %lld us)",a ? [NSString stringWithFormat:@"FAILED %lld",a] : @"granted",b,c]; break;
     case DSDACEventWorkerStall: detail=[NSString stringWithFormat:@"USB worker idle %lld ms (batch %lld ms)",a,b]; break;
+    case DSDACEventCompletionLate: detail=[NSString stringWithFormat:@"USB completions %lld ms late (%lld batches waiting), sound unaffected",a,b]; break;
     case DSDACEventControlError: detail=[NSString stringWithFormat:@"opcode 0x%02llx",a]; break;
     default: detail=[NSString stringWithFormat:@"a=%lld b=%lld c=%lld",a,b,c]; break;
     }

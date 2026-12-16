@@ -162,6 +162,7 @@ static TransferSettings transferSettings(NSDictionary *settings) {
     NSMutableData *incoming,*outgoing;
     dispatch_group_t group;
     unsigned microframes;
+    uint64_t frame;   // first USB frame of the batch
     BOOL submitted, inputQueued, outputQueued;
     IOReturn inStatus,outStatus;
 }
@@ -233,7 +234,22 @@ static BOOL queueBatch(Batch *batch, IOUSBHostPipe *input, IOUSBHostPipe *output
     if (!ok) transportError("USB scheduling at frame %llu: %s",(unsigned long long)frame,
                             error ? error.description.UTF8String : "unknown error");
     batch->submitted=YES;
+    batch->frame=frame;
     return ok;
+}
+
+// Whether the batch's transfers have completed (never waits).
+static BOOL completed(Batch *batch) {
+    return !batch->submitted || !dispatch_group_wait(batch->group,DISPATCH_TIME_NOW);
+}
+
+// Sleeps the transport thread until the controller reaches USB frame `target`.
+static void waitForFrame(IOUSBHostDevice *device,uint64_t target,double ticksPerMs) {
+    const uint64_t start=mach_absolute_time(), now=[device frameNumberWithTime:NULL];
+    if (now>=target) return;
+    // Never more than a few batches: the target is at most the queue ahead.
+    const uint64_t frames=MIN(target-now,(uint64_t)64);
+    mach_wait_until(start+(uint64_t)(frames*ticksPerMs));
 }
 
 static BOOL validate(Batch *batch,dispatch_time_t deadline,BOOL *timedOut) {
@@ -303,8 +319,18 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
     IOUSBHostPipe *rx=ok ? [audio copyPipeWithAddress:0x82 error:&error] : nil;
     IOUSBHostPipe *tx=ok ? [audio copyPipeWithAddress:6 error:&error] : nil;
     ok=rx && tx;
+    // `slots` batches of audio stay queued ahead of the DAC, as before, but the
+    // transport no longer waits for each completion to queue the next batch:
+    // completions are delivered on an ordinary dispatch queue, and a busy
+    // desktop (window switches, memory pressure) can hold them back for tens
+    // of milliseconds, which used to stop the transport and break the sound.
+    // This real-time thread paces itself by the USB frame clock instead, with
+    // spare buffers to queue into while completions are late; it checks each
+    // batch's completion when it arrives.
+    enum { spareBuffers=24 };   // 192 ms of late completions at 8 ms batches
+    const unsigned buffers=settings.slots+spareBuffers;
     NSMutableArray<Batch *> *pool=[NSMutableArray array];
-    for (unsigned i=0;i<settings.slots;++i) {
+    for (unsigned i=0;i<buffers;++i) {
         Batch *b=[Batch new];
         b->group=dispatch_group_create();
         b->microframes=settings.batchMs*8;
@@ -314,26 +340,22 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
     }
     requestRealtime(settings.batchMs);
     dacEvent(DSDACEventTransportStart,rate->rate,settings.batchMs,settings.slots);
+    mach_timebase_info_data_t timebase;
+    mach_timebase_info(&timebase);
+    const double ticksPerMs=1e6*timebase.denom/timebase.numer;
     uint64_t lastIteration=0;
     uint64_t frame=[device frameNumberWithTime:NULL]+MAX(12,settings.leadMs);
-    unsigned phase=0, emptyBatches=0;
+    unsigned phase=0;
+    __block unsigned emptyBatches=0;
     uint64_t reschedules=0;
-    uint64_t feedbackFrames=0, sentFrames=0, missedMicroframes=0, failedBatches=0;
-    unsigned failingMs=0;
-    BOOL timedOut=NO;
+    __block uint64_t feedbackFrames=0, sentFrames=0, missedMicroframes=0, failedBatches=0;
+    __block unsigned failingMs=0;
+    __block BOOL timedOut=NO;
+    BOOL unmuted=NO, completionsLate=NO;
     uint64_t readyFrame=0;
-    for (unsigned j=0;ok && running(ctx);++j) @autoreleasepool {
-        Batch *b=pool[j%settings.slots];
-        const uint64_t iteration=mach_absolute_time();
-        if (lastIteration) {
-            const uint64_t gap=iteration-lastIteration;
-            dacEvent(DSDACStatLoopGap,(int64_t)gap,0,0);
-            // Iterations are paced by batch completions. Waiting much longer
-            // than two batches means the worker itself was not scheduled.
-            if (*announced && ticksToMs(gap)>3.0*settings.batchMs)
-                dacEvent(DSDACEventWorkerStall,(int64_t)ticksToMs(gap),settings.batchMs,0);
-        }
-        lastIteration=iteration;
+    uint64_t checked=0;   // batches whose completion has been checked, in order
+    // Checks one completed batch: errors, and the frames the DAC took and sent.
+    BOOL (^check)(Batch *)=^BOOL(Batch *b) {
         BOOL valid=validate(b,dispatch_time(DISPATCH_TIME_NOW,settings.timeoutMs*NSEC_PER_MSEC),&timedOut);
         // A batch that completed with errors has already played out. Keep the
         // stream alive and let the next batches cover the gap. Restarting the
@@ -348,8 +370,7 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
                 transportError("Isochronous errors persisted for %u ms",failingMs);
             }
         }
-        ok=valid;
-        if (ok && b->submitted && *announced) {
+        if (valid && b->submitted && *announced) {
             unsigned blockFrames=0;
             for (unsigned i=0;i<b->microframes;++i) {
                 unsigned bytes=b->rx[i].completeCount;
@@ -364,10 +385,45 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
             if (emptyBatches*settings.batchMs>settings.clockLossMs) {
                 dacEvent(DSDACEventClockLost,emptyBatches*settings.batchMs,0,0);
                 transportError("Device sample clock stopped");
-                ok=NO;
+                valid=NO;
             }
         }
-        if (ok && j==settings.slots) {
+        return valid;
+    };
+    for (uint64_t j=0;ok && running(ctx);++j) @autoreleasepool {
+        // The first `slots` batches go out at once; each later one when the DAC
+        // is `slots`-1 batches before it, where the oldest batch's completion
+        // used to let it go.
+        if (j>=settings.slots) waitForFrame(device,frame-(settings.slots-1)*settings.batchMs,ticksPerMs);
+        const uint64_t iteration=mach_absolute_time();
+        if (lastIteration) {
+            const uint64_t gap=iteration-lastIteration;
+            dacEvent(DSDACStatLoopGap,(int64_t)gap,0,0);
+            // Iterations are paced by the USB clock. Much longer than two
+            // batches means this thread itself was not scheduled.
+            if (*announced && ticksToMs(gap)>3.0*settings.batchMs)
+                dacEvent(DSDACEventWorkerStall,(int64_t)ticksToMs(gap),settings.batchMs,0);
+        }
+        lastIteration=iteration;
+        // Check the batches that have completed since the last iteration.
+        while (ok && checked<j && completed(pool[checked%buffers])) ok=check(pool[checked++%buffers]);
+        // Completions this late do not touch the sound now; note them once.
+        if (ok && checked<j) {
+            const uint64_t now=[device frameNumberWithTime:NULL];
+            Batch *oldest=pool[checked%buffers];
+            const int64_t late=(int64_t)now-(int64_t)(oldest->frame+settings.batchMs);
+            if (late>3*(int64_t)settings.batchMs && !completionsLate) {
+                completionsLate=YES;
+                dacEvent(DSDACEventCompletionLate,late,(int64_t)(j-checked),0);
+            } else if (late<=(int64_t)settings.batchMs) completionsLate=NO;
+        }
+        // Every buffer in flight: only now wait for the oldest.
+        while (ok && j-checked>=buffers) ok=check(pool[checked++%buffers]);
+        if (!ok) break;
+        Batch *b=pool[j%buffers];
+        // Unmute once the first batch has gone through and the queue is full.
+        if (!unmuted && checked>=1 && j>=settings.slots) {
+            unmuted=YES;
             ok=spi(c,0x3f) && regWrite(c,0,3);
             // Keep feeding silence while the analog output settles after unmute.
             // HAL must not start delivering a short sound during that interval.

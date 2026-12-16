@@ -47,6 +47,7 @@ enum {
     DSDACEventRealtime = 48,       // a=kern_return_t of the real-time request, b=period us, c=computation us
     DSDACEventWorkerStall = 49,    // a=ms between transport iterations, b=batch ms, c=0
     DSDACEventControlError = 50,   // a=opcode, b=0, c=0
+    DSDACEventCompletionLate = 51, // a=ms the slowest USB completion came after its batch played, b=batches waiting, c=0
 
     // Per-batch measurements, folded into the per-second statistics.
     DSDACStatLoopGap = 200,        // a=host ticks between transport iterations
@@ -90,6 +91,7 @@ static inline const char *DSDACEventName(unsigned type) {
     case DSDACEventRealtime: return "realtime";
     case DSDACEventWorkerStall: return "worker-stall";
     case DSDACEventControlError: return "control-error";
+    case DSDACEventCompletionLate: return "completion-late";
     default: return "unknown";
     }
 }
