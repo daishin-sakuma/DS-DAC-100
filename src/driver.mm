@@ -155,20 +155,54 @@ public:
         initial_=base ? [NSDictionary dictionaryWithContentsOfURL:base] : @{};
         version_=[bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"unknown";
     }
-    CFPropertyListRef copySettings() const {
+    // Storage (the settings, the learned clock drift and ring floor) lives in
+    // Core Audio and is reached over XPC with a reply. HAL's calls into this
+    // driver (StartIO, StopIO, property access) must never wait for it: going
+    // to sleep, Core Audio waits for StopIO and answers nothing else, so a
+    // storage write from StopIO deadlocked both, and all audio on the Mac
+    // stopped until coreaudiod was restarted. The values are kept here; the
+    // driver's own thread reads them once, and writes go out on a queue.
+    void loadStorage() {   // Monitor thread, once
+        NSDictionary *settings=nil;
+        double floor=NAN, drift=NAN;
         if (storage_) {
             auto [saved,ok]=storage_->ReadCustom("PlaybackSettingsV1");
-            if (ok && saved) {
-                NSDictionary *settings=DSDACSanitizeSettings(CFBridgingRelease(saved),schema_);
-                return CFBridgingRetain(settings);
-            }
+            if (ok && saved) settings=DSDACSanitizeSettings(CFBridgingRelease(saved),schema_);
+            auto [savedFloor,floorOk]=storage_->ReadFloat("RingFloorV1");
+            if (floorOk && std::isfinite(savedFloor)) floor=savedFloor;
+            auto [savedDrift,driftOk]=storage_->ReadFloat("ClockDriftV1");
+            if (driftOk && std::isfinite(savedDrift)) drift=savedDrift;
         }
-        return CFBridgingRetain(DSDACSanitizeSettings(initial_,schema_));
+        {
+            std::lock_guard guard(storeMutex_);
+            storedSettings_=settings;
+            storedFloor_=floor;
+            storedDrift_=drift;
+        }
+        if (!storeLoaded_.exchange(true)) dispatch_group_leave(storeLoading_);
+    }
+    // Waits a bounded time for the first load (the first stream right after
+    // Core Audio starts); the defaults stand in if it has not come.
+    void awaitStorage() {
+        if (!storeLoaded_.load()) dispatch_group_wait(storeLoading_,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
+    }
+    void storeLater(void (^write)(aspl::Storage &)) {
+        if (!storage_) return;
+        std::shared_ptr<aspl::Storage> storage=storage_;
+        dispatch_async(storeQueue_,^{ write(*storage); });
+    }
+    CFPropertyListRef copySettings() {
+        std::lock_guard guard(storeMutex_);
+        return CFBridgingRetain(storedSettings_ ?: DSDACSanitizeSettings(initial_,schema_));
     }
     void setSettings(CFPropertyListRef plist) {
         if (!storage_ || !plist || CFGetTypeID(plist)!=CFDictionaryGetTypeID()) return;
         NSDictionary *settings=DSDACSanitizeSettings((__bridge NSDictionary *)plist,schema_);
-        storage_->WriteCustom("PlaybackSettingsV1",(__bridge CFPropertyListRef)settings);
+        {
+            std::lock_guard guard(storeMutex_);
+            storedSettings_=settings;
+        }
+        storeLater(^(aspl::Storage &storage) { storage.WriteCustom("PlaybackSettingsV1",(__bridge CFPropertyListRef)settings); });
     }
     CFPropertyListRef copyDiagnostics(bool detail=true) {
         if (detail) publish();
@@ -272,10 +306,14 @@ public:
     // rate change. A margin widened during a stream is reported at its end.
     void reportLatency(double rate) {
         if (!(rate>0)) return;
-        if (storage_ && !floorRestored_) {
+        if (!floorRestored_ && storeLoaded_.load()) {
             floor_.reset(floorBase);
-            auto [saved,ok]=storage_->ReadFloat("RingFloorV1");
-            if (ok) floor_.restore(saved);
+            double saved;
+            {
+                std::lock_guard guard(storeMutex_);
+                saved=storedFloor_;
+            }
+            if (std::isfinite(saved)) floor_.restore(saved);
             floorRestored_=true;
         }
         const UInt32 frames=(UInt32)llround(presentationSeconds()*rate);
@@ -323,7 +361,14 @@ public:
         auto device=device_.lock();
         if (!device) return kAudioHardwareBadDeviceError;
         const unsigned inRate=device->GetNominalSampleRate();
+        awaitStorage();
         NSDictionary *settings=storage_ ? CFBridgingRelease(copySettings()) : nil;
+        double savedFloor,savedDrift;
+        {
+            std::lock_guard guard(storeMutex_);
+            savedFloor=storedFloor_;
+            savedDrift=storedDrift_;
+        }
         unsigned rate=inRate;
         int policy=(int)number(settings,@"RatePolicy");
         if (policy==1) rate=(unsigned)number(settings,@"OutputRate");
@@ -339,10 +384,7 @@ public:
         // Start with room for a typical stall on a busy Mac, and from the floor
         // this Mac needed in earlier streams when that was more.
         floor_.reset(floorBase);
-        if (storage_) {
-            auto [saved,ok]=storage_->ReadFloat("RingFloorV1");
-            if (ok) floor_.restore(saved);
-        }
+        if (std::isfinite(savedFloor)) floor_.restore(savedFloor);
         batchMs_=settings && number(settings,@"BatchMs")>0 ? number(settings,@"BatchMs") : 8;
         queueDepth_=settings && number(settings,@"QueueDepth")>0 ? number(settings,@"QueueDepth") : 6;
         stallPendingMs_=0;
@@ -363,9 +405,8 @@ public:
         prefilling_=true;
         // Keep the learned host/DAC drift: within this process from the last
         // stream, otherwise from storage written when a stream stopped.
-        if (!clockSeeded_ && storage_) {
-            auto [saved,ok]=storage_->ReadFloat("ClockDriftV1");
-            if (ok && std::isfinite(saved)) clock_.seed(saved);
+        if (!clockSeeded_ && storeLoaded_.load()) {
+            if (std::isfinite(savedDrift)) clock_.seed(savedDrift);
             clockSeeded_=true;
         }
         clock_.restart();
@@ -508,10 +549,17 @@ public:
             }
             worker_.join();
             dacSetEventHandler(nullptr,nullptr);
-            if (storage_) {
-                storage_->WriteFloat("ClockDriftV1",clock_.learned());
-                storage_->WriteFloat("RingFloorV1",floor_.value);
+            // Kept for the next stream, and saved off HAL's thread (see loadStorage).
+            const double drift=clock_.learned(), floor=floor_.value;
+            {
+                std::lock_guard guard(storeMutex_);
+                storedDrift_=drift;
+                storedFloor_=floor;
             }
+            storeLater(^(aspl::Storage &storage) {
+                storage.WriteFloat("ClockDriftV1",drift);
+                storage.WriteFloat("RingFloorV1",floor);
+            });
             // While nothing plays, tell Core Audio the delay of the next
             // stream, so players can line video up with the sound.
             if (auto device=device_.lock()) reportLatency(device->GetNominalSampleRate());
@@ -1061,6 +1109,12 @@ private:
     std::atomic<uint64_t> refillFrames_{0}, restartDiscarded_{0}, halGapFrames_{0}, halOverlapFrames_{0}, halResyncs_{0};
     std::atomic<uint64_t> transportLate_{0}, transportErrors_{0}, workerStalls_{0}, reconnects_{0};
     std::shared_ptr<aspl::Storage> storage_;
+    std::mutex storeMutex_;
+    NSDictionary *storedSettings_=nil;
+    double storedFloor_=NAN, storedDrift_=NAN;
+    std::atomic<bool> storeLoaded_{false};
+    dispatch_group_t storeLoading_=[]{ dispatch_group_t g=dispatch_group_create(); dispatch_group_enter(g); return g; }();
+    dispatch_queue_t storeQueue_=dispatch_queue_create("local.dsdac100.storage",DISPATCH_QUEUE_SERIAL);
     NSArray<NSDictionary *> *schema_;
     NSDictionary *initial_;
     DriverDSP dsp_{};
@@ -1226,6 +1280,8 @@ public:
     OSStatus OnInitialize() override {
         if (worker_.joinable()) return noErr;
         worker_=std::thread([this]{
+            // Read the stored values here, off every HAL call (see loadStorage).
+            if (auto *output=dynamic_cast<Output *>(device_->GetControlHandler())) output->loadStorage();
             bool listed=false;
             unsigned misses=0;
             while (!stop_) @autoreleasepool {
