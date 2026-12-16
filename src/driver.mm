@@ -184,7 +184,7 @@ public:
     // Waits a bounded time for the first load (the first stream right after
     // Core Audio starts); the defaults stand in if it has not come.
     void awaitStorage() {
-        if (!storeLoaded_.load()) dispatch_group_wait(storeLoading_,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
+        if (storage_ && !storeLoaded_.load()) dispatch_group_wait(storeLoading_,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC));
     }
     void storeLater(void (^write)(aspl::Storage &)) {
         if (!storage_) return;
