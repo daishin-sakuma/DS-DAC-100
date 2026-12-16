@@ -551,7 +551,7 @@ public:
             dacSetEventHandler(nullptr,nullptr);
             // Kept for the next stream, and saved off HAL's thread (see loadStorage).
             const double drift=clock_.learned(), floor=floor_.value;
-            {
+            if (storage_) {
                 std::lock_guard guard(storeMutex_);
                 storedDrift_=drift;
                 storedFloor_=floor;
