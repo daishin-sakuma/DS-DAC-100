@@ -4,7 +4,7 @@ DS-DAC-100 を「DS-DAC-100」というステレオ出力として Core Audio �
 
 ## 対象 macOS
 
-KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対象外](https://www.korg.com/jp/support/download/software/0/528/4476/) としている。現行（0.3.21）のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
+KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対象外](https://www.korg.com/jp/support/download/software/0/528/4476/) としている。現行（0.3.22）のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
 
 | macOS | 対象 CPU | 実機での確認 |
 | --- | --- | --- |
@@ -225,6 +225,12 @@ log show --last 10m --style compact --predicate 'sender == "DSDAC" AND eventMess
 
 - スリープの前にCore Audioが再生を止めるとき、ドライバは覚えておく値（時計の差と余裕の大きさ）をCore Audioの保存場所へ書き込み、その返事を待っていました。Core Audioは再生が止まるのを待っているため、互いに待ち続けて止まり、`sudo killall coreaudiod` を実行するまで、内蔵スピーカーも含めてMacの音がすべて出なくなっていました（0.3.15以降）。
 - 保存する値はドライバの中に持ち、読み込みはドライバ自身のスレッドで一度だけ、書き込みは別の処理の流れで行います。Core Audioからの呼び出しの中で、Core Audioを待つことはなくなりました。設定パネルからの設定の読み書きも同じ形にしました。
+
+0.3.22では、音の途切れがどこで起きたかを見分けられるようにしました。
+
+- Core Audioから受け取った音そのものに、途切れ（鳴っていた音が急に完全な無音になり、3ミリ秒から1秒で急に戻る）があれば、`dsdac-diag` に `input-gap` として記録します。ドライバはこの無音を受け取ったとおりに再生しているので、途切れは再生アプリかMacの音の合成の側で起きたことがわかります。
+- 曲の間（フェードしてから無音になるもの、1秒を超える無音）や一時停止、小さな音の部分は記録しません。
+- `dsdac-diag` の数の一覧に `InputGaps` を加えました。
 
 
 更新後は、Core Audioが古いドライバを読み込んだままにならないよう、インストール後に `sudo killall coreaudiod` を実行するか、Macを再起動してください。`dist/dsdac-diag` の表示でバージョンを確認できます。

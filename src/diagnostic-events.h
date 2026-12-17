@@ -48,6 +48,7 @@ enum {
     DSDACEventWorkerStall = 49,    // a=ms between transport iterations, b=batch ms, c=0
     DSDACEventControlError = 50,   // a=opcode, b=0, c=0
     DSDACEventCompletionLate = 51, // a=ms the slowest USB completion came after its batch played, b=batches waiting, c=0
+    DSDACEventInputGap = 52,       // a=tenths of ms of digital silence in the audio received, b=dB before, c=dB after
 
     // Per-batch measurements, folded into the per-second statistics.
     DSDACStatLoopGap = 200,        // a=host ticks between transport iterations
@@ -92,6 +93,7 @@ static inline const char *DSDACEventName(unsigned type) {
     case DSDACEventWorkerStall: return "worker-stall";
     case DSDACEventControlError: return "control-error";
     case DSDACEventCompletionLate: return "completion-late";
+    case DSDACEventInputGap: return "input-gap";
     default: return "unknown";
     }
 }
@@ -105,7 +107,7 @@ static inline int DSDACEventIsFault(unsigned type) {
     case DSDACEventEnqueueError: case DSDACEventTimeout: case DSDACEventClockLost:
     case DSDACEventErrorsPersisted: case DSDACEventWorkerStall: case DSDACEventControlError:
     case DSDACEventStartTimeout: case DSDACEventStopTimeout: case DSDACEventWorkerStuck:
-    case DSDACEventIOStartFailed:
+    case DSDACEventIOStartFailed: case DSDACEventInputGap:
         return 1;
     default:
         return 0;

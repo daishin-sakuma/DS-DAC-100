@@ -53,6 +53,8 @@ package: all studio driver-panel
 check: package
 	xcrun clang++ -std=c++17 -O2 -Wall -Wextra -Werror tests/driver-clock.cpp -o build/test-driver-clock
 	build/test-driver-clock
+	xcrun clang++ -std=c++17 -O2 -Wall -Wextra -Werror tests/input-watch.cpp -o build/test-input-watch
+	build/test-input-watch
 	$(OBJC) $(USB) tests/playback.m src/usb.m -o build/test-playback
 	xcrun clang++ -std=c++17 -fobjc-arc $(ARCHS) -Ibuild/libASPL/include tests/reconnect.mm $(DRIVER_OBJS) $(USB) -framework CoreAudio -framework Accelerate -o build/test-reconnect
 	build/test-playback

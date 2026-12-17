@@ -13,6 +13,7 @@
 extern "C" {
 #include "pcm-dsp.h"
 }
+#include "input-watch.h"
 #include <array>
 #include <algorithm>
 #include <atomic>
@@ -208,7 +209,7 @@ public:
         if (detail) publish();
         NSMutableDictionary *d=[@{@"Running":@(active_.load()),@"InputRate":@(inputRate_.load()),
           @"OutputRate":@(outputRate_.load()),@"DiscardedFrames":@(overrunFrames_.load()),
-          @"SilenceFrames":@(underrunFrames_.load()),@"BufferRecoveries":@(bufferRecoveries_.load()),@"ClipCandidates":@(clips_.load()),@"Peak":@(peak_.load()),@"TruePeakEnabled":@(truePeakEnabled_.load()),@"TruePeak":@(truePeak_.load())} mutableCopy];
+          @"SilenceFrames":@(underrunFrames_.load()),@"BufferRecoveries":@(bufferRecoveries_.load()),@"ClipCandidates":@(clips_.load()),@"InputGaps":@(inputGaps_.load()),@"Peak":@(peak_.load()),@"TruePeakEnabled":@(truePeakEnabled_.load()),@"TruePeak":@(truePeak_.load())} mutableCopy];
         const double in=std::max(1u,inputRate_.load());
         [d addEntriesFromDictionary:@{
             @"DiagnosticsVersion":@2,@"DriverVersion":version_ ?: @"unknown",
@@ -376,6 +377,7 @@ public:
             if (candidate>=inRate && candidate%inRate==0) rate=candidate;
         if (policy==3) rate=192000;
         inputRate_=inRate; outputRate_=rate;
+        inputWatch_.configure(inRate);
         limit_=settings ? std::clamp((unsigned)number(settings,@"RingFrames"),1024u,capacity) : capacity;
         unsigned prefillMs=(unsigned)number(settings,@"PrefillMs");
         // PrefillMs is now a lower bound on every refill. The floor below
@@ -434,6 +436,7 @@ public:
         meterResetRequested_=true;
         monitorReading_=monitorDynamics_=monitorProgramme_=0;
         clips_=0;
+        inputGaps_=0;
         peak_=0;
         truePeak_=0;
         truePeakEnabled_=dsp_.settings.truePeak;
@@ -640,6 +643,12 @@ public:
         for (unsigned i=0;i<count;++i)
             std::memcpy(&ring_[2*((head+i)%capacity)],samples+2*i,2*sizeof(float));
         head_.store(head+count,std::memory_order_release);
+        // Gaps already in what Core Audio sent (see input-watch.h).
+        inputWatch_.feed(samples,frames,inputRate_.load(std::memory_order_relaxed),[this](double ms,double before,double after) {
+            ++inputGaps_;
+            window_.faults.fetch_add(1,std::memory_order_relaxed);
+            journal_.post(DSDACEventInputGap,llround(ms*10),llround(before),llround(after));
+        });
         publishWriteHead(head+count,firstSample+count);
         atomicMax(window_.maxLevel,(int64_t)(head+count-tail_.load(std::memory_order_relaxed)));
     }
@@ -1137,7 +1146,8 @@ private:
     double fraction_=0,step_=1;
     bool reconnect_=true,prefilling_=false;
     std::atomic<unsigned> inputRate_{0},outputRate_{0};
-    std::atomic<uint64_t> clips_{0};
+    std::atomic<uint64_t> clips_{0}, inputGaps_{0};
+    InputWatch inputWatch_;   // HAL's IO thread only
     std::atomic<double> peak_{0}, truePeak_{0};
     std::atomic<bool> truePeakEnabled_{false};
     std::weak_ptr<aspl::Device> device_;
