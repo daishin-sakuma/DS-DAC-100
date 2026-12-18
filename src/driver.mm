@@ -6,6 +6,7 @@
 #include "driver-diagnostics.h"
 #include <aspl/Driver.hpp>
 #include "playback.h"
+#include "transfer-settings.h"
 #include "driver-settings.h"
 #include "driver-dsp.h"
 #include "monitor-meter.h"
@@ -175,10 +176,15 @@ public:
             if (driftOk && std::isfinite(savedDrift)) drift=savedDrift;
         }
         {
+            // A value already set here (settings applied from the panel, or
+            // a stream that stopped while the load was under way) is newer
+            // than the stored one: keep it.
             std::lock_guard guard(storeMutex_);
-            storedSettings_=settings;
-            storedFloor_=floor;
-            storedDrift_=drift;
+            if (!settingsSet_) storedSettings_=settings;
+            if (!learnedSet_) {
+                storedFloor_=floor;
+                storedDrift_=drift;
+            }
         }
         if (!storeLoaded_.exchange(true)) dispatch_group_leave(storeLoading_);
     }
@@ -202,6 +208,7 @@ public:
         {
             std::lock_guard guard(storeMutex_);
             storedSettings_=settings;
+            settingsSet_=true;
         }
         storeLater(^(aspl::Storage &storage) { storage.WriteCustom("PlaybackSettingsV1",(__bridge CFPropertyListRef)settings); });
     }
@@ -297,9 +304,17 @@ public:
     // How long after HAL's "now" for a sample the DAC plays it: the read
     // position trails HAL by the floor plus about half the lag sawtooth, then
     // each batch waits behind the rest of the USB queue.
+    // The batch length and queue depth the USB transport will use with these
+    // settings: as playDACWithSettings reads them, or, without settings, as
+    // playDAC reads the bundle's Transfer.plist (initial_).
+    void updateTransferShape(NSDictionary *settings) {
+        const TransferSettings transfer=transferSettings(settings ?: initial_);
+        batchMs_=transfer.batchMs;
+        queueDepth_=transfer.slots;
+    }
     double presentationSeconds() const {
-        const double batch=batchMs_/1000.0;
-        return floor_.value+.004+(queueDepth_-1)*batch+batch/2;
+        const double batch=batchMs_.load()/1000.0;
+        return floor_.value+.004+(queueDepth_.load()-1)*batch+batch/2;
     }
     // Publishes that delay as the device latency. HAL applies a latency change
     // as a configuration change, which restarts IO, so it is only called while
@@ -317,6 +332,9 @@ public:
             if (std::isfinite(saved)) floor_.restore(saved);
             floorRestored_=true;
         }
+        // The settings the next stream will start with, also before any
+        // stream ran and after the transfer profile was changed.
+        updateTransferShape(storage_ ? CFBridgingRelease(copySettings()) : nil);
         const UInt32 frames=(UInt32)llround(presentationSeconds()*rate);
         if (auto device=device_.lock(); device && device->GetLatency()!=frames) {
             device->SetLatencyAsync(frames);
@@ -387,8 +405,7 @@ public:
         // this Mac needed in earlier streams when that was more.
         floor_.reset(floorBase);
         if (std::isfinite(savedFloor)) floor_.restore(savedFloor);
-        batchMs_=settings && number(settings,@"BatchMs")>0 ? number(settings,@"BatchMs") : 8;
-        queueDepth_=settings && number(settings,@"QueueDepth")>0 ? number(settings,@"QueueDepth") : 6;
+        updateTransferShape(settings);
         stallPendingMs_=0;
         lostTime_=false;
         catchUpFrames_=0;
@@ -432,9 +449,14 @@ public:
             if (!srcKernel_) return kAudioHardwareUnspecifiedError;
         }
         driverDSPInit(&dsp_,signalSettings(settings),rate);
-        meterRate_=rate;
+        // A new stream at the same rate (playback resumed after a pause, or a
+        // new track) restarts only the meters' movement: the integrated
+        // loudness, the peak maxima and the lamp history carry on until
+        // Ballistics asks for a RESET. A new rate starts everything over.
+        if (meterRate_.exchange(rate)!=rate) monitorProgramme_=monitorPeaks_=0;
+        else monitorProgramme_&=~monitorShortWindows;
         meterResetRequested_=true;
-        monitorReading_=monitorDynamics_=monitorProgramme_=0;
+        monitorReading_=monitorDynamics_=0;
         clips_=0;
         inputGaps_=0;
         peak_=0;
@@ -453,9 +475,9 @@ public:
         }
         window_.take();
         journal_.post(DSDACEventSessionStart,inRate,rate,limit_.load());
-        os_log(diagnosticsLog(),"DS-DAC session start %u -> %u Hz version=%{public}@ ring=%u refill=%u frames profile=%{public}@ batch=%@ queue=%@ prefill=%u ms bypass=%@ policy=%d",
-               inRate,rate,version_,limit_.load(),prefill_,settings[@"Profile"] ?: @"default",settings[@"BatchMs"],
-               settings[@"QueueDepth"],prefillMs,settings[@"Bypass"],policy);
+        os_log(diagnosticsLog(),"DS-DAC session start %u -> %u Hz version=%{public}@ ring=%u refill=%u frames profile=%{public}@ batch=%.0f ms queue=%.0f prefill=%u ms bypass=%@ policy=%d",
+               inRate,rate,version_,limit_.load(),prefill_,(settings ?: initial_)[@"Profile"] ?: @"default",batchMs_.load(),
+               queueDepth_.load(),prefillMs,settings[@"Bypass"],policy);
         dacSetEventHandler(transportEvent,this);
         active_=true;
         workerDone_=false;
@@ -558,6 +580,7 @@ public:
                 std::lock_guard guard(storeMutex_);
                 storedDrift_=drift;
                 storedFloor_=floor;
+                learnedSet_=true;
             }
             storeLater(^(aspl::Storage &storage) {
                 storage.WriteFloat("ClockDriftV1",drift);
@@ -697,9 +720,18 @@ private:
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
     }
-    // Meter thread only.
+    // Meter thread only. A new stream or a reconnect: at the same rate as
+    // before, the movement starts over and what was recorded since the last
+    // RESET stays; at a new rate, everything starts over.
     void resetMonitor() {
         const unsigned rate=meterRate_.load(std::memory_order_relaxed);
+        if (rate && rate==monitor_.rate) {
+            monitorRestart(&monitor_);
+            monitorReading_=monitorDynamics_=0;
+            monitorProgramme_&=~monitorShortWindows;
+            monitoring_=false;
+            return;
+        }
         monitor_={};
         monitor_.rate=rate;
         monitor_.calibration=vuCalibration(rate ? rate : 48000);
@@ -781,7 +813,10 @@ private:
     void read(float *samples,unsigned frames) {
         unsigned tail=tail_.load(std::memory_order_relaxed);
         unsigned head=head_.load(std::memory_order_acquire);
-        const unsigned available=head-(srcKernel_ ? srcIndex_ : tail);
+        // Kept current as the read position moves: two skips in one call
+        // (the end of a refill, then a catch-up) must not both count the same
+        // frames, or the read position would pass the write position.
+        unsigned available=head-(srcKernel_ ? srcIndex_ : tail);
         // Lag: how far the read position trails Core Audio's "now". HAL
         // delivers sample T before time T whatever its IO buffer size, so the
         // lag does not jump when a client with a different buffer size starts
@@ -818,6 +853,7 @@ private:
                 journal_.post(DSDACEventAlign,skip,llround(lag),target);
                 if (srcKernel_) { srcIndex_+=skip; srcHistory_.advance(skip); } else tail+=skip;
                 lag-=skip;
+                available-=skip;
             }
         }
         // After the USB worker lost time (a stall made it reschedule ahead),
@@ -835,6 +871,7 @@ private:
             journal_.post(DSDACEventAlign,skip,llround(lag),target);
             if (srcKernel_) { srcIndex_+=skip; srcHistory_.advance(skip); } else tail+=skip;
             lag-=skip;
+            available-=skip;
             fadeIn_=fadeLength_;
             clock_.pause();
         }
@@ -996,7 +1033,8 @@ private:
     std::atomic<uint32_t> stallPendingMs_{0};
     // Starting floor: room for the 20-30 ms stalls seen on busy Macs.
     static constexpr double floorBase=.020;
-    double batchMs_=8, queueDepth_=6;
+    // Set from HAL's threads and the presence monitor alike.
+    std::atomic<double> batchMs_{8}, queueDepth_{6};
     bool floorRestored_=false;
     // Set when the USB worker lost time; lets read() skip ahead for a moment.
     std::atomic<bool> lostTime_{false};
@@ -1121,6 +1159,9 @@ private:
     std::mutex storeMutex_;
     NSDictionary *storedSettings_=nil;
     double storedFloor_=NAN, storedDrift_=NAN;
+    // Set once the values above were written here, after which the first
+    // load from storage must not replace them with older ones.
+    bool settingsSet_=false, learnedSet_=false;
     std::atomic<bool> storeLoaded_{false};
     dispatch_group_t storeLoading_=[]{ dispatch_group_t g=dispatch_group_create(); dispatch_group_enter(g); return g; }();
     dispatch_queue_t storeQueue_=dispatch_queue_create("local.dsdac100.storage",DISPATCH_QUEUE_SERIAL);
@@ -1130,6 +1171,9 @@ private:
     MonitorMeter monitor_{};
     std::atomic<int64_t> monitorRequestedUntil_{0};
     std::atomic<uint64_t> monitorReading_{0},monitorDynamics_{0},monitorProgramme_{0},monitorPeaks_{0};
+    // The momentary and short-term fields of monitorProgramme_ (0 reads as
+    // no value); the integrated value above them stays across a restart.
+    static constexpr uint64_t monitorShortWindows=(uint64_t(1)<<22)-1;
     unsigned monitorSeen_=0;   // meter thread only: lamps lit since the reset
     std::atomic<bool> resetLoudnessRequested_{false};
     bool monitoring_=false;

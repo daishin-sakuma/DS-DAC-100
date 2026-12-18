@@ -56,6 +56,16 @@ static DACEventHandler eventHandler;
 static void *eventContext;
 extern "C" void dacSetEventHandler(DACEventHandler handler,void *context) { eventHandler=handler; eventContext=context; }
 extern "C" int bootDAC(const char *) { return 0; }
+// Core Audio's settings storage, for the storage load test.
+static NSDictionary *storedPlayback;
+static OSStatus storageCopy(AudioServerPlugInHostRef,CFStringRef key,CFPropertyListRef *data) {
+    *data=CFEqual(key,CFSTR("PlaybackSettingsV1")) && storedPlayback ? CFBridgingRetain(storedPlayback) : NULL;
+    return noErr;
+}
+static OSStatus storageWrite(AudioServerPlugInHostRef,CFStringRef,CFPropertyListRef) { return noErr; }
+static OSStatus storageDelete(AudioServerPlugInHostRef,CFStringRef) { return noErr; }
+static OSStatus hostChanged(AudioServerPlugInHostRef,AudioObjectID,UInt32,const AudioObjectPropertyAddress *) { return noErr; }
+static OSStatus hostConfiguration(AudioServerPlugInHostRef,AudioObjectID,UInt64,void *) { return noErr; }
 static uint64_t fakeTicks=0;
 static bool timelineTest=true;
 static uint64_t fakeClock() { return fakeTicks; }
@@ -94,9 +104,38 @@ int main() { @autoreleasepool {
         return [reading[@"Signal"] boolValue] && [reading[@"SamplePeak"] unsignedIntValue]==1 &&
             [reading[@"LevelLeft"] intValue]>-10 && [reading[@"LevelRight"] intValue]<=-600;
     });
+    // Enough programme for an integrated loudness (four 100 ms blocks).
+    for (unsigned chunk=1;chunk<13;++chunk) output.OnWriteMixedOutput({},0,chunk*4096.0,tone,sizeof tone);
+    int integrated=MonitorLevelFloor;
+    await([&] {
+        NSDictionary *reading=CFBridgingRelease(output.copyMeter());
+        integrated=[reading[@"Integrated"] intValue];
+        return integrated>MonitorLevelFloor && [reading[@"MaxSamplePeak"] intValue]>-10;
+    });
     output.OnStopIO();
     NSDictionary *stopped=CFBridgingRelease(output.copyMeter());
     assert(![stopped[@"Running"] boolValue]);
+    // Playback resumes at the same rate (a new IO start after a pause): the
+    // integrated loudness and the peak maximum carry on until Ballistics
+    // asks for a RESET; only the short windows start over.
+    assert(output.OnStartIO()==noErr);
+    {
+        NSDictionary *resumed=CFBridgingRelease(output.copyMeter());
+        assert([resumed[@"Integrated"] intValue]==integrated);
+        assert([resumed[@"Momentary"] intValue]==MonitorLevelFloor && [resumed[@"MaxSamplePeak"] intValue]>-10);
+        output.OnWriteMixedOutput({},0,0,tone,sizeof tone);
+        await([&] {
+            NSDictionary *reading=CFBridgingRelease(output.copyMeter());
+            return [reading[@"Running"] boolValue] && [reading[@"Signal"] boolValue];
+        });
+        std::this_thread::sleep_for(50ms);
+        NSDictionary *running=CFBridgingRelease(output.copyMeter());
+        assert([running[@"Integrated"] intValue]>MonitorLevelFloor && [running[@"MaxSamplePeak"] intValue]>-10);
+        output.requestLoudnessReset();
+        NSDictionary *reset=CFBridgingRelease(output.copyMeter());
+        assert([reset[@"Integrated"] intValue]==MonitorLevelFloor && [reset[@"MaxSamplePeak"] intValue]==MonitorLevelFloor);
+    }
+    output.OnStopIO();
     meterTest=false;
 
     // Ring timing, fault recording and the diagnostics property.
@@ -191,8 +230,60 @@ int main() { @autoreleasepool {
         for (NSDictionary *e in after[@"Events"])
             if ([e[@"Name"] isEqual:@"floor-changed"] && [e[@"B"] intValue]==3) widened=YES;
         assert(widened);
+        // The reported delay follows the transfer profile the USB transport
+        // uses: BatchMs and QueueDepth count only with Custom.
+        output.updateTransferShape(@{});
+        const double standard=output.presentationSeconds();
+        auto shift=[&](NSDictionary *settings) {
+            output.updateTransferShape(settings);
+            return output.presentationSeconds()-standard;
+        };
+        assert(std::fabs(shift(@{@"Profile":@"Stable"})-.032)<1e-9);         // 10 x 8 ms
+        assert(std::fabs(shift(@{@"Profile":@"LowLatency"})+.026)<1e-9);     // 5 x 4 ms
+        assert(std::fabs(shift(@{@"Profile":@"Standard",@"BatchMs":@4,@"QueueDepth":@12}))<1e-9);
+        assert(std::fabs(shift(@{@"Profile":@"Custom",@"BatchMs":@4,@"QueueDepth":@12})-.002)<1e-9);
+        output.updateTransferShape(nil);
     }
     output.OnStopIO();
+
+    // The end of a refill and a catch-up skip in the same read: HAL wrote
+    // late (its samples far behind its "now") while the ring had run dry,
+    // and the USB worker had just lost time. The two skips together must not
+    // pass the write position, or every later write would be discarded and
+    // stale ring contents played back.
+    output.setHostClock(fakeClock);
+    assert(output.OnStartIO()==noErr);
+    {
+        fakeTicks=0;
+        output.publishAnchor(0,0,1);   // HAL's now is the host clock, in frames
+        std::vector<float> numbered(2*4096), heard(2*64);
+        auto send=[&](unsigned start) {
+            for (unsigned i=0;i<4096;++i) { numbered[2*i]=float(start+i+1); numbered[2*i+1]=1; }
+            output.OnWriteMixedOutput({},0,start,numbered.data(),4096*8);
+        };
+        send(0);
+        eventHandler(eventContext,DSDACEventTransportLate,0,0,0);
+        fakeTicks=20000;               // HAL's now is 20000 frames past the block
+        manualRender(manualContext,heard.data(),64);
+        NSDictionary *before=CFBridgingRelease(output.copyDiagnostics());
+        send(4096);
+        NSDictionary *after=CFBridgingRelease(output.copyDiagnostics());
+        assert([after[@"DiscardedFrames"] intValue]==[before[@"DiscardedFrames"] intValue]);
+        // Whatever plays next is the new block, in order, never stale frames.
+        fakeTicks=4096+4096+2000;
+        long last=0;
+        for (int i=0;i<64;++i) {
+            manualRender(manualContext,heard.data(),64);
+            for (unsigned f=0;f<64;++f) {
+                if (heard[2*f+1]==0) continue;
+                const long frame=lround(heard[2*f]/heard[2*f+1]);
+                assert(frame>4096 && frame<=8192 && (!last || frame==last+1));
+                last=frame;
+            }
+        }
+    }
+    output.OnStopIO();
+    output.setHostClock(mach_absolute_time);
 
     // A start that fails because the USB device is still held (right after
     // Core Audio restarts) is tried again and then succeeds; a device that
@@ -389,4 +480,32 @@ int main() { @autoreleasepool {
         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(firstTime).count(),
         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(secondTime).count(),
         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(stopTime).count());
+
+    // Settings applied from the panel before the first load from storage has
+    // finished (right after Core Audio starts) are newer than the stored ones
+    // and must stay; without them, the load brings in the stored settings.
+    {
+        static AudioServerPlugInHostInterface host={.PropertiesChanged=hostChanged,.CopyFromStorage=storageCopy,
+            .WriteToStorage=storageWrite,.DeleteFromStorage=storageDelete,.RequestDeviceConfigurationChange=hostConfiguration};
+        auto context=std::make_shared<aspl::Context>();
+        context->Host=&host;
+        NSBundle *bundle=[NSBundle bundleWithPath:@"build/DSDAC.driver"];
+        assert(DSDACSettingsSchema(bundle).count>0);
+        storedPlayback=@{@"Profile":@"LowLatency"};
+        auto profileAfterLoad=[&](NSString *applied) {
+            auto storedDevice=std::make_shared<Device>(context,aspl::DeviceParameters{});
+            Output stored(storedDevice,"",simulatedPresence);
+            stored.configure(std::make_shared<aspl::Storage>(context),bundle);
+            if (applied) {
+                NSMutableDictionary *settings=[CFBridgingRelease(stored.copySettings()) mutableCopy];
+                settings[@"Profile"]=applied;
+                stored.setSettings((__bridge CFPropertyListRef)settings);
+            }
+            stored.loadStorage();
+            NSDictionary *now=CFBridgingRelease(stored.copySettings());
+            return now[@"Profile"];
+        };
+        assert([profileAfterLoad(nil) isEqual:@"LowLatency"]);
+        assert([profileAfterLoad(@"Stable") isEqual:@"Stable"]);
+    }
 } }

@@ -2,6 +2,7 @@
 #import <IOUSBHost/IOUSBHost.h>
 #include "playback.h"
 #include "diagnostic-events.h"
+#include "transfer-settings.h"
 #include <stdatomic.h>
 #include <math.h>
 #include <os/log.h>
@@ -129,33 +130,6 @@ static const Rate rates[]={
 };
 
 enum { maxMicroframes=64 };
-typedef struct { unsigned batchMs, slots, leadMs, warmupMs, timeoutMs, clockLossMs; } TransferSettings;
-
-static unsigned boundedSetting(NSDictionary *settings, NSString *key,
-                               unsigned minimum, unsigned maximum, unsigned fallback) {
-    id value=settings[key];
-    if (![value isKindOfClass:[NSNumber class]] ||
-        CFGetTypeID((__bridge CFTypeRef)value)==CFBooleanGetTypeID()) return fallback;
-    double number=[value doubleValue];
-    return number>=minimum && number<=maximum && floor(number)==number ? (unsigned)number : fallback;
-}
-
-static TransferSettings transferSettings(NSDictionary *settings) {
-    TransferSettings standard={8,6,8,120,1000,512};
-    NSString *profile=settings[@"Profile"];
-    if ([@"LowLatency" isEqual:profile]) standard=(TransferSettings){4,5,4,120,1000,512};
-    if ([@"Stable" isEqual:profile]) standard=(TransferSettings){8,10,12,120,1000,512};
-    if ([@"Custom" isEqual:profile]) {
-        standard.batchMs=boundedSetting(settings,@"BatchMs",4,8,standard.batchMs);
-        standard.slots=boundedSetting(settings,@"QueueDepth",4,12,standard.slots);
-        standard.leadMs=boundedSetting(settings,@"ScheduleLeadMs",4,24,standard.leadMs);
-        standard.warmupMs=boundedSetting(settings,@"PCMWarmupMs",0,1000,standard.warmupMs);
-    }
-    standard.timeoutMs=boundedSetting(settings,@"TimeoutMs",250,2000,standard.timeoutMs);
-    standard.clockLossMs=boundedSetting(settings,@"ClockLossMs",128,2000,standard.clockLossMs);
-    return standard;
-}
-
 @interface Batch : NSObject {
 @public
     IOUSBHostIsochronousFrame rx[maxMicroframes], tx[maxMicroframes];

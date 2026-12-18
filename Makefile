@@ -20,12 +20,12 @@ build/bootstrap: src/bootstrap.m src/usb.m
 	$(OBJC) $(USB) $^ -o $@
 	codesign --force --sign - $@
 
-build/test-stream: src/test-stream.m src/usb.m src/playback.m src/playback.h src/pcm24.h src/diagnostic-events.h
+build/test-stream: src/test-stream.m src/usb.m src/playback.m src/playback.h src/transfer-settings.h src/pcm24.h src/diagnostic-events.h
 	@mkdir -p build
 	$(OBJC) $(USB) $(filter %.m,$^) -o $@
 	codesign --force --sign - $@
 
-build/play-file: src/play-file.m src/dsf.m src/dsf.h src/usb.m src/playback.m src/playback.h src/pcm24.h src/diagnostic-events.h
+build/play-file: src/play-file.m src/dsf.m src/dsf.h src/usb.m src/playback.m src/playback.h src/transfer-settings.h src/pcm24.h src/diagnostic-events.h
 	@mkdir -p build
 	$(OBJC) $(USB) -framework AudioToolbox $(filter %.m,$^) -o $@
 	codesign --force --sign - $@
@@ -82,7 +82,7 @@ studio: build/dsdac-studio
 	codesign --force --sign - "$(STUDIO)"
 	codesign --verify --strict --all-architectures "$(STUDIO)"
 
-build/dsdac-studio: src/studio.m src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/panel-materials.m src/panel-materials.h src/app-language.h src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h src/playback.h src/playback.m src/pcm24.h src/usb.m src/diagnostic-events.h
+build/dsdac-studio: src/studio.m src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/panel-materials.m src/panel-materials.h src/app-language.h src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h src/playback.h src/playback.m src/transfer-settings.h src/pcm24.h src/usb.m src/diagnostic-events.h
 	@mkdir -p build
 	$(OBJC) -O3 $(USB) -framework AppKit -framework CoreText -framework AudioToolbox $(filter %.m %.c,$^) -o $@
 
