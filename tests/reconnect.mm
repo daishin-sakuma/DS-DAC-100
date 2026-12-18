@@ -58,11 +58,22 @@ extern "C" void dacSetEventHandler(DACEventHandler handler,void *context) { even
 extern "C" int bootDAC(const char *) { return 0; }
 // Core Audio's settings storage, for the storage load test.
 static NSDictionary *storedPlayback;
+static NSNumber *storedFloor;
+static NSMutableDictionary *storageWrites;   // key -> last value written
 static OSStatus storageCopy(AudioServerPlugInHostRef,CFStringRef key,CFPropertyListRef *data) {
-    *data=CFEqual(key,CFSTR("PlaybackSettingsV1")) && storedPlayback ? CFBridgingRetain(storedPlayback) : NULL;
+    *data=NULL;
+    if (CFEqual(key,CFSTR("PlaybackSettingsV1")) && storedPlayback) *data=CFBridgingRetain(storedPlayback);
+    if (CFEqual(key,CFSTR("RingFloorV1")) && storedFloor) *data=CFBridgingRetain(storedFloor);
     return noErr;
 }
-static OSStatus storageWrite(AudioServerPlugInHostRef,CFStringRef,CFPropertyListRef) { return noErr; }
+static OSStatus storageWrite(AudioServerPlugInHostRef,CFStringRef key,CFPropertyListRef data) {
+    @synchronized (storageWrites) { storageWrites[(__bridge NSString *)key]=(__bridge id)data; }
+    return noErr;
+}
+static NSDictionary *writesSoFar() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));   // the storage queue drains
+    @synchronized (storageWrites) { return [storageWrites copy]; }
+}
 static OSStatus storageDelete(AudioServerPlugInHostRef,CFStringRef) { return noErr; }
 static OSStatus hostChanged(AudioServerPlugInHostRef,AudioObjectID,UInt32,const AudioObjectPropertyAddress *) { return noErr; }
 static OSStatus hostConfiguration(AudioServerPlugInHostRef,AudioObjectID,UInt64,void *) { return noErr; }
@@ -481,9 +492,7 @@ int main() { @autoreleasepool {
         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(secondTime).count(),
         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(stopTime).count());
 
-    // Settings applied from the panel before the first load from storage has
-    // finished (right after Core Audio starts) are newer than the stored ones
-    // and must stay; without them, the load brings in the stored settings.
+    // The first load from storage comes late (right after Core Audio starts).
     {
         static AudioServerPlugInHostInterface host={.PropertiesChanged=hostChanged,.CopyFromStorage=storageCopy,
             .WriteToStorage=storageWrite,.DeleteFromStorage=storageDelete,.RequestDeviceConfigurationChange=hostConfiguration};
@@ -491,21 +500,52 @@ int main() { @autoreleasepool {
         context->Host=&host;
         NSBundle *bundle=[NSBundle bundleWithPath:@"build/DSDAC.driver"];
         assert(DSDACSettingsSchema(bundle).count>0);
-        storedPlayback=@{@"Profile":@"LowLatency"};
-        auto profileAfterLoad=[&](NSString *applied) {
-            auto storedDevice=std::make_shared<Device>(context,aspl::DeviceParameters{});
-            Output stored(storedDevice,"",simulatedPresence);
-            stored.configure(std::make_shared<aspl::Storage>(context),bundle);
-            if (applied) {
-                NSMutableDictionary *settings=[CFBridgingRelease(stored.copySettings()) mutableCopy];
-                settings[@"Profile"]=applied;
-                stored.setSettings((__bridge CFPropertyListRef)settings);
-            }
-            stored.loadStorage();
-            NSDictionary *now=CFBridgingRelease(stored.copySettings());
-            return now[@"Profile"];
-        };
-        assert([profileAfterLoad(nil) isEqual:@"LowLatency"]);
-        assert([profileAfterLoad(@"Stable") isEqual:@"Stable"]);
+        storageWrites=[NSMutableDictionary dictionary];
+        storedPlayback=@{@"Profile":@"LowLatency",@"PrefillMs":@40,@"RatePolicy":@2};
+        storedFloor=@0.040;
+        auto storedDevice=std::make_shared<Device>(context,aspl::DeviceParameters{});
+        Output stored(storedDevice,"",simulatedPresence);
+        stored.configure(std::make_shared<aspl::Storage>(context),bundle);
+
+        // The panel applies a change before the load: it read the defaults,
+        // so only the item it changed counts, over the stored settings, and
+        // nothing is saved until the load has the stored settings.
+        NSMutableDictionary *early=[CFBridgingRelease(stored.copySettings()) mutableCopy];
+        assert([early[@"Profile"] isEqual:@"Standard"]);
+        early[@"Profile"]=@"Stable";
+        stored.setSettings((__bridge CFPropertyListRef)early);
+        assert(!writesSoFar()[@"PlaybackSettingsV1"]);
+
+        // A stream that starts before the load (after the bounded wait) and
+        // stops learns from scratch: it must not replace the stored floor.
+        manualTest=true;
+        assert(stored.OnStartIO()==noErr);
+        stored.OnStopIO();
+        assert(!writesSoFar()[@"RingFloorV1"] && !writesSoFar()[@"ClockDriftV1"]);
+
+        stored.loadStorage();
+        NSDictionary *now=CFBridgingRelease(stored.copySettings());
+        assert([now[@"Profile"] isEqual:@"Stable"]);                       // the panel's change
+        assert([now[@"PrefillMs"] intValue]==40 && [now[@"RatePolicy"] intValue]==2);   // kept
+        NSDictionary *saved=writesSoFar()[@"PlaybackSettingsV1"];
+        assert([saved isEqual:now]);
+
+        // The next stream starts from the stored floor (40 ms, not 20 ms).
+        assert(stored.OnStartIO()==noErr);
+        NSDictionary *d=CFBridgingRelease(stored.copyDiagnostics());
+        assert(std::fabs([d[@"FloorMs"] doubleValue]-40)<.5);
+        stored.OnStopIO();
+        manualTest=false;
+
+        // After the load, a change of transfer profile while nothing plays is
+        // reported to Core Audio at once, not after the next stream.
+        NSMutableDictionary *settings=[CFBridgingRelease(stored.copySettings()) mutableCopy];
+        settings[@"Profile"]=@"Standard";
+        stored.setSettings((__bridge CFPropertyListRef)settings);
+        const double standard=stored.presentationSeconds();
+        settings[@"Profile"]=@"Stable";
+        stored.setSettings((__bridge CFPropertyListRef)settings);
+        assert(std::fabs(stored.presentationSeconds()-standard-.032)<1e-9);
+        assert([writesSoFar()[@"PlaybackSettingsV1"][@"Profile"] isEqual:@"Stable"]);
     }
 } }

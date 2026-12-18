@@ -175,17 +175,28 @@ public:
             auto [savedDrift,driftOk]=storage_->ReadFloat("ClockDriftV1");
             if (driftOk && std::isfinite(savedDrift)) drift=savedDrift;
         }
+        NSDictionary *merged=nil;
         {
-            // A value already set here (settings applied from the panel, or
-            // a stream that stopped while the load was under way) is newer
-            // than the stored one: keep it.
+            // Settings the panel applied before this load finished were made
+            // from the defaults, not from what was stored: only the items it
+            // changed count, laid over the stored settings, and the result is
+            // saved now (setSettings did not save them). Learned values are
+            // never set here before the load (see OnStopIO).
             std::lock_guard guard(storeMutex_);
-            if (!settingsSet_) storedSettings_=settings;
-            if (!learnedSet_) {
-                storedFloor_=floor;
-                storedDrift_=drift;
+            if (pendingChanges_) {
+                NSMutableDictionary *base=[(settings ?: DSDACSanitizeSettings(initial_,schema_)) mutableCopy];
+                [base addEntriesFromDictionary:pendingChanges_];
+                merged=DSDACSanitizeSettings(base,schema_);
+                pendingChanges_=nil;
+                storedSettings_=merged;
+            } else {
+                storedSettings_=settings;
             }
+            storedFloor_=floor;
+            storedDrift_=drift;
+            loaded_=true;
         }
+        if (merged) storeLater(^(aspl::Storage &storage) { storage.WriteCustom("PlaybackSettingsV1",(__bridge CFPropertyListRef)merged); });
         if (!storeLoaded_.exchange(true)) dispatch_group_leave(storeLoading_);
     }
     // Waits a bounded time for the first load (the first stream right after
@@ -205,12 +216,27 @@ public:
     void setSettings(CFPropertyListRef plist) {
         if (!storage_ || !plist || CFGetTypeID(plist)!=CFDictionaryGetTypeID()) return;
         NSDictionary *settings=DSDACSanitizeSettings((__bridge NSDictionary *)plist,schema_);
+        bool loaded;
         {
             std::lock_guard guard(storeMutex_);
+            loaded=loaded_;
+            if (!loaded) {
+                // Before the first load the panel only saw the defaults: keep
+                // what it changed, for loadStorage to lay over the stored
+                // settings. Writing the whole set now would replace them.
+                NSDictionary *before=storedSettings_ ?: DSDACSanitizeSettings(initial_,schema_);
+                NSMutableDictionary *changes=pendingChanges_ ? [pendingChanges_ mutableCopy] : [NSMutableDictionary dictionary];
+                for (NSString *key in settings)
+                    if (![settings[key] isEqual:before[key]]) changes[key]=settings[key];
+                pendingChanges_=changes;
+            }
             storedSettings_=settings;
-            settingsSet_=true;
         }
-        storeLater(^(aspl::Storage &storage) { storage.WriteCustom("PlaybackSettingsV1",(__bridge CFPropertyListRef)settings); });
+        if (loaded) storeLater(^(aspl::Storage &storage) { storage.WriteCustom("PlaybackSettingsV1",(__bridge CFPropertyListRef)settings); });
+        // A new transfer profile changes the delay of the next stream: tell
+        // Core Audio now while nothing plays (see reportLatency).
+        if (!active_.load())
+            if (auto device=device_.lock()) reportLatency(device->GetNominalSampleRate());
     }
     CFPropertyListRef copyDiagnostics(bool detail=true) {
         if (detail) publish();
@@ -381,6 +407,7 @@ public:
         if (!device) return kAudioHardwareBadDeviceError;
         const unsigned inRate=device->GetNominalSampleRate();
         awaitStorage();
+        learnedFromStore_=storeLoaded_.load();
         NSDictionary *settings=storage_ ? CFBridgingRelease(copySettings()) : nil;
         double savedFloor,savedDrift;
         {
@@ -453,8 +480,12 @@ public:
         // new track) restarts only the meters' movement: the integrated
         // loudness, the peak maxima and the lamp history carry on until
         // Ballistics asks for a RESET. A new rate starts everything over.
-        if (meterRate_.exchange(rate)!=rate) monitorProgramme_=monitorPeaks_=0;
-        else monitorProgramme_&=~monitorShortWindows;
+        if (meterRate_.exchange(rate)!=rate) {
+            monitorProgramme_=monitorPeaks_=0;
+            meterFullReset_=true;   // before meterResetRequested_, which carries it
+        } else {
+            monitorProgramme_&=~monitorShortWindows;
+        }
         meterResetRequested_=true;
         monitorReading_=monitorDynamics_=0;
         clips_=0;
@@ -576,16 +607,17 @@ public:
             dacSetEventHandler(nullptr,nullptr);
             // Kept for the next stream, and saved off HAL's thread (see loadStorage).
             const double drift=clock_.learned(), floor=floor_.value;
-            if (storage_) {
-                std::lock_guard guard(storeMutex_);
-                storedDrift_=drift;
-                storedFloor_=floor;
-                learnedSet_=true;
+            if (storage_ && learnedFromStore_) {
+                {
+                    std::lock_guard guard(storeMutex_);
+                    storedDrift_=drift;
+                    storedFloor_=floor;
+                }
+                storeLater(^(aspl::Storage &storage) {
+                    storage.WriteFloat("ClockDriftV1",drift);
+                    storage.WriteFloat("RingFloorV1",floor);
+                });
             }
-            storeLater(^(aspl::Storage &storage) {
-                storage.WriteFloat("ClockDriftV1",drift);
-                storage.WriteFloat("RingFloorV1",floor);
-            });
             // While nothing plays, tell Core Audio the delay of the next
             // stream, so players can line video up with the sound.
             if (auto device=device_.lock()) reportLatency(device->GetNominalSampleRate());
@@ -723,9 +755,11 @@ private:
     // Meter thread only. A new stream or a reconnect: at the same rate as
     // before, the movement starts over and what was recorded since the last
     // RESET stays; at a new rate, everything starts over.
+    // A rate change in between (A, B, A) is a new rate even if the meter
+    // thread never measured at B: meterFullReset_ says so.
     void resetMonitor() {
         const unsigned rate=meterRate_.load(std::memory_order_relaxed);
-        if (rate && rate==monitor_.rate) {
+        if (!meterFullReset_.exchange(false) && rate && rate==monitor_.rate) {
             monitorRestart(&monitor_);
             monitorReading_=monitorDynamics_=0;
             monitorProgramme_&=~monitorShortWindows;
@@ -1159,9 +1193,14 @@ private:
     std::mutex storeMutex_;
     NSDictionary *storedSettings_=nil;
     double storedFloor_=NAN, storedDrift_=NAN;
-    // Set once the values above were written here, after which the first
-    // load from storage must not replace them with older ones.
-    bool settingsSet_=false, learnedSet_=false;
+    // Set by the first load from storage. Before it, the panel's changes are
+    // kept in pendingChanges_ for the load to lay over the stored settings.
+    bool loaded_=false;
+    NSDictionary *pendingChanges_=nil;
+    // The running stream started from the stored learned values. One that
+    // started without them (the load came too late) learned from scratch,
+    // and must not replace what earlier streams learned.
+    bool learnedFromStore_=false;
     std::atomic<bool> storeLoaded_{false};
     dispatch_group_t storeLoading_=[]{ dispatch_group_t g=dispatch_group_create(); dispatch_group_enter(g); return g; }();
     dispatch_queue_t storeQueue_=dispatch_queue_create("local.dsdac100.storage",DISPATCH_QUEUE_SERIAL);
@@ -1180,7 +1219,7 @@ private:
     static constexpr unsigned meterCapacity=32768;
     std::array<float,meterCapacity*2> meterRing_{};
     std::atomic<unsigned> meterHead_{0},meterTail_{0},meterRate_{0};
-    std::atomic<bool> meterWanted_{false},meterResetRequested_{true},meterStop_{false};
+    std::atomic<bool> meterWanted_{false},meterResetRequested_{true},meterFullReset_{false},meterStop_{false};
     std::thread meterThread_;
     float *srcKernel_=nullptr;
     unsigned srcIndex_=0,srcTaps_=0,prefill_=0;
