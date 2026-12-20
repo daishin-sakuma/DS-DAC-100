@@ -1,4 +1,5 @@
 #import <IOUSBHost/IOUSBHost.h>
+#include "playback.h"
 #include <stdio.h>
 
 static int describe(const IOUSBConfigurationDescriptor *cfg) {
@@ -46,7 +47,7 @@ static int readBootIdentity(IOUSBHostDevice *device) {
 
 static int probe(void) {
     NSDictionary *match = @{@"IOProviderClass": @"IOUSBHostDevice",
-                            @"idVendor": @0x0944, @"idProduct": @0x0207};
+                            @"idVendor": @((int)DSDACUSBVendorID), @"idProduct": @((int)DSDACUSBProductID)};
     io_service_t service = IOServiceGetMatchingService(0, (__bridge_retained CFDictionaryRef)match);
     if (!service) { fputs("0944:0207 missing\n", stderr); return 1; }
     puts("Found KORG USB 0944:0207");

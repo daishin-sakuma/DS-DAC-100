@@ -12,6 +12,7 @@
 #include <CoreAudio/CoreAudio.h>
 #include <os/log.h>
 #include <sys/sysctl.h>
+#include "driver-client.h"
 #include "driver-settings.h"
 #include "diagnostic-events.h"
 
@@ -27,30 +28,18 @@ enum {
 };
 #endif
 
-static AudioObjectID driverObject(void) {
-    CFStringRef bundle=CFSTR("local.dsdac100.driver");
-    AudioObjectID object=kAudioObjectUnknown;
-    AudioObjectPropertyAddress address={kAudioHardwarePropertyTranslateBundleIDToPlugIn,
-        kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
-    UInt32 size=sizeof object;
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject,&address,sizeof bundle,&bundle,&size,&object) ||
-        size!=sizeof object) return kAudioObjectUnknown;
-    return object;
-}
+// What the status shows of what the driver keeps: the latest faults and seconds.
+static const unsigned faultsShown=15, secondsShown=5;
+// The summary: events within 3 s and seconds within 2 s of each fault, and the
+// seconds with the least margin.
+static const double faultEventWindow=3, faultSecondWindow=2;
+static const unsigned tightestSecondsShown=10;
 
-static id readPlist(AudioObjectID object,AudioObjectPropertySelector selector) {
-    if (object==kAudioObjectUnknown) return nil;
-    AudioObjectPropertyAddress address={selector,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
-    CFPropertyListRef data=NULL;
-    UInt32 size=sizeof data;
-    if (AudioObjectGetPropertyData(object,&address,0,NULL,&size,&data) || !data) return nil;
-    id result=CFBridgingRelease(data);
-    return size==sizeof data ? result : nil;
-}
-
+// The detail ('dcdx', with events and history), or the counters of a driver
+// older than 0.3.9.
 static NSDictionary *diagnostics(void) {
-    AudioObjectID object=driverObject();
-    id d=readPlist(object,DSDACDiagnosticsDetailProperty) ?: readPlist(object,DSDACDiagnosticsProperty);
+    AudioObjectID object=DSDACDriverObject();
+    id d=DSDACCopyDriverProperty(object,DSDACDiagnosticsDetailProperty) ?: DSDACCopyDriverProperty(object,DSDACDiagnosticsProperty);
     return [d isKindOfClass:[NSDictionary class]] ? d : nil;
 }
 
@@ -80,7 +69,8 @@ static NSString *describe(NSDictionary *e) {
     case DSDACEventHALGap: detail=[NSString stringWithFormat:@"HAL skipped %lld frames (expected %lld, got %lld)",a,b,c]; break;
     case DSDACEventHALOverlap: detail=[NSString stringWithFormat:@"HAL repeated %lld frames (expected %lld, got %lld)",a,b,c]; break;
     case DSDACEventHALResync: detail=[NSString stringWithFormat:@"HAL timeline jumped %lld frames",a]; break;
-    case DSDACEventFloorChanged: detail=[NSString stringWithFormat:@"floor %.1f ms (%@), refill %lld frames",a/1000.0,b==1 ? @"after underrun" : @"relaxed",c]; break;
+    case DSDACEventFloorChanged: detail=[NSString stringWithFormat:@"floor %.1f ms (%@), refill %lld frames",a/1000.0,
+        b==DSDACFloorAfterUnderrun ? @"after underrun" : b==DSDACFloorAfterStall ? @"after a USB worker stall" : @"relaxed",c]; break;
     case DSDACEventStreamRestart: detail=[NSString stringWithFormat:@"discarded %lld stale frames, reconnects %lld",a,b]; break;
     case DSDACEventReconnect: detail=[NSString stringWithFormat:@"attempt %lld, play() returned %lld",a,b]; break;
     case DSDACEventClientAdd: detail=[NSString stringWithFormat:@"pid %lld client %lld (%lld clients)",a,b,c]; break;
@@ -88,8 +78,16 @@ static NSString *describe(NSDictionary *e) {
     case DSDACEventIOStart: detail=[NSString stringWithFormat:@"client %lld pid %lld, %lld already running",a,c,b]; break;
     case DSDACEventIOStop: detail=[NSString stringWithFormat:@"client %lld pid %lld, %lld still running",a,c,b]; break;
     case DSDACEventRateChange: detail=[NSString stringWithFormat:@"%lld Hz -> %lld Hz",a,b]; break;
+    case DSDACEventStartTimeout: detail=[NSString stringWithFormat:@"the DAC did not start within %lld ms; IO refused",a]; break;
+    case DSDACEventStopTimeout: detail=[NSString stringWithFormat:@"the USB worker did not return within %lld ms; set aside",a]; break;
+    case DSDACEventWorkerStuck: detail=@"start refused: an earlier USB worker has not returned"; break;
+    case DSDACEventIOStartFailed: detail=[NSString stringWithFormat:@"client %lld pid %lld could not start (OSStatus %lld)",a,c,b]; break;
+    case DSDACEventLatency: detail=[NSString stringWithFormat:@"reported %lld frames at %lld Hz (%.1f ms), floor %.1f ms",a,b,
+        b ? a*1000.0/b : 0.0,c/1000.0]; break;
+    case DSDACEventStartRetry: detail=[NSString stringWithFormat:@"start attempt %lld failed (play() returned %lld); trying again",a,b]; break;
     case DSDACEventTransportStart: detail=[NSString stringWithFormat:@"%lld Hz, batch %lld ms, queue %lld",a,b,c]; break;
-    case DSDACEventTransportStop: detail=[NSString stringWithFormat:@"%@, sent %lld frames, missed %lld microframes",a==1 ? @"stopped" : a==2 ? @"TIMED OUT" : @"FAILED",b,c]; break;
+    case DSDACEventTransportStop: detail=[NSString stringWithFormat:@"%@, sent %lld frames, missed %lld microframes",
+        a==DSDACTransportStopped ? @"stopped" : a==DSDACTransportTimedOut ? @"TIMED OUT" : @"FAILED",b,c]; break;
     case DSDACEventTransportLate: detail=[NSString stringWithFormat:@"%lld ms behind, rescheduled (total %lld)",a,b]; break;
     case DSDACEventFrameError: detail=[NSString stringWithFormat:@"microframe %lld OUT 0x%08llx IN 0x%08llx",a,b,c]; break;
     case DSDACEventEnqueueError: detail=[NSString stringWithFormat:@"IOReturn 0x%08llx at frame %lld",a,b]; break;
@@ -118,6 +116,17 @@ static NSString *describeSecond(NSDictionary *s) {
             [s[@"ClockPPM"] doubleValue],s[@"Faults"]];
 }
 
+// The last `count` records, oldest first.
+static NSArray *latest(NSArray *records,unsigned count) {
+    return [records subarrayWithRange:NSMakeRange(records.count>count ? records.count-count : 0,MIN(count,records.count))];
+}
+
+static NSArray *faultsIn(NSArray *events) {
+    NSMutableArray *faults=[NSMutableArray array];
+    for (NSDictionary *e in events) if (DSDACEventIsFault([e[@"Type"] unsignedIntValue])) [faults addObject:e];
+    return faults;
+}
+
 static NSString *statusText(NSDictionary *d) {
     NSMutableString *t=[NSMutableString string];
     [t appendFormat:@"Driver %@ (diagnostics v%@), %@\n",d[@"DriverVersion"] ?: @"0.3.8 or older",d[@"DiagnosticsVersion"] ?: @"1",
@@ -138,19 +147,15 @@ static NSString *statusText(NSDictionary *d) {
         for (NSDictionary *c in clients)
             [t appendFormat:@"  %@ pid %@ %@%@\n",c[@"ClientID"],c[@"PID"],c[@"Bundle"],[c[@"Running"] boolValue] ? @" (playing)" : @""];
     }
-    NSArray *events=d[@"Events"];
-    NSMutableArray *faults=[NSMutableArray array];
-    for (NSDictionary *e in events) if (DSDACEventIsFault([e[@"Type"] unsignedIntValue])) [faults addObject:e];
+    NSArray *faults=faultsIn(d[@"Events"]);
     if (faults.count) {
         [t appendFormat:@"\nRecent faults (%lu kept):\n",(unsigned long)faults.count];
-        for (NSDictionary *e in [faults subarrayWithRange:NSMakeRange(faults.count>15 ? faults.count-15 : 0,MIN(15u,faults.count))])
-            [t appendFormat:@"  %@\n",describe(e)];
+        for (NSDictionary *e in latest(faults,faultsShown)) [t appendFormat:@"  %@\n",describe(e)];
     }
     NSArray *history=d[@"History"];
     if (history.count) {
         [t appendString:@"\nLast seconds:\n"];
-        for (NSDictionary *s in [history subarrayWithRange:NSMakeRange(history.count>5 ? history.count-5 : 0,MIN(5u,history.count))])
-            [t appendFormat:@"  %@\n",describeSecond(s)];
+        for (NSDictionary *s in latest(history,secondsShown)) [t appendFormat:@"  %@\n",describeSecond(s)];
     }
     return t;
 }
@@ -329,19 +334,18 @@ static NSString *summary(NSDictionary *d,NSDictionary *audio,unsigned minutes) {
                         stamp([NSDate date].timeIntervalSince1970),minutes,d ? statusText(d) : @"Driver not found.\n"];
     if (!d) return t;
     NSArray *events=d[@"Events"], *history=d[@"History"];
-    NSMutableArray *faults=[NSMutableArray array];
-    for (NSDictionary *e in events) if (DSDACEventIsFault([e[@"Type"] unsignedIntValue])) [faults addObject:e];
+    NSArray *faults=faultsIn(events);
     [t appendFormat:@"\n## Faults kept in the driver: %lu\n",(unsigned long)faults.count];
     for (NSDictionary *f in faults) {
         const double at=[f[@"Time"] doubleValue];
         [t appendFormat:@"\n### %@\n```\n",describe(f)];
         for (NSDictionary *e in events) {
             const double dt=[e[@"Time"] doubleValue]-at;
-            if (fabs(dt)<=3 && e!=f) [t appendFormat:@"%+7.3f s  %@\n",dt,describe(e)];
+            if (fabs(dt)<=faultEventWindow && e!=f) [t appendFormat:@"%+7.3f s  %@\n",dt,describe(e)];
         }
         for (NSDictionary *s in history) {
             const double dt=[s[@"Time"] doubleValue]-at;
-            if (dt>=-2 && dt<=2) [t appendFormat:@"%+7.3f s  %@\n",dt,describeSecond(s)];
+            if (dt>=-faultSecondWindow && dt<=faultSecondWindow) [t appendFormat:@"%+7.3f s  %@\n",dt,describeSecond(s)];
         }
         [t appendString:@"```\n"];
     }
@@ -353,7 +357,7 @@ static NSString *summary(NSDictionary *d,NSDictionary *audio,unsigned minutes) {
     NSMutableArray *valid=[NSMutableArray array];
     for (NSDictionary *s in byLevel) if ([s[@"MinLevelMs"] doubleValue]>=0) [valid addObject:s];
     [t appendString:@"\n## Seconds with the least ring margin\n```\n"];
-    for (NSDictionary *s in [valid subarrayWithRange:NSMakeRange(0,MIN(10u,valid.count))]) [t appendFormat:@"%@\n",describeSecond(s)];
+    for (NSDictionary *s in [valid subarrayWithRange:NSMakeRange(0,MIN(tightestSecondsShown,valid.count))]) [t appendFormat:@"%@\n",describeSecond(s)];
     [t appendString:@"```\n"];
     double maxWriteGap=0, maxLoopGap=0, maxRender=0; unsigned maxChunk=0;
     for (NSDictionary *s in history) {
@@ -376,6 +380,50 @@ static NSString *summary(NSDictionary *d,NSDictionary *audio,unsigned minutes) {
     return t;
 }
 
+// The unified log of the last `last` (as `log show --last`): the driver and
+// transport, Core Audio's errors, and what was on screen and sounding.
+static void collectLogs(void (^text)(NSString *,NSString *),NSString *last) {
+    NSString *log=@"/usr/bin/log";
+    fputs("  driver and transport log...\n",stderr);
+    text(@"log-dsdac.txt",run(log,@[@"show",@"--last",last,@"--info",@"--style",@"compact",@"--predicate",
+        @"(subsystem == \"local.dsdac100\" OR sender == \"DSDAC\" OR eventMessage BEGINSWITH \"DS-DAC\") AND NOT eventMessage CONTAINS \"[aspl]\""],120));
+    fputs("  Core Audio log...\n",stderr);
+    text(@"log-coreaudio.txt",run(log,@[@"show",@"--last",last,@"--style",@"compact",@"--predicate",
+        @"(process == \"coreaudiod\" OR process BEGINSWITH \"com.apple.audio.Core-Audio-Driver-Service\") AND (messageType == error OR messageType == fault OR eventMessage CONTAINS[c] \"overload\" OR eventMessage CONTAINS[c] \"glitch\" OR eventMessage CONTAINS[c] \"DSDAC\")"],120));
+    fputs("  app switches and alert sounds...\n",stderr);
+    text(@"log-context.txt",run(log,@[@"show",@"--last",last,@"--style",@"compact",@"--predicate",
+        @"process == \"systemsoundserverd\" OR (process == \"WindowServer\" AND eventMessage CONTAINS \"overall window state\") OR (subsystem == \"com.apple.runningboard\" AND eventMessage CONTAINS \"FUSBProcessWindowState\")"],120));
+}
+
+static NSString *systemState(void) {
+    NSMutableString *system=[NSMutableString string];
+    [system appendString:section(@"macOS",@"/usr/bin/sw_vers",@[])];
+    [system appendString:section(@"Kernel",@"/usr/bin/uname",@[@"-a"])];
+    [system appendString:section(@"Hardware",@"/usr/sbin/sysctl",@[@"hw.model",@"hw.ncpu",@"hw.memsize",@"machdep.cpu.brand_string",@"kern.boottime"])];
+    [system appendString:section(@"Uptime and load",@"/usr/bin/uptime",@[])];
+    [system appendString:section(@"Thermal",@"/usr/bin/pmset",@[@"-g",@"therm"])];
+    [system appendString:section(@"Power",@"/usr/bin/pmset",@[@"-g"])];
+    [system appendString:section(@"Busiest processes",@"/usr/bin/top",@[@"-l",@"1",@"-n",@"15",@"-o",@"cpu",@"-stats",@"pid,command,cpu,threads,mem"])];
+    [system appendString:section(@"Audio processes",@"/bin/ps",@[@"-axo",@"pid,pri,nice,%cpu,rss,etime,command"])];
+    return system;
+}
+
+static NSString *usbState(void) {
+    NSMutableString *usb=[NSMutableString string];
+    [usb appendString:section(@"DS-DAC-100 USB registry",@"/usr/sbin/ioreg",@[@"-p",@"IOUSB",@"-w0",@"-l",@"-r",@"-n",@"DS-DAC-10"])];
+    [usb appendString:section(@"USB tree",@"/usr/sbin/ioreg",@[@"-p",@"IOUSB",@"-w0"])];
+    return usb;
+}
+
+static NSString *installedDriver(void) {
+    NSString *bundle=@"/Library/Audio/Plug-Ins/HAL/DSDAC.driver";
+    NSMutableString *install=[NSMutableString string];
+    [install appendString:section(@"Installed driver",@"/usr/bin/defaults",@[@"read",[bundle stringByAppendingPathComponent:@"Contents/Info"]])];
+    [install appendString:section(@"Signature",@"/usr/bin/codesign",@[@"-dv",bundle])];
+    [install appendString:section(@"Transfer settings in bundle",@"/bin/cat",@[[bundle stringByAppendingPathComponent:@"Contents/Resources/Transfer.plist"]])];
+    return install;
+}
+
 static int collect(unsigned minutes,NSString *outRoot) {
     NSDateFormatter *f=[NSDateFormatter new];
     f.dateFormat=@"yyyyMMdd-HHmmss";
@@ -387,46 +435,19 @@ static int collect(unsigned minutes,NSString *outRoot) {
     void (^text)(NSString *,NSString *)=^(NSString *file,NSString *s) { write(file,[s dataUsingEncoding:NSUTF8StringEncoding]); };
     fprintf(stderr,"Collecting into %s\n",dir.UTF8String);
 
-    AudioObjectID driver=driverObject();
+    AudioObjectID driver=DSDACDriverObject();
     NSDictionary *d=diagnostics();
     write(@"diagnostics.json",json(d ?: @{}));
-    id settings=readPlist(driver,DSDACSettingsProperty);
+    id settings=DSDACCopyDriverProperty(driver,DSDACSettingsProperty);
     if (settings) write(@"settings.json",json(settings));
     NSDictionary *audio=audioSystem();
     write(@"audio-system.json",json(audio));
 
-    NSString *last=[NSString stringWithFormat:@"%um",minutes];
-    NSString *log=@"/usr/bin/log";
-    fputs("  driver and transport log...\n",stderr);
-    text(@"log-dsdac.txt",run(log,@[@"show",@"--last",last,@"--info",@"--style",@"compact",@"--predicate",
-        @"(subsystem == \"local.dsdac100\" OR sender == \"DSDAC\" OR eventMessage BEGINSWITH \"DS-DAC\") AND NOT eventMessage CONTAINS \"[aspl]\""],120));
-    fputs("  Core Audio log...\n",stderr);
-    text(@"log-coreaudio.txt",run(log,@[@"show",@"--last",last,@"--style",@"compact",@"--predicate",
-        @"(process == \"coreaudiod\" OR process BEGINSWITH \"com.apple.audio.Core-Audio-Driver-Service\") AND (messageType == error OR messageType == fault OR eventMessage CONTAINS[c] \"overload\" OR eventMessage CONTAINS[c] \"glitch\" OR eventMessage CONTAINS[c] \"DSDAC\")"],120));
-    fputs("  app switches and alert sounds...\n",stderr);
-    text(@"log-context.txt",run(log,@[@"show",@"--last",last,@"--style",@"compact",@"--predicate",
-        @"process == \"systemsoundserverd\" OR (process == \"WindowServer\" AND eventMessage CONTAINS \"overall window state\") OR (subsystem == \"com.apple.runningboard\" AND eventMessage CONTAINS \"FUSBProcessWindowState\")"],120));
+    collectLogs(text,[NSString stringWithFormat:@"%um",minutes]);
     fputs("  system state...\n",stderr);
-    NSMutableString *system=[NSMutableString string];
-    [system appendString:section(@"macOS",@"/usr/bin/sw_vers",@[])];
-    [system appendString:section(@"Kernel",@"/usr/bin/uname",@[@"-a"])];
-    [system appendString:section(@"Hardware",@"/usr/sbin/sysctl",@[@"hw.model",@"hw.ncpu",@"hw.memsize",@"machdep.cpu.brand_string",@"kern.boottime"])];
-    [system appendString:section(@"Uptime and load",@"/usr/bin/uptime",@[])];
-    [system appendString:section(@"Thermal",@"/usr/bin/pmset",@[@"-g",@"therm"])];
-    [system appendString:section(@"Power",@"/usr/bin/pmset",@[@"-g"])];
-    [system appendString:section(@"Busiest processes",@"/usr/bin/top",@[@"-l",@"1",@"-n",@"15",@"-o",@"cpu",@"-stats",@"pid,command,cpu,threads,mem"])];
-    [system appendString:section(@"Audio processes",@"/bin/ps",@[@"-axo",@"pid,pri,nice,%cpu,rss,etime,command"])];
-    text(@"system.txt",system);
-    NSMutableString *usb=[NSMutableString string];
-    [usb appendString:section(@"DS-DAC-100 USB registry",@"/usr/sbin/ioreg",@[@"-p",@"IOUSB",@"-w0",@"-l",@"-r",@"-n",@"DS-DAC-10"])];
-    [usb appendString:section(@"USB tree",@"/usr/sbin/ioreg",@[@"-p",@"IOUSB",@"-w0"])];
-    text(@"usb.txt",usb);
-    NSString *bundle=@"/Library/Audio/Plug-Ins/HAL/DSDAC.driver";
-    NSMutableString *install=[NSMutableString string];
-    [install appendString:section(@"Installed driver",@"/usr/bin/defaults",@[@"read",[bundle stringByAppendingPathComponent:@"Contents/Info"]])];
-    [install appendString:section(@"Signature",@"/usr/bin/codesign",@[@"-dv",bundle])];
-    [install appendString:section(@"Transfer settings in bundle",@"/bin/cat",@[[bundle stringByAppendingPathComponent:@"Contents/Resources/Transfer.plist"]])];
-    text(@"driver-install.txt",install);
+    text(@"system.txt",systemState());
+    text(@"usb.txt",usbState());
+    text(@"driver-install.txt",installedDriver());
     text(@"summary.md",summary(d,audio,minutes));
 
     NSString *zip=[dir stringByAppendingPathExtension:@"zip"];

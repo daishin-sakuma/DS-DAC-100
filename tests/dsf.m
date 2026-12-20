@@ -51,7 +51,7 @@ int main(void) {
         assert(stream && dsfRate(stream)==5644800);
         offset=0;
         dsfRender(stream,&offset,words,1);
-        assert(words[0]==(uint32_t)(0x80<<24|0x40<<16|0xc0<<8|0x20));
+        assert(words[0]==(0x80u<<24|0x40u<<16|0xc0u<<8|0x20u));
         dsfClose(stream);
 
         // A last byte only partly used: its unused bits take the silence pattern.

@@ -34,3 +34,12 @@ static inline TransferSettings transferSettings(NSDictionary *settings) {
     standard.clockLossMs=transferBoundedSetting(settings,@"ClockLossMs",128,2000,standard.clockLossMs);
     return standard;
 }
+
+// How far ahead of the DAC each batch is scheduled: the queue of slots-1
+// batches, or the schedule lead when that asks for more. The transport waits
+// until the DAC is this far before a batch; waiting longer than the lead
+// allows would reschedule every batch and leave gaps in the sound.
+static inline unsigned transferAheadMs(TransferSettings transfer) {
+    const unsigned queue=(transfer.slots-1)*transfer.batchMs;
+    return transfer.leadMs>queue ? transfer.leadMs : queue;
+}

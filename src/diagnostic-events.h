@@ -55,6 +55,11 @@ enum {
     DSDACStatRender = 201,         // a=host ticks spent rendering one batch
 };
 
+// DSDACEventFloorChanged b: why the floor moved.
+enum { DSDACFloorAfterUnderrun = 1, DSDACFloorRelaxed = 2, DSDACFloorAfterStall = 3 };
+// DSDACEventTransportStop a: how the stream ended.
+enum { DSDACTransportFailed = 0, DSDACTransportStopped = 1, DSDACTransportTimedOut = 2 };
+
 static inline const char *DSDACEventName(unsigned type) {
     switch (type) {
     case DSDACEventSessionStart: return "session-start";

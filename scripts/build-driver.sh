@@ -24,14 +24,27 @@ for f in "$lib"/src/*.cpp; do
         xcrun clang++ -O2 -std=c++17 "${arch[@]}" -I"$lib/include" -c "$f" -o "$o"
     fi
 done
-for f in usb playback driver-settings; do
+# The source lists, shared with the Makefile: one line each, `NAME = names`.
+# A list that is missing, empty or not plain names stops the build.
+sources() {
+    local list
+    list=$(awk -v name="$1" '$1==name && $2=="=" { found++; $1=$2=""; print } END { exit found!=1 }' scripts/driver-sources.mk) &&
+        [[ $list =~ ^[[:space:]]*[A-Za-z0-9_-]+([[:space:]]+[A-Za-z0-9_-]+)*[[:space:]]*$ ]] ||
+        { echo "scripts/driver-sources.mk: $1 must be one line of source names" >&2; return 1; }
+    echo $list
+}
+transport=$(sources DRIVER_TRANSPORT)
+objc=$(sources DRIVER_OBJC)
+c=$(sources DRIVER_C)
+for f in $transport $objc; do
     xcrun clang -O2 -fobjc-arc "${warn[@]}" "${arch[@]}" -c "src/$f.m" -o "build/obj/$f.o"
     objects+=("build/obj/$f.o")
 done
-for f in driver-dsp pcm-dsp vu-meter monitor-meter; do
+for f in $c; do
     xcrun clang -O3 "${warn[@]}" "${arch[@]}" -c "src/$f.c" -o "build/obj/$f.o"
     objects+=("build/obj/$f.o")
 done
+# src/driver.mm and its driver-*.h parts: one translation unit.
 # Newer SDKs' libc++ warns (#warning) that the macOS 10.15 target is no
 # longer supported; the driver still supports it, so that one stays a warning.
 xcrun clang++ -O2 -std=c++17 -fobjc-arc "${warn[@]}" -Wno-error=#warnings "${arch[@]}" -isystem "$lib/include" -c src/driver.mm -o build/obj/dac_entry.o

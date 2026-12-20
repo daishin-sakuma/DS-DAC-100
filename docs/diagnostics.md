@@ -8,7 +8,7 @@
 
 ```
 アプリ → Core Audio (HAL) ──書き込み──▶ リングバッファ ──読み出し──▶ USB 送信スレッド → DS-DAC-100
-          IO スレッド                     (driver.mm)                   (playback.m)
+          IO スレッド                  (driver-ring.h)                  (playback.m)
 ```
 
 | 症状 | 主な原因 | 記録されるもの |
@@ -162,6 +162,7 @@ zsh では `log` が組み込みコマンドと重なるので、`/usr/bin/log` 
 
 ## 拡張するとき
 
-- イベントを増やす: `diagnostic-events.h` に番号・名前を追加し、障害なら `DSDACEventIsFault` にも加える。`diag.m` の `describe()` に説明を書く。
-- IO スレッドと USB スレッドからは `journal_.post()` と `atomicMax` / `atomicMin` だけを使う。ログ出力、確保、ロックは背景スレッド（`publish()`）で行う。
-- 試験: `tests/reconnect.mm` は、ドライバを読み込んで HAL の飛び・重複・時刻の飛び、空になったときの余裕の拡大、診断プロパティを確認する。`tests/driver-clock.cpp` は、44.1 / 48 / 192 kHz、書き込み単位 512 フレームと 50 ms、ずれ ±100 / ±400 ppm、周期的な 6 ms の停止で、2 時間分を模擬する。
+- イベントを増やす: `diagnostic-events.h` に番号・名前を追加し、障害なら `DSDACEventIsFault` にも加える。`diag.m` の `describe()` に説明を書く。引数に決まった値があるときは、`DSDACFloor*`・`DSDACTransport*` のように名前付きの定数を `diagnostic-events.h` に置く。
+- IO スレッドと USB スレッドの描画の連鎖（リングの読み出し、DSP、メーターへの受け渡し）からは `journal_.post()` と `atomicMax` / `atomicMin` だけを使う。ログ出力、確保、ロックは背景スレッド（`driver-publisher.h` の `DiagnosticsPublisher::publish`）で行う。
+- `realtime` は USB 送信スレッドのリアルタイム優先度の結果。`granted` なら有効、`FAILED 46`（`KERN_NOT_SUPPORTED`）は要求が受け付けられたのに実際には効いていないこと（設定後に読み返して確かめる。0.3.25 以降）を表す。
+- 試験: `tests/reconnect.mm` は、ドライバを読み込んで HAL の飛び・重複・時刻の飛び、空になったときの余裕の拡大、診断プロパティを確認する。`tests/driver-clock.cpp` は、44.1 / 48 / 192 kHz、書き込み単位 512 フレームと 50 ms、ずれ ±100 / ±400 ppm、周期的な 6 ms の停止で、2 時間分を模擬する。`tests/playback.m` は偽の USB バスで転送ループを動かし、エラーの許容と持続、`clock-lost`、転送の拒否、タイムアウト、停止時の検査、リアルタイム優先度の確認を試す。

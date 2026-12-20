@@ -4,6 +4,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+// The DS-DAC-100 on USB.
+enum { DSDACUSBVendorID=0x0944, DSDACUSBProductID=0x0207 };
 // Called on the USB worker, never on the HAL render thread.
 typedef void (*DACRender)(void *context, float *stereo, unsigned frames);
 typedef void (*DACRenderDSD)(void *context, uint32_t *words, unsigned blocks);

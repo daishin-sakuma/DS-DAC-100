@@ -1,16 +1,31 @@
+// Device control: opening the DAC and booting it from the firmware in
+// KORG's driver (KORGUA). Used by the USB transport and the tools.
 #import <IOUSBHost/IOUSBHost.h>
 #import <CommonCrypto/CommonDigest.h>
+#include "playback.h"
 #include <stdio.h>
 #include <pthread.h>
 
-// Offsets are meaningful only in the exact KORGUA image identified below.
+// The parts of the KORGUA image this driver loads: the FX2 loader, the FPGA
+// bitstream and the runtime firmware. Offsets are meaningful only in the exact
+// image identified below.
+typedef struct { NSUInteger offset, length; } ImagePart;
+static const ImagePart loaderPart={0x26e70,8083}, fpgaPart={0x28e10,72668}, runtimePart={0x3a9f0,12021};
+static NSData *imagePart(NSData *image,ImagePart part) { return [image subdataWithRange:NSMakeRange(part.offset,part.length)]; }
+
+// USB control requests. The Cypress FX2 boot loader takes vendor request 0xa0
+// to write its RAM, CPUCS (0xe600) holding the CPU in reset while it loads.
+enum { vendorOut=0x40, vendorIn=0xc0, fx2Load=0xa0, fx2CPUCS=0xe600 };
+// Requests of the DS-DAC's own loader (boot stages 1 to 3).
+enum { requestIdentity=1, requestStatus=2, requestFPGABegin=8, requestFPGAEnd=9 };
+
 static NSData *verifiedDriver(const char *path) {
     NSData *file = [NSData dataWithContentsOfFile:@(path)];
     const uint8_t expected[] = {0xc5,0xab,0xee,0x0e,0xd5,0x10,0x74,0x5c,
         0x30,0x0d,0x1f,0x6b,0xab,0x50,0xcf,0x8b,0xd5,0x03,0x71,0xc0,0xa0,
         0x8b,0xd1,0x3d,0x44,0x2c,0x2d,0x16,0xa8,0x55,0xc9,0xa1};
     uint8_t digest[CC_SHA256_DIGEST_LENGTH];
-    if (!file || file.length > UINT32_MAX || file.length < 0x26e70 + 8083)
+    if (!file || file.length > UINT32_MAX || file.length < loaderPart.offset + loaderPart.length)
         return nil;
     CC_SHA256(file.bytes, (CC_LONG)file.length, digest);
     if (memcmp(digest, expected, sizeof expected)) return nil;
@@ -78,7 +93,7 @@ static BOOL configureFPGA(IOUSBHostDevice *device, NSData *bits) {
     IOUSBHostInterface *iface = openInterface(device,0);
     if (!iface) return NO;
     IOUSBHostPipe *pipe = [iface copyPipeWithAddress:2 error:&error];
-    BOOL ok = pipe && transfer(device,0x40,8,0,nil);
+    BOOL ok = pipe && transfer(device,vendorOut,requestFPGABegin,0,nil);
     const uint8_t *src = bits.bytes;
     // Configuration clocks continue for sixteen bytes after the bitstream.
     for (NSUInteger offset=0; ok && offset<=bits.length;) {
@@ -91,7 +106,7 @@ static BOOL configureFPGA(IOUSBHostDevice *device, NSData *bits) {
         ok=[pipe sendIORequestWithData:chunk bytesTransferred:&written completionTimeout:1 error:&error] && written==n;
         offset+=n;
     }
-    if (ok) ok=transfer(device,0x40,9,0,nil);
+    if (ok) ok=transfer(device,vendorOut,requestFPGAEnd,0,nil);
     [iface destroy];
     if (!ok && error) fprintf(stderr,"FPGA download: %s\n",error.description.UTF8String);
     return ok;
@@ -109,19 +124,19 @@ static BOOL loadRAM(IOUSBHostDevice *device, NSData *image, NSData *endpoints) {
     }
     if (image.length-pos != 4 || memcmp(p+pos,"\0\0\0\1",4)) return NO;
     NSMutableData *reset = [NSMutableData dataWithBytes:"\1" length:1];
-    if (!transfer(device,0x40,0xa0,0xe600,reset)) return NO;
+    if (!transfer(device,vendorOut,fx2Load,fx2CPUCS,reset)) return NO;
     for (size_t i=0; i<pos; i+=4+p[i]) {
         NSMutableData *record = [NSMutableData dataWithBytes:p+i+4 length:p[i]];
-        if (!transfer(device,0x40,0xa0,p[i+1]*256u+p[i+2],record)) return NO;
+        if (!transfer(device,vendorOut,fx2Load,p[i+1]*256u+p[i+2],record)) return NO;
     }
-    if (endpoints && !transfer(device,0x40,0xa0,3,[endpoints mutableCopy])) return NO;
+    if (endpoints && !transfer(device,vendorOut,fx2Load,3,[endpoints mutableCopy])) return NO;
     [reset resetBytesInRange:NSMakeRange(0,1)];
-    return transfer(device,0x40,0xa0,0xe600,reset);
+    return transfer(device,vendorOut,fx2Load,fx2CPUCS,reset);
 }
 
 IOUSBHostDevice *openDevice(void) {
         NSDictionary *match = @{@"IOProviderClass":@"IOUSBHostDevice",
-                                @"idVendor":@0x0944, @"idProduct":@0x0207};
+                                @"idVendor":@((int)DSDACUSBVendorID), @"idProduct":@((int)DSDACUSBProductID)};
         io_service_t s = IOServiceGetMatchingService(0,(__bridge_retained CFDictionaryRef)match);
         if (!s) return nil;
         NSError *error = nil;
@@ -156,12 +171,12 @@ static int bootDACLocked(const char *path) {
             }
             if (!device) return 1;
             NSMutableData *identity = [NSMutableData dataWithLength:8];
-            BOOL ok = transfer(device,0xc0,1,0,identity);
+            BOOL ok = transfer(device,vendorIn,requestIdentity,0,identity);
             const uint8_t *id = identity.bytes;
             if (!ok || memcmp(id,"\xeb\xaa\x55",3)) { [device destroy]; return 1; }
             printf("Boot stage %u\n",id[3]);
             if (id[3]==1) {
-                ok = loadRAM(device,[image subdataWithRange:NSMakeRange(0x26e70,8083)],nil);
+                ok = loadRAM(device,imagePart(image,loaderPart),nil);
             } else if (memcmp(id+5,"\x01\x23\x0e",3)) {
                 ok = NO;
             } else if (id[3]==2) {
@@ -170,11 +185,11 @@ static int bootDACLocked(const char *path) {
                 // only rate configured in the fourth alternate setting.
                 const uint16_t endpoints[]={60,60,108,108,204,204,364,364,100,100,196,196};
                 NSData *sizes=[NSData dataWithBytes:endpoints length:sizeof endpoints];
-                ok = configureFPGA(device,[image subdataWithRange:NSMakeRange(0x28e10,72668)]);
-                if (ok) ok = loadRAM(device,[image subdataWithRange:NSMakeRange(0x3a9f0,12021)],sizes);
+                ok = configureFPGA(device,imagePart(image,fpgaPart));
+                if (ok) ok = loadRAM(device,imagePart(image,runtimePart),sizes);
             } else if (id[3]==3) {
                 NSMutableData *status=[NSMutableData dataWithLength:1];
-                ok = transfer(device,0xc0,2,0,status) && *(const uint8_t *)status.bytes==0;
+                ok = transfer(device,vendorIn,requestStatus,0,status) && *(const uint8_t *)status.bytes==0;
                 [device destroy];
                 if (ok) puts("FPGA configured, runtime ready");
                 return ok ? 0 : 1;
