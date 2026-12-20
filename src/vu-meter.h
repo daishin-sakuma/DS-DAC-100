@@ -1,4 +1,5 @@
 #pragma once
+#include <stddef.h>
 
 enum { VUReferenceDBFS=-18, VUAlternateReferenceDBFS=-20, VUTrimMinDB=-30, VUTrimMaxDB=12 };
 
@@ -32,6 +33,16 @@ void vuStep(VUMeter *meter,const VUCalibration *calibration,double sample,double
 double vuStepPeak(VUMeter *meter,const VUCalibration *calibration,double sample,double trim);
 void pushPCMSample(PCMReconstruction *state,double sample);
 double reconstructedPeak(PCMReconstruction *state,const VUCalibration *calibration,double sample);
+// Block versions of vuStep / vuStepPeak / reconstructedPeak for `count`
+// contiguous samples, vectorised with Accelerate. Non-finite samples count as
+// silence. `peaks` (optional for vuProcess) receives each sample's peak,
+// including the reconstructed points between samples. `points` (optional)
+// receives the magnitudes of the reconstructed points themselves, four per
+// sample in time order (the sample, then the three points after it; they trail
+// the input by the filter delay), for detectors that follow the waveform
+// between samples.
+void vuProcess(VUMeter *meter,const VUCalibration *calibration,const double *samples,size_t count,double trim,double *peaks,double *points);
+void reconstructedPeaks(PCMReconstruction *state,const VUCalibration *calibration,const double *samples,size_t count,double *peaks,double *points);
 double vuReading(const VUMeter *meter);
 double vuDeflection(double reading);
 

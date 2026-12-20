@@ -197,12 +197,22 @@ int main() { @autoreleasepool {
     }
     // Enough programme for an integrated loudness (four 100 ms blocks).
     for (unsigned chunk=0;chunk<12;++chunk,toneTime+=4096) output.OnWriteMixedOutput({},0,toneTime,tone,sizeof tone);
-    int integrated=MonitorLevelFloor;
+    int integrated=MonitorLevelFloor, measured=0;
     await([&] {
         NSDictionary *reading=CFBridgingRelease(output.copyMeter());
         integrated=[reading[@"Integrated"] intValue];
+        measured=[reading[@"MeasuredTime"] intValue];
         return integrated>MonitorLevelFloor && [reading[@"MaxSamplePeak"] intValue]>-10;
     });
+    {
+        // VU in hundredths alongside the tenths, and the time measured.
+        NSDictionary *reading=CFBridgingRelease(output.copyMeter());
+        const int tenths=[reading[@"Left"] intValue], hundredths=[reading[@"LeftHundredths"] intValue];
+        assert(reading[@"LeftHundredths"] && reading[@"RightHundredths"] && std::abs(10*tenths-hundredths)<=5);
+        assert(hundredths>=-20000 && hundredths<=10000);
+        assert(measured>0 && [reading[@"MeasuredTime"] intValue]>=measured);
+        measured=[reading[@"MeasuredTime"] intValue];
+    }
     output.OnStopIO();
     NSDictionary *stopped=CFBridgingRelease(output.copyMeter());
     assert(![stopped[@"Running"] boolValue]);
@@ -213,6 +223,7 @@ int main() { @autoreleasepool {
     {
         NSDictionary *resumed=CFBridgingRelease(output.copyMeter());
         assert([resumed[@"Integrated"] intValue]==integrated);
+        assert([resumed[@"MeasuredTime"] intValue]>=measured);   // kept across the restart
         assert([resumed[@"Momentary"] intValue]==MonitorLevelFloor && [resumed[@"MaxSamplePeak"] intValue]>-10);
         output.OnWriteMixedOutput({},0,0,tone,sizeof tone);
         await([&] {
@@ -225,6 +236,7 @@ int main() { @autoreleasepool {
         output.requestLoudnessReset();
         NSDictionary *reset=CFBridgingRelease(output.copyMeter());
         assert([reset[@"Integrated"] intValue]==MonitorLevelFloor && [reset[@"MaxSamplePeak"] intValue]==MonitorLevelFloor);
+        assert(!reset[@"MeasuredTime"] && !reset[@"LoudnessRange"]);
     }
     output.OnStopIO();
     meterTest=false;

@@ -29,9 +29,10 @@ namespace MeterWord {
 // Levels in tenths of dB, +1000, in 11 bits.
 constexpr uint64_t tenths(int value) { return uint64_t(value+1000); }
 constexpr int fromTenths(uint64_t word,unsigned shift) { return (int)((word>>shift)&2047)-1000; }
-// reading: the VU needles (tenths of VU +32768, 16 bits each), the lamps lit
-// now (2 bits each, one per channel), whether there is signal, and the sample
-// levels (tenths of dB +1000, 10 bits each).
+// reading: the VU needles (hundredths of VU +32768, 16 bits each: the scale is
+// stretched near the top, where a tenth of a dB moves a needle almost a
+// degree), the lamps lit now (2 bits each, one per channel), whether there is
+// signal, and the sample levels (tenths of dB +1000, 10 bits each).
 constexpr unsigned vuLeft=0, vuRight=16, samplePeak=32, truePeak=34, clip=36, over=38, signal=40,
                    levelLeft=41, levelRight=51;
 // dynamics: RMS and PPM, left and right.
@@ -41,6 +42,12 @@ constexpr unsigned momentary=0, shortTerm=11, integrated=22;
 // peaks: the highest sample and true peak since the last RESET, and the lamps
 // lit since (8 bits: sample peak, true peak, clip, over, 2 bits each).
 constexpr unsigned maxSamplePeak=0, maxTruePeak=11, lampsSeen=22;
+// measure: the loudness range since the last RESET (tenths of LU +1, 0 before
+// there is one) and the time measured since (tenths of a second); the word is
+// 0 before anything is measured.
+constexpr unsigned range=0, measuredTime=11;
+// The VU sent: hundredths, within what the protocol takes (-200 to +100 dB).
+constexpr int vuLowest=-20000, vuHighest=10000;
 // The momentary and short-term fields of programme (0 reads as no value);
 // the integrated value above them stays across a restart.
 constexpr uint64_t shortWindows=(uint64_t(1)<<22)-1;
@@ -103,10 +110,14 @@ public:
         }
         using namespace MeterWord;
         uint64_t reading=reading_.load();
-        uint64_t dynamics=dynamics_.load(), programme=programme_.load(), peaks=peaks_.load();
-        return CFBridgingRetain(@{
+        uint64_t dynamics=dynamics_.load(), programme=programme_.load(), peaks=peaks_.load(), measure=measure_.load();
+        const int vu[2]={(int)(reading & 0xffff)-32768,(int)((reading>>vuRight) & 0xffff)-32768};
+        NSMutableDictionary *snapshot=[NSMutableDictionary dictionaryWithDictionary:@{
             @"Running":@(streaming.load() && reading!=0),@"Rate":@(rate.load()),
-            @"Left":@((int)(reading & 0xffff)-32768),@"Right":@((int)((reading>>vuRight) & 0xffff)-32768),
+            // VU in tenths for every meter app, and in hundredths for those
+            // that read them.
+            @"Left":@((int)lround(vu[0]/10.0)),@"Right":@((int)lround(vu[1]/10.0)),
+            @"LeftHundredths":@(vu[0]),@"RightHundredths":@(vu[1]),
             @"SamplePeak":@((reading>>samplePeak)&3),@"TruePeak":@((reading>>truePeak)&3),
             @"Clip":@((reading>>clip)&3),@"Over":@((reading>>over)&3),@"Signal":@((reading>>signal)&1),
             @"LevelLeft":@((int)((reading>>levelLeft)&1023)-1000),@"LevelRight":@((int)((reading>>levelRight)&1023)-1000),
@@ -118,11 +129,17 @@ public:
             @"MaxSamplePeak":@(fromTenths(peaks,maxSamplePeak)),@"MaxTruePeak":@(fromTenths(peaks,maxTruePeak)),
             @"SamplePeakSeen":@((peaks>>lampsSeen)&3),@"TruePeakSeen":@((peaks>>(lampsSeen+2))&3),
             @"ClipSeen":@((peaks>>(lampsSeen+4))&3),@"OverSeen":@((peaks>>(lampsSeen+6))&3)
-        });
+        }];
+        // Since the last reset: the loudness range and the time measured.
+        if (measure) {
+            if (const uint64_t lra=(measure>>MeterWord::range)&2047) snapshot[@"LoudnessRange"]=@(lra-1);
+            snapshot[@"MeasuredTime"]=@(measure>>measuredTime);
+        }
+        return CFBridgingRetain(snapshot);
     }
     // A 'dcvu' write of true, Ballistics' RESET: the integrated loudness, the
     // peak maxima and the lamp history.
-    void requestReset() { resetLoudnessRequested_=true; programme_=0; peaks_=0; }
+    void requestReset() { resetLoudnessRequested_=true; programme_=0; peaks_=0; measure_=0; }
 
     // --- OnStartIO (HAL's control thread): a new stream at `rate`.
     // At the same rate as before (playback resumed after a pause, or a new
@@ -131,7 +148,7 @@ public:
     // for a RESET. A new rate starts everything over.
     void streamStarted(unsigned rate) {
         if (rate_.exchange(rate)!=rate) {
-            programme_=peaks_=0;
+            programme_=peaks_=measure_=0;
             fullReset_=true;   // before resetRequested_, which carries it
         } else {
             programme_&=~MeterWord::shortWindows;
@@ -200,10 +217,12 @@ private:
             monitoring_=false;
             return;
         }
-        meter_={};
+        // Cleared in place: the loudness histograms are too large for a
+        // temporary on this thread's stack. The first measurement sets the
+        // meters up for the rate.
+        std::memset(&meter_,0,sizeof meter_);
         meter_.rate=rate;
-        meter_.calibration=vuCalibration(rate ? rate : 48000);
-        reading_=dynamics_=programme_=peaks_=0;
+        reading_=dynamics_=programme_=peaks_=measure_=0;
         lampsSeen_=0;
         monitoring_=false;
     }
@@ -237,7 +256,9 @@ private:
         if (head==tail) return;
         monitoring_=true;
         if (resetLoudnessRequested_.exchange(false)) {
-            monitorResetLoudness(&meter_);
+            // A new integrated measurement from the next sample, as at a new
+            // start; momentary and short-term carry on.
+            monitorResetIntegrated(&meter_);
             monitorResetPeaks(&meter_);
             lampsSeen_=0;
         }
@@ -258,17 +279,22 @@ private:
     // Meter thread: packs the last reading into the words copy() reads.
     void publish(const MonitorReading &reading) {
         using namespace MeterWord;
+        // Before any trim (the meter app applies it), so not reading.vuHundredths,
+        // which stops at +3.
         auto needle=[this](unsigned channel) {
-            return uint64_t(32768+std::clamp(int(lround(10*vuReading(&meter_.meters[channel]))),-32767,32767));
+            return uint64_t(32768+std::clamp(int(lround(100*vuReading(&meter_.meters[channel]))),vuLowest,vuHighest));
         };
         dynamics_=tenths(reading.rmsTenths[0])|(tenths(reading.rmsTenths[1])<<rmsRight)|
             (tenths(reading.ppmTenths[0])<<ppmLeft)|(tenths(reading.ppmTenths[1])<<ppmRight);
         programme_=tenths(reading.momentaryTenths)|(tenths(reading.shortTermTenths)<<shortTerm)|
             (tenths(reading.integratedTenths)<<integrated);
         peaks_=tenths(reading.maxSamplePeakTenths)|(tenths(reading.maxTruePeakTenths)<<maxTruePeak)|(uint64_t(lampsSeen_)<<lampsSeen);
+        const uint64_t time=uint64_t(llround(std::clamp(10*reading.measuredSeconds,0.0,1e9)));
+        const uint64_t lra=reading.loudnessRangeTenths>=0 ? uint64_t(std::min(reading.loudnessRangeTenths,1000)+1) : 0;
+        measure_=time || lra ? (lra<<MeterWord::range)|(time<<measuredTime) : 0;
         // A reset that came in during this pass is applied on the next one;
         // until then, publish it as cleared rather than the old values.
-        if (resetLoudnessRequested_.load()) programme_=peaks_=0;
+        if (resetLoudnessRequested_.load()) programme_=peaks_=measure_=0;
         reading_=needle(0)|(needle(1)<<vuRight)|(uint64_t(reading.samplePeakMask)<<samplePeak)|
             (uint64_t(reading.peakMask)<<truePeak)|(uint64_t(reading.clipMask)<<clip)|
             (uint64_t(reading.overMask)<<over)|(uint64_t(reading.signal)<<signal)|
@@ -277,7 +303,7 @@ private:
 
     // The packed words (see MeterWord): written by the meter thread, cleared
     // by HAL's threads, read by copy().
-    std::atomic<uint64_t> reading_{0}, dynamics_{0}, programme_{0}, peaks_{0};
+    std::atomic<uint64_t> reading_{0}, dynamics_{0}, programme_{0}, peaks_{0}, measure_{0};
     std::atomic<int64_t> requestedUntil_{0};   // steady clock ms
     std::atomic<bool> resetLoudnessRequested_{false};
     // The audio queued by feed() (USB worker) for analyse() (meter thread).

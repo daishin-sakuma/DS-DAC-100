@@ -19,7 +19,7 @@ UNIT = xcrun clang $(ARCHS) -O3 -Wall -Wextra -Werror
 define studio-tests
 	$(UNIT) tests/pcm-dsp.c src/pcm-dsp.c -o build/test-pcm-dsp
 	build/test-pcm-dsp
-	$(UNIT) tests/vu-meter.c src/vu-meter.c -o build/test-vu-meter
+	$(UNIT) tests/vu-meter.c src/vu-meter.c -framework Accelerate -o build/test-vu-meter
 	build/test-vu-meter
 endef
 all: build/probe build/bootstrap build/test-stream build/play-file build/dsdac-diag
@@ -79,11 +79,11 @@ check: package
 		echo "arch -x86_64 build/test-playback && arch -x86_64 build/test-reconnect"; \
 		arch -x86_64 build/test-playback && arch -x86_64 build/test-reconnect; \
 	elif [ "$$(uname -m)" = arm64 ]; then echo "Intel slices skipped: Rosetta is not installed"; fi
-	$(UNIT) tests/driver-dsp.c src/driver-dsp.c src/vu-meter.c -o build/test-driver-dsp
+	$(UNIT) tests/driver-dsp.c src/driver-dsp.c src/vu-meter.c -framework Accelerate -o build/test-driver-dsp
 	build/test-driver-dsp
 	# Every unit test runs here, not only those of the driver.
 	$(studio-tests)
-	$(UNIT) tests/monitor-meter.c src/monitor-meter.c src/vu-meter.c -o build/test-monitor-meter
+	$(UNIT) tests/monitor-meter.c src/monitor-meter.c src/vu-meter.c -framework Accelerate -o build/test-monitor-meter
 	build/test-monitor-meter
 	$(OBJC) $(USB) tests/dsf.m src/dsf.m src/playback.m src/usb.m -o build/test-dsf
 	build/test-dsf
@@ -101,7 +101,7 @@ studio: build/dsdac-studio
 
 build/dsdac-studio: src/studio.m src/studio-session.m src/studio-session.h src/studio-views.m src/studio-views.h src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/panel-materials.m src/panel-materials.h src/app-language.h src/dsf.m src/dsf.h src/pcm-dsp.c src/pcm-dsp.h $(TRANSPORT)
 	@mkdir -p build
-	$(OBJC) -O3 $(USB) -framework AppKit -framework CoreText -framework AudioToolbox $(filter %.m %.c,$^) -o $@
+	$(OBJC) -O3 $(USB) -framework AppKit -framework CoreText -framework AudioToolbox -framework Accelerate $(filter %.m %.c,$^) -o $@
 
 .PHONY: check-studio
 check-studio: studio
@@ -123,13 +123,13 @@ monitor: build/vu-monitor
 
 build/vu-monitor: src/system-monitor.m src/monitor-meter.c src/monitor-meter.h src/vu-meter.c src/vu-meter.h src/front-panel.m src/front-panel.h src/panel-materials.m src/panel-materials.h src/driver-settings.h src/app-language.h src/settings.html
 	@mkdir -p build
-	xcrun clang $(MONITOR_ARCHS) -fobjc-arc -O3 -Wall -Wextra -Werror -Werror=unguarded-availability -framework AppKit -framework CoreAudio -framework CoreText -framework AudioToolbox -framework AVFoundation -framework WebKit $(filter %.m %.c,$^) -o $@
+	xcrun clang $(MONITOR_ARCHS) -fobjc-arc -O3 -Wall -Wextra -Werror -Werror=unguarded-availability -framework AppKit -framework CoreAudio -framework CoreText -framework AudioToolbox -framework AVFoundation -framework WebKit -framework Accelerate $(filter %.m %.c,$^) -o $@
 
 .PHONY: monitor-icon
 # Regenerates assets/MonitorIcon.icns from tools/monitor-icon.m.
 monitor-icon: src/front-panel.m src/front-panel.h src/panel-materials.m src/panel-materials.h src/vu-meter.c src/vu-meter.h src/app-language.h tools/monitor-icon.m
 	@mkdir -p build/MonitorIcon.iconset
-	xcrun clang -fobjc-arc -O2 -Wall -Wextra -Werror -Isrc -framework AppKit -framework CoreText -framework CoreImage tools/monitor-icon.m src/front-panel.m src/panel-materials.m src/vu-meter.c -o build/monitor-icon
+	xcrun clang -fobjc-arc -O2 -Wall -Wextra -Werror -Isrc -framework AppKit -framework CoreText -framework CoreImage -framework Accelerate tools/monitor-icon.m src/front-panel.m src/panel-materials.m src/vu-meter.c -o build/monitor-icon
 	build/monitor-icon build/MonitorIcon-1024.png
 	for size in 16 32 128 256 512; do \
 		sips -z $$size $$size build/MonitorIcon-1024.png --out build/MonitorIcon.iconset/icon_$${size}x$${size}.png >/dev/null; \
@@ -139,7 +139,7 @@ monitor-icon: src/front-panel.m src/front-panel.h src/panel-materials.m src/pane
 
 .PHONY: check-monitor
 check-monitor: monitor
-	xcrun clang $(MONITOR_ARCHS) -O3 -Wall -Wextra -Werror tests/monitor-meter.c src/monitor-meter.c src/vu-meter.c -o build/test-monitor-meter
+	xcrun clang $(MONITOR_ARCHS) -O3 -Wall -Wextra -Werror tests/monitor-meter.c src/monitor-meter.c src/vu-meter.c -framework Accelerate -o build/test-monitor-meter
 	build/test-monitor-meter
 
 
@@ -165,4 +165,4 @@ driver-panel: build/dsdac-settings
 
 build/dsdac-settings: src/driver-panel.m src/panel-theme.m src/panel-theme.h src/panel-controls.m src/panel-controls.h src/panel-equalizer.m src/panel-equalizer.h src/driver-client.m src/driver-client.h src/driver-settings.m src/driver-settings.h src/driver-dsp.c src/driver-dsp.h src/pcm24.h src/vu-meter.c src/vu-meter.h
 	@mkdir -p build
-	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio -framework CoreText $(filter %.m %.c,$^) -o $@
+	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio -framework CoreText -framework Accelerate $(filter %.m %.c,$^) -o $@
