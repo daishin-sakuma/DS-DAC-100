@@ -5,7 +5,7 @@
 
 static const double exponent=1.20;
 
-VUCalibration vuCalibration(double sampleRate) {
+void vuMovement(double *dampingRatio,double *naturalFrequency) {
     // For a second-order movement, M_p = exp(-pi*zeta/sqrt(1-zeta^2)).
     // Use the middle of the 1.0–1.5% permitted overshoot band.
     const double overshootLog=log(.0125);
@@ -17,7 +17,14 @@ VUCalibration vuCalibration(double sampleRate) {
         double remaining=exp(-damping*t)*(cos(damped*t)+damping/damped*sin(damped*t));
         if (remaining>.01) lo=t; else hi=t;
     }
-    double frequency=(lo+hi)*.5/.300;
+    *dampingRatio=damping;
+    *naturalFrequency=(lo+hi)*.5/.300;
+}
+
+VUCalibration vuCalibration(double sampleRate) {
+    double damping,frequency;
+    vuMovement(&damping,&frequency);
+    const double damped=sqrt(1-damping*damping);
     double dt=1/(sampleRate*VUReconstructionPhases), alpha=damping*frequency, beta=damped*frequency;
     double decay=exp(-alpha*dt), cosine=decay*cos(beta*dt), sine=decay*sin(beta*dt)/beta;
     double referencePeak=pow(10,VUReferenceDBFS/20.0);
@@ -212,7 +219,11 @@ void reconstructedPeaks(PCMReconstruction *state,const VUCalibration *calibratio
 }
 
 double vuReading(const VUMeter *meter) {
-    return (20/exponent)*log10(fmax(1e-6,meter->position));
+    return vuDeflectionReading(meter->position);
+}
+
+double vuDeflectionReading(double deflection) {
+    return (20/exponent)*log10(fmax(1e-6,deflection));
 }
 
 double vuDeflection(double reading) {

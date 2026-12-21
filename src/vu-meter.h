@@ -29,6 +29,9 @@ extern "C" {
 // The electrical model is a full-wave rectifier followed by a moving coil.
 // Position is expressed relative to the deflection at 0 VU.
 VUCalibration vuCalibration(double sampleRate);
+// The movement's damping ratio and natural frequency (radians a second): a
+// 1.25% overshoot, and 99% of a step in 300 ms.
+void vuMovement(double *dampingRatio,double *naturalFrequency);
 void vuStep(VUMeter *meter,const VUCalibration *calibration,double sample,double trim);
 double vuStepPeak(VUMeter *meter,const VUCalibration *calibration,double sample,double trim);
 void pushPCMSample(PCMReconstruction *state,double sample);
@@ -45,6 +48,8 @@ void vuProcess(VUMeter *meter,const VUCalibration *calibration,const double *sam
 void reconstructedPeaks(PCMReconstruction *state,const VUCalibration *calibration,const double *samples,size_t count,double *peaks,double *points);
 double vuReading(const VUMeter *meter);
 double vuDeflection(double reading);
+// The reading of a deflection, the inverse of vuDeflection (as vuReading).
+double vuDeflectionReading(double deflection);
 
 #ifdef __cplusplus
 }
