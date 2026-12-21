@@ -79,10 +79,11 @@ static void ppmTypeII(void) {
         }
     }
 }
-// RMS is time weighted as an RMS meter does it (300 ms exponential): a steady
+// RMS is time weighted as an RMS meter does it, timed as a VU meter: a steady
 // tone reads its level (AES17: a sine reads its peak level), a 300 ms burst
-// 2 dB below it (1 - 1/e of the power), and after the sound stops the reading
-// falls 14.5 dB a second at every sample rate, never dropping out at once.
+// within 0.05 dB of it (99% of the power), and after the sound stops the
+// reading falls 20 dB in 300 ms at every sample rate, steadily, never dropping
+// out at once.
 static void rmsTimeWeighted(void) {
     const unsigned rates[]={44100,48000,192000};
     for (unsigned r=0;r<3;++r) {
@@ -97,22 +98,27 @@ static void rmsTimeWeighted(void) {
         assert(abs(read.rmsTenths[0]+120)<=1);
         memset(x,0,sizeof(float)*2*buffer);
         double previous=read.rmsTenths[0]/10.0;
-        for (unsigned b=1;b<=100;++b) {   // 1 s of silence, in 10 ms steps
+        for (unsigned b=1;b<=60;++b) {   // 0.6 s of silence, in 10 ms steps
             read=monitorMeasure(&m,x,x+1,buffer,2,0,VUReferenceDBFS,false);
             const double now=read.rmsTenths[0]/10.0;
-            assert(fabs((previous-now)-.145)<.06);   // 0.145 dB per 10 ms, every step
+            assert(fabs((previous-now)-2/3.0)<.12);   // 0.67 dB per 10 ms, every step
             previous=now;
+            if (b==30) assert(fabs(now-(-12-20))<.2);   // 20 dB in 300 ms
         }
-        assert(fabs(previous-(-12-14.48))<.2);
+        assert(fabs(previous-(-12-40))<.2);
         free(x);
-        // A 300 ms burst after silence.
-        MonitorMeter fresh=ppmMeter(rate);
-        const size_t n=(size_t)(.3*rate);
-        float *tone=malloc(sizeof(float)*2*n);
-        for (size_t i=0;i<n;++i) tone[2*i]=tone[2*i+1]=(float)(pow(10,-12/20.0)*sin(2*M_PI*997*i/(double)rate));
-        read=monitorMeasure(&fresh,tone,tone+1,n,2,0,VUReferenceDBFS,false);
-        free(tone);
-        assert(fabs(read.rmsTenths[0]/10.0-(-12+10*log10(1-exp(-1))))<.15);
+        // Bursts after silence: 300 ms reaches 99% of the power, one time
+        // constant (300 ms / ln 100) 1 - 1/e of it (2 dB below).
+        const double lengths[]={.3,.3/log(100)},expected[]={10*log10(.99),10*log10(1-exp(-1))};
+        for (unsigned k=0;k<2;++k) {
+            MonitorMeter fresh=ppmMeter(rate);
+            const size_t n=(size_t)lround(lengths[k]*rate);
+            float *tone=malloc(sizeof(float)*2*n);
+            for (size_t i=0;i<n;++i) tone[2*i]=tone[2*i+1]=(float)(pow(10,-12/20.0)*sin(2*M_PI*997*i/(double)rate));
+            read=monitorMeasure(&fresh,tone,tone+1,n,2,0,VUReferenceDBFS,false);
+            free(tone);
+            assert(fabs(read.rmsTenths[0]/10.0-(-12+expected[k]))<.15);
+        }
     }
 }
 // Momentary and short-term loudness move in 10 ms steps, and read as BS.1770

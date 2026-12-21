@@ -67,7 +67,7 @@ typedef struct {
     // PPM (IEC 60268-10 Type II): two integrators charge towards the rectified
     // signal at different rates and fall together; the reading is their mean.
     double ppmSlowCharge, ppmFastCharge, ppmFall;
-    // RMS: the squared signal averaged with a 300 ms time constant.
+    // RMS: the squared signal averaged exponentially (99% in 300 ms).
     double rmsCharge;
     // The VU gain for the last trim and reference.
     double gain, gainTrim;

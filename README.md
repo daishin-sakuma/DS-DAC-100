@@ -6,7 +6,7 @@ DS-DAC-100 を「DS-DAC-100」というステレオ出力として Core Audio �
 
 ## 対象 macOS
 
-KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対象外](https://www.korg.com/jp/support/download/software/0/528/4476/) としている。現行（0.3.26）のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
+KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対象外](https://www.korg.com/jp/support/download/software/0/528/4476/) としている。現行（0.3.27）のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
 
 | macOS | 対象 CPU | 実機での確認 |
 | --- | --- | --- |
@@ -287,6 +287,8 @@ log show --last 10m --style compact --predicate 'sender == "DSDAC" AND eventMess
 - メーターアプリのリセットでは、インテグレーテッドだけを測り直し、モーメンタリーとショートタームは続けます。
 - 計測の負荷を約4割減らしました（192 kHzで1コアの約2.0%から約1.2%）。
 
+0.3.27では、外部のメーターアプリへ渡すRMSを、Ballistics 0.9.14 と同じくVUと同じ速さにしました。0.3秒で変化の99%まで追いつき、音が止まると0.3秒で20 dB下がります。0.3.26の0.3秒の時定数では毎秒14.5 dBでしか下がらず、VUよりずっと長く残っていました。
+
 
 更新後は、Core Audioが古いドライバを読み込んだままにならないよう、インストール後に `sudo killall coreaudiod` を実行するか、Macを再起動してください。`dist/dsdac-diag` の表示でバージョンを確認できます。
 
@@ -379,7 +381,7 @@ Audio Meter の CLIP は取り込んだ PCM で判定します。システムミ
 
 - **VU** は上段の針と同じ校正済みの値を表示します。
 - **PEAK** は 20 ms ごとのサンプルピークです。
-- **RMS** は 300 ms の時定数で平均する RMS（RMS メーターと同じ指数平均）です。音が止まると毎秒 14.5 dB で下がります。0 dBFS の基準は AES17 と同じフルスケール正弦波です。
+- **RMS** は指数平均の RMS で、VU と同じ速さで動きます（300 ms で 99% まで上がり、音が止まると 300 ms で 20 dB 下がる）。0 dBFS の基準は AES17 と同じフルスケール正弦波です。
 - **EBU R128** はステレオ合算の M（400 ms）、S（3 秒）、I（積算）を LUFS で表示します。M と S は 10 ms ごとに更新します。下段では左の窓が M、右の窓が S で、左右のチャンネルではありません。ラウドネスは規格上、全チャンネルを合算した一つの値です。積算は K 重み付け、−70 LUFS の絶対ゲートと −10 LU の相対ゲートを使い、ゲート境界を 0.01 LU 刻みで扱います。「メーター」→「積算ラウドネスをリセット」で測定をやり直せます。ステレオ用の表示で、放送用適合認証や LRA 測定は含みません。[EBU Tech 3341](https://tech.ebu.ch/publications/tech3341)
 - **PPM** は IEC 60268-10 Type II の準ピークです。10 ms の音は連続音より 2 dB、5 ms の音は 4 dB 低く示し、無音時は 2.8 秒で 24 dB 戻ります。目盛り単位は dBFS です。[EBU のメーター比較資料](https://tech.ebu.ch/docs/techreview/trev_297-spikofski_klar.pdf)
 

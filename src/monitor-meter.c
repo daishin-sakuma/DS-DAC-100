@@ -16,12 +16,13 @@
 static const double PPMSlowChargeSeconds=.0046,PPMFastChargeSeconds=.00132,PPMSineGain=1.027537;
 static const double PPMFallDB=24,PPMFallSeconds=2.8;
 // RMS as an RMS meter measures it: the squared signal through an exponential
-// average with a 300 ms time constant, as an analogue RMS detector or a sound
-// level meter's time weighting does. A steady tone reads the same as over any
-// window, and when the sound stops the reading falls steadily (14.5 dB a
-// second) instead of holding and then dropping out of sight once a fixed
-// window has emptied.
-static const double RMSTimeConstant=.3;
+// average, as an analogue RMS detector does, timed as a VU meter is: it
+// reaches 99% of a step in 300 ms and falls back 20 dB in 300 ms (66.7 dB a
+// second), so RMS and VU rise and fall together. A steady tone reads the same
+// as over any window, and when the sound stops the reading falls steadily
+// instead of holding and then dropping out of sight once a fixed window has
+// emptied.
+static const double RMSTimeConstant=.3/4.605170185988091;   // 300 ms / ln 100
 // Below this a filter or integrator state is silence for every reading; flushed
 // to zero so long silence never leaves the analysis on subnormal numbers, which
 // are slow on Intel processors.
