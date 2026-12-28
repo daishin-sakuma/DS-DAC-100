@@ -1,5 +1,17 @@
 # DS-DAC-100 ドライバの拡張機能と検証
 
+## 動作環境ごとの再生の確認
+
+| 環境 | 確認内容 |
+| --- | --- |
+| Apple シリコン・Golden Gate 27.2.1 | 実機を初期化し、システムのサウンド出力一覧に登録。インストール済みドライバで PCM の全 6 レートについて再生開始・I/O・停止を確認。48 kHz の左右同相信号で、直接再生と通常の Core Audio 再生の両方をヘッドホンでユーザーが聴取。 |
+| Intel・Big Sur 11 / Monterey 12 | x86_64 スライスの最小 OS は 0.1.4 で 10.15。Rosetta 上の x86_64 診断ツールが実機を検出。対象 OS を搭載した Intel Mac でのインストール・聴取は未検証。 |
+| Intel・Monterey 12.7.6 | Command Line Tools 14.2（macOS 13.1 SDK）で 0.3.11 の `make package`、`make check` と、当時あった `make check-studio`（DSDAC Studio の試験）が成功（x86_64 スライスのみ実行）。実機でのインストール・聴取は未検証。 |
+
+数時間にわたる連続再生、スリープ復帰、左右の分離、アナログ出力の測定は未検証。
+
+版ごとの修正と、そのときの実機試験は [変更履歴](../CHANGELOG.md) を参照。
+
 ## 接続実機とDSPで確認できた範囲
 
 AppleシリコンのmacOS 27.2.1でUSB ID `0944:0207`、起動段階3を確認した。KORGの仕様はCS4398、USB入力のPCM 44.1〜192 kHz、DSD 2.8224／5.6448 MHzを明記している。USBでストリームが成立することと、DACチップ内部の処理やアナログ出力の検証は別々に行う。[KORGの製品仕様](https://www.korg.com/us/products/audio/ds_dac_100/page_2.php)
