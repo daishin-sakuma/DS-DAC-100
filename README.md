@@ -2,7 +2,11 @@
 
 DS-DAC-100 を「DS-DAC-100」というステレオ出力として Core Audio に登録する非公式ドライバ。システム音や音楽アプリから 24-bit PCM を再生できる。対応するサンプルレートは 44.1、48、88.2、96、176.4、192 kHz。
 
+**English:** Unofficial macOS Core Audio driver for the KORG DS-DAC-100 USB DAC. KORG no longer supports the DS-DAC-100 on macOS Catalina or later. This driver registers the DAC as a stereo output and plays 24-bit PCM at 44.1 to 192 kHz. It comes with a settings panel (EQ, filters, USB transfer) and a diagnostics tool. You build the installer on your own Mac from KORG's official installer, because KORG's firmware cannot be redistributed. Verified on Apple silicon with macOS 27.2.1; other versions are untested. Not affiliated with or endorsed by KORG.
+
 > **はじめての方へ**：Mac の操作に慣れていない方向けに、準備からインストール、音が出るまでの全工程を順番に説明した[インストール手順](docs/install-guide.md)があります。
+
+このリポジトリにあるのは、ドライバ、インストーラのビルド、設定パネル、診断ツール。0.3.27 の後、DSDAC Studio（直接再生プレーヤー）と DSF の直接再生ツールは別のリポジトリに移し、Audio Meter は削除した。Audio Meter の後継は無料の VU・ラウドネスメーター [Ballistics](https://ballistics-audio.vercel.app) で、ドライバが外部のメーターアプリへ渡す計測値も表示できる。
 
 ## 対象 macOS
 
@@ -34,7 +38,7 @@ Command Line Tools の版で、使える SDK が決まる。
 | ビルドする Mac の macOS | 入れられる Command Line Tools（SDK） | ビルドできるもの |
 | --- | --- | --- |
 | Ventura 13.5 以降 | 15 以降（macOS 14 以降の SDK） | すべて |
-| Big Sur 11、Monterey 12 | 14.2 まで（macOS 13.1 SDK） | ドライバ、インストーラ、Studio、設定パネル、診断ツール。Audio Meter（`make monitor`）だけは macOS 14.2 以降の SDK が必要 |
+| Big Sur 11、Monterey 12 | 14.2 まで（macOS 13.1 SDK） | すべて |
 
 どの SDK でビルドしても、できあがるドライバは Intel（10.15 以降）と Apple シリコン（11.0 以降）の両方で動く共通バイナリになる。
 
@@ -63,15 +67,12 @@ Command Line Tools の版で、使える SDK が決まる。
    | --- | --- |
    | `dist/DS-DAC-100.pkg` | ドライバのインストーラ（Intel・Apple シリコン共通） |
    | `dist/DS-DAC-100 Settings.app`、`dist/DS-DAC-100-Settings.zip` | ドライバの設定パネル |
-   | `dist/DSDAC Studio.app` | 直接再生プレーヤー |
-   | `dist/DSF/` | DSF の直接再生ツール |
    | `dist/dsdac-diag` | 再生の診断ツール |
 
 4. 必要なら試験を実行する。
 
    ```sh
-   make check          # ドライバのクロック、再生、再接続、DSP の模擬試験
-   make check-studio   # Studio の SRC、EQ、IR、VU メーター
+   make check          # ドライバのクロック、再生、再接続、DSP、メーターの模擬試験
    ```
 
    実機をつながなくても実行できる。Intel の Mac では x86_64 版だけを試験する。
@@ -85,19 +86,15 @@ Command Line Tools の版で、使える SDK が決まる。
 | `xcrun: error: invalid active developer path` | Command Line Tools が入っていない。`xcode-select --install` を実行する。 |
 | `hdiutil: attach failed` や `Required firmware image missing in DMG` | DMG がプロジェクト直下にないか、名前や中身が違う。KORG から入手した `AudioGate4_and_USBAudioDevice_Setup_r4.dmg` をそのまま置く。 |
 | libASPL の取得に失敗する | インターネット接続を確認し、`build/libASPL` を削除してから再実行する。 |
-| `CoreAudio/CATapDescription.h` が見つからない | `make monitor` に macOS 14.2 以降の SDK が必要。ドライバのビルドには関係しない。 |
-| 途中で失敗した後のやり直し | `rm -rf build dist/DS-DAC-100.pkg` で中間ファイルを消して `make package` を実行する。`dist/DSF/` の中身は消さない。 |
+| 途中で失敗した後のやり直し | `rm -rf build dist/DS-DAC-100.pkg` で中間ファイルを消して `make package` を実行する。 |
 
 ### make のターゲット
 
 | コマンド | 作るもの |
 | --- | --- |
-| `make package` | インストーラ、設定パネル、Studio、診断ツール一式 |
+| `make package` | インストーラ、設定パネル、診断ツール一式 |
 | `make check` | `make package` に加えてドライバの試験 |
-| `make studio`／`make check-studio` | DSDAC Studio とその試験 |
 | `make driver-panel` | 設定パネルと配布用 ZIP |
-| `make app-zips` | Studio と Audio Meter の配布用 ZIP（macOS 14.2 以降の SDK が必要） |
-| `make monitor`／`make check-monitor` | Audio Meter とその試験（macOS 14.2 以降の SDK が必要） |
 
 ### 診断ツール
 
@@ -105,7 +102,7 @@ Command Line Tools の版で、使える SDK が決まる。
 
 `make build/test-system` の後、`build/test-system` は既定の出力を変えずにインストール済みドライバを無音で試験する。`build/test-system --tone` は約 6 秒間、低い音と高い音を交互に送る。
 
-[公式ダウンロード](https://www.korg.com/jp/support/download/product/0/276/) · [libASPL](https://github.com/gavv/libASPL) · [Sony DSF 仕様](https://dsd-guide.com/sonys-dsf-file-format-spec)
+[公式ダウンロード](https://www.korg.com/jp/support/download/product/0/276/) · [libASPL](https://github.com/gavv/libASPL)
 
 ### ソースの構成
 
@@ -119,7 +116,7 @@ Command Line Tools の版で、使える SDK が決まる。
 | `src/driver-meter.h`、`driver-publisher.h` | 外部メーター向けの計測値、診断の記録と公開 |
 | `src/playback.m`、`src/usb.m` | USB の isochronous 転送、DAC の起動と制御 |
 | `src/driver-dsp.c`、`src/pcm-dsp.c`、`src/monitor-meter.c`、`src/vu-meter.c` | DSP、変換フィルター、メーターの計算 |
-| `src/studio*.m`、`src/driver-panel.m` と `src/panel-*.m`、`src/diag.m`、`src/driver-client.m` | DSDAC Studio、設定パネル、`dsdac-diag`、ドライバのプロパティを読む共通処理 |
+| `src/driver-panel.m` と `src/panel-*.m`、`src/diag.m`、`src/driver-client.m` | 設定パネル、`dsdac-diag`、ドライバのプロパティを読む共通処理 |
 
 ドライバのソース一覧は `scripts/driver-sources.mk` にあり、`Makefile` と `scripts/build-driver.sh` が共有する。
 
@@ -130,16 +127,11 @@ Command Line Tools の版で、使える SDK が決まる。
 3. Golden Gate は「システム設定」、Big Sur・Monterey は「システム環境設定」から「サウンド」→「出力」→「DS-DAC-100」を選ぶ。音量は本体前面のつまみで調節する。アプリ側に出力先設定がある場合はアプリ内でも選択できる。
 4. PCM のレートを指定するには「Audio MIDI 設定」で「DS-DAC-100」のフォーマットを変更する。
 
-## ステレオ DSF の直接再生
-
-ドライバをインストールした Mac に `dist/DSF` フォルダを丸ごとコピーする。他のアプリでの DAC 再生を停止してから、フォルダ内の `DSFを再生.command` をダブルクリックし、DSF ファイルを選ぶ。終了はターミナルで Control-C。専用プレーヤーが 2.8224 MHz または 5.6448 MHz の DSD を USB に直接転送する。システムの出力デバイスが扱うフォーマットは PCM。AudioGate 固有の DSD API、DoP および DFF は未対応。
-
 ## 検証結果
 
 | 環境 | 確認内容 |
 | --- | --- |
 | Apple シリコン・Golden Gate 27.2.1 | 実機を初期化し、システムのサウンド出力一覧に登録。インストール済みドライバで PCM の全 6 レートについて再生開始・I/O・停止を確認。48 kHz の左右同相信号で、直接再生と通常の Core Audio 再生の両方をヘッドホンでユーザーが聴取。 |
-| Golden Gate・DSF | DSD64 と DSD128 のステレオ無音 DSF 各 1 秒で、USB 転送と機器からのフィードバックを確認。音楽データの聴取・ビット精度は未検証。 |
 | Intel・Big Sur 11 / Monterey 12 | x86_64 スライスの最小 OS は 0.1.4 で 10.15。Rosetta 上の x86_64 診断ツールが実機を検出。対象 OS を搭載した Intel Mac でのインストール・聴取は未検証。 |
 | Intel・Monterey 12.7.6 | Command Line Tools 14.2（macOS 13.1 SDK）で 0.3.11 の `make package`、`make check`、`make check-studio` が成功（x86_64 スライスのみ実行）。実機でのインストール・聴取は未検証。 |
 
@@ -304,114 +296,9 @@ dist/dsdac-diag watch                  # その場でイベントと毎秒の統
 
 記録の内容と読み方は [再生診断の資料](docs/diagnostics.md) を参照してください。設定パネルの診断欄にも、安全余裕、リング残量、Core Audioの書き込みの欠落・重複、USBの遅延とエラーの件数を表示します。
 
-## DSDAC Studio
-
-`make studio` または `make package` で、ドライバとは別に `dist/DSDAC Studio.app` をビルドする。使用中の Mac に DS-DAC-100 ドライバをインストールし、ほかのアプリで DS-DAC-100 の再生を止めてから、Studio でファイルを開く。音声は DS-DAC-100 へ直接送る。既定のシステム出力やシステム全体の DSP 設定は変更しない。
-
-- **PCM 出力**。音源に合わせる、最大の整数倍、最大レート、6 種類の固定レートから選択する。音源に合う対応レートがなく、別の規則も適用できない場合は 48 kHz を使う。同じ入出力レートでは SRC を省略する。
-- **フィルター**。ウィンドウ付き sinc のカットオフ、阻止帯域の設計値、タップ数、線形・中間・最小位相を A/B ごとに設定できる。阻止帯域の実効値はタップ数や変換比にも依存する。応答グラフは固定の 44.1 kHz 入力を使ったデジタル処理のプレビュー。外部 IR や DAC のアナログ出力は含まない。
-- **音作り**。ピーキング EQ 1 バンド、ヘッドルーム、バランス、クロスフィード、モノラル、左右入替、極性反転、24 ビット TPDF ディザー。出力レート換算で 16,384 フレーム以下のモノラルまたはステレオの補正 IR を読み込める。畳み込みは左右独立で、末尾は音源の長さで切りそろえる。
-- **A/B**。再生前に両プロファイルを処理し、同じ再生位置で 10 ms のクロスフェードで切り替える。音量合わせを選ぶと全曲 RMS の大きい方を下げる。クリップ候補件数はこの補正前のサンプル数。プロファイル編集は次回の再生に反映される。再生時と終了時に設定を保存する。
-- **USB 転送**。PCM 再生ではドライバ設定、標準、低遅延、安定優先を選べる。ドライバ設定を選ぶとバンドル内のカスタム値も引き継ぐ。
-- **DSF**。ステレオ DSD64/128 をネイティブで再生する。PCM のフィルター・EQ・A/B を適用せず、ドライババンドルの USB 設定を使う。
-- **処理サイズ**。PCM の A/B はメモリ上に生成する。入力 1,600 万フレーム、変換後は各プロファイル 3,200 万フレームまで。マルチチャンネル PCM、ストリーミングサービス連携、曲間ギャップレス切替は未対応。
-
-`make check-studio` は SRC の帯域外抑制、各位相でのレベル、EQ ゲイン、IR の畳み込みを試験する。
-
-### フロントパネル
-
-Studio はタイトルバーのない独立したフロントパネルとして表示する。0.4.3 は銀色の筐体、ガラス窓、音量ノブを一枚の正面素材に収め、メーターの針と再生表示を重ねる。筐体の空いている部分をドラッグして移動できる。フロントパネルには、音源名、再生状態、PCM 出力レート、再生位置、左右の VU メーターを表示する。メーターは A/B 比較後、音量ノブより上流の PCM 信号から計算する。0.4.4 の既定値は 1 kHz・−18 dBFS の正弦波ピークで 0 VU。詳細設定で表示専用の入力ゲインを変更できる。規格、実装、検証は [VU メーターの技術資料](docs/vu-meter.md) を参照。ヘッドホン端子の実測レベルは、DS-DAC-100 本体のつまみや接続先にも依存する。
-
-PCM LEVEL ノブは上下にドラッグ、スクロール、矢印キーで操作できる。初期値は −24 dB、範囲は −60〜0 dB。設定は次回起動時に復元する。PCM の一時停止中は無音を送信し、再開時に同じストリームを使う。ネイティブ DSD の再生中は、音量ノブ・PCM メーター・一時停止を無効にする。DSD のヘッドホン音量は本体側で調整する。
-
-「設定」ボタンまたは `⌘,` で別ウィンドウを開くと、フィルター、EQ、補正 IR、USB 転送設定、応答グラフを利用できる。終了は `⌘Q`。A/B の切り替えはプレーヤー面から行える。
-
-
-## Audio Meter
-
-> このリポジトリの Audio Meter は現在の版で更新を終了しました。今後の変更は行いません。
-
-`make monitor` は、DSDAC Studio とは別の `dist/Audio Meter.app` を作成します。macOS 11.0 以降の Apple シリコン／Intel Mac がビルド対象です。音源は3種類から選べます。14.2 以降は Core Audio タップが既定で、11.0〜14.1 は BlackHole 2ch の入力を使います。DS-DAC-100 のドライバを入れている場合は、ドライバが USB に送る PCM そのものも測れます。Core Audio タップと BlackHole の経路には、DS-DAC-100、KORG の配布ファイル、ドライバのいずれも不要です。
-
-1. macOS 14.2 以降では Audio Meter を起動し、初回のシステムオーディオ収録を許可します。macOS 11.0〜14.1 では、下記の BlackHole 手順を行います。
-2. いつものアプリで再生します。Core Audio のシステム再生ステレオミックスを測ります。音声を加工、保存、送信したり、出力先を変更したりはしません。
-3. 音源の切り替えは「設定」（⌘,）の「音源」で行います。
-
-画面の言語は英語と日本語に対応し、初期設定は英語です。「設定」の「言語」で切り替えます。
-
-### フロントパネル
-
-実機のオーディオ機器を模したパネルです。文字は刻印の扱いで、つまみの位置によって変わりません。素材は表示中の解像度で生成するので、高解像度のディスプレイで拡大しても粗くなりません。右下の角をドラッグするか、「表示」→「拡大／縮小／元のサイズ」（⌘= ／ ⌘- ／ ⌘0）で大きさを変えられます。
-
-- **針メーター（上段）**。左右独立の針です。窓の左上の **CLIP** は取り込んだ PCM がフルスケールに達したことを、右上の **PEAK**／**TRUE PEAK** は −1 dBFS／dBTP 以上を示します。TRUE PEAK は 0 dBTP を超えると赤く点灯します。どの方式にも赤いゾーンがあります（VU と RMS は 0 以上、PEAK と PPM は上の 6 dB、EBU R128 は −23 LUFS の目標値）。
-- **バーメーター（下段）**。左右のチャンネルを、選んだ方式のバーで表示します。
-- **INPUT TRIM / dB**。−30〜+12 dB。VU 方式の表示の感度だけを変えます（上段・下段とも）。ダブルクリックで 0 dB に戻ります。ほかの方式は dBFS／LUFS の絶対値なので影響を受けません。
-- **TP**。サンプルピークと、4 倍補間による True Peak 推定を切り替えます。
-- **0 VU**。0 VU の校正値を −18／−20 dBFS から選びます。下の表示窓に現在の校正値を表示します。
-- **NEEDLE**／**BAR**。上段と下段の方式を、ロータリーセレクターで VU・PEAK・RMS・EBU R128・PPM から選びます。初期設定は上段が VU、下段が PEAK で、段ごとに保存されます。
-- **LAMP H／S／L**。文字盤を照らす照明の色相・彩度・明度を調整します。ダブルクリックで標準の色に戻ります。
-- **表示窓**。右の窓の **DEVICE** は Core Audio 機器の公称レートと物理ストリームのビット深度、**USB** は DS-DAC-100 への送信 PCM（24 ビット）、**CAPTURE** は Core Audio タップまたは BlackHole から取り込む PCM（32 ビット浮動小数点）です。曲ファイルの元のビット深度や有効ビット数は表示しません。EBU R128 を選んでいる間は、左の窓の2行目に積算ラウドネス（I）を表示します。
-
-Audio Meter の CLIP は取り込んだ PCM で判定します。システムミックスより前のクリッピングや、DAC のアナログ出力の飽和は測れません。Core Audio を経由しない Studio の直接 USB 再生も対象外です。
-
-筐体はシルバーとブラックの2種類です。X キー、「表示」→「ブラックの筐体」、または「設定」で切り替えます。「表示」→「鑑賞モード」または F キーで、画面を黒くしてメーターを中央に拡大します。Esc または F キーで戻ります。メニューを開いている間やウィンドウの移動中もメーターは動き続けます。
-
-### 設定
-
-「Audio Meter」→「設定…」（⌘,）で開きます。筐体がシルバーのときはライト、ブラックのときはダークで表示します。
-
-| 区分 | 項目 |
-| --- | --- |
-| 一般 | 言語、音源（Core Audio タップ／BlackHole 2ch／DS-DAC-100 出力）、常に手前に表示 |
-| 外観 | 筐体（シルバー／ブラック）、表示フォント（初期設定は Courier New） |
-| メーターの文字盤 | 照明の色、目盛りと文字・赤ゾーン・針の色。それぞれ色相・彩度・明度のスライダーと HEX 値で指定し、HEX 値は入力やコピーもできます。選んだ色はそのまま表示します。プレビューで確認でき、各色をリセットできます。 |
-| メーター | 上段の針と下段のバーの方式、0 VU の基準、True Peak 推定 |
-
-設定はすべて次回起動時にも引き継がれます。
-
-### メニュー
-
-| メニュー | 項目 |
-| --- | --- |
-| Audio Meter | 設定…（⌘,）、隠す（⌘H）、ほかを隠す（⌥⌘H）、すべてを表示、終了（⌘Q） |
-| メーター | オーディオの監視を再接続（⌘R）、積算ラウドネスをリセット |
-| 表示 | 鑑賞モード（F）、常に手前に表示（⌘T）、ブラックの筐体（X）、拡大（⌘=）、縮小（⌘-）、元のサイズ（⌘0） |
-
-### メーターの方式
-
-- **VU** は上段の針と同じ校正済みの値を表示します。
-- **PEAK** は 20 ms ごとのサンプルピークです。
-- **RMS** は指数平均の RMS で、VU と同じ速さで動きます（300 ms で 99% まで上がり、音が止まると 300 ms で 20 dB 下がる）。0 dBFS の基準は AES17 と同じフルスケール正弦波です。
-- **EBU R128** はステレオ合算の M（400 ms）、S（3 秒）、I（積算）を LUFS で表示します。M と S は 10 ms ごとに更新します。下段では左の窓が M、右の窓が S で、左右のチャンネルではありません。ラウドネスは規格上、全チャンネルを合算した一つの値です。積算は K 重み付け、−70 LUFS の絶対ゲートと −10 LU の相対ゲートを使い、ゲート境界を 0.01 LU 刻みで扱います。「メーター」→「積算ラウドネスをリセット」で測定をやり直せます。ステレオ用の表示で、放送用適合認証や LRA 測定は含みません。[EBU Tech 3341](https://tech.ebu.ch/publications/tech3341)
-- **PPM** は IEC 60268-10 Type II の準ピークです。10 ms の音は連続音より 2 dB、5 ms の音は 4 dB 低く示し、無音時は 2.8 秒で 24 dB 戻ります。目盛り単位は dBFS です。[EBU のメーター比較資料](https://tech.ebu.ch/docs/techreview/trev_297-spikofski_klar.pdf)
-
-### 音源：DS-DAC-100 出力
-
-ドライバ 0.3.6 以降が USB に送信する PCM を測ります。設定パネルの DSP と 24 ビットパック処理を経た、アナログ変換前の値です。RMS・EBU R128・PPM にはドライバ 0.3.7 以降が必要です。PEAK の下段は、20 ms の各区間で PCM サンプル絶対値の最大を求め、次の区間では新しい値に切り替えます。ピーク保持や戻りの平滑化は行わず、表示は毎秒 60 回の更新を試みます。方式の参照は [Ardour のデジタルピークメーター資料](https://manual.ardour.org/meters/) と [Microsoft のチャンネル別ピークメーター仕様](https://learn.microsoft.com/en-us/windows/win32/api/endpointvolume/nf-endpointvolume-iaudiometerinformation-getchannelspeakvalues) です。この経路では Core Audio タップや BlackHole の入力は開きません。DSF の直接再生や他の出力機器を監視するときは、用途に合う別の音源を選んでください。メーターの解析はドライバの USB 送信とは別のスレッドで行うので、再生には影響しません（0.3.11 以降）。
-
-### 試験とアイコン
-
-`make check-monitor` で左右の校正、ゲイン、ピーク検出、フルスケール表示、True Peak 推定と入力サンプルが書き換わらないことを試験できます。アプリのアイコンは、パネルの描画コードで描いたメーターを斜めから接写した写真風に仕上げたものです。パネルのデザインを変えたら `make monitor-icon` で `assets/MonitorIcon.icns` を作り直せます。
-
-### Big Sur、Monterey、Ventura、Sonoma 14.0〜14.1
-
-1. [公式配布ページ](https://existential.audio/blackhole/)から **BlackHole 2ch** を入れる。インストーラの指示に従い、必要に応じて再起動する。
-2. 「Audio MIDI設定」左下の「＋」から「複数出力装置を作成」を選ぶ。普段聞いているスピーカーまたは DAC を主装置にし、**BlackHole 2ch** も有効にする。両方のレートを揃え、BlackHole 側のドリフト補正を有効にする。
-3. 再生アプリの出力先、または Mac の「サウンド」→「出力」を作成した複数出力装置にする。BlackHole 単体を出力先にすると、スピーカーに音が出ない。
-4. Audio Meter を起動する。macOS にマイク入力の許可を求められたら許可する。この経路で開く入力は BlackHole 2ch のみ。起動後に BlackHole を追加した場合は、⌘R で再接続する。
-
-Audio Meter は再生先の変更や複数出力装置の作成を自動で行わない。複数出力装置を使うと、OS の音量キーが使えない場合がある。その場合は再生アプリ、DAC、または各機器の音量調整を使う。macOS 14.2 以降でも「設定」の「音源」で BlackHole 経路を選べる。[BlackHole の複数出力設定](https://github.com/ExistentialAudio/BlackHole/wiki/Multi-Output-Device) · [Apple の Audio MIDI 設定ガイド](https://support.apple.com/guide/audio-midi-setup/ams7c093f372/mac)
-
-Intel 版の最小 OS と新 API の弱リンクをビルド成果物で確認済み。Big Sur／Monterey の実機および BlackHole からの実音声取り込みは未検証。
-
 ## ほかの Mac で使う・配布する
 
-`make app-zips` はアイコンを含むユニバーサルアプリをビルドし、`dist/DSDAC-Studio.zip` と `dist/Audio-Meter.zip` を作る。受け取った Mac で ZIP を解凍し、取り出した `.app` を「アプリケーション」フォルダへ移動して開く。
-
-| アプリ | 初回の準備 |
-| --- | --- |
-| DSDAC Studio | Intel は Catalina 10.15 以降、Apple シリコンは Big Sur 11 以降がビルド対象。使用する Mac に DS-DAC-100 用のドライバを入れ、USB で本体を接続する。アプリ ZIP にドライバと KORG のファームウェアは入っていない。 |
-| Audio Meter | Intel・Apple シリコンともに macOS 11.0 以降がビルド対象。14.2 以降はシステムオーディオ収録の許可、11.0〜14.1 は BlackHole 2ch と複数出力の設定が必要。 |
+`make driver-panel` は設定パネルのユニバーサルアプリと `dist/DS-DAC-100-Settings.zip` を作る。受け取った Mac で ZIP を解凍し、取り出した `.app` を「アプリケーション」フォルダへ移動して開く。使う Mac には DS-DAC-100 のドライバを入れておく。
 
 ローカルビルドはアドホック署名で作成する。信頼できる相手から受け取った試用版を Gatekeeper が保留した場合は、[Apple の「Mac でアプリを安全に開く」](https://support.apple.com/ja-jp/102445)を参照。不特定多数への配布用は Developer ID Application で署名し、Apple の公証を行う。ドライバのインストーラを配布する場合は、Developer ID Installer と、同梱する KORG ファームウェアの再配布条件も別途確認する。[Apple の配布と公証の手順](https://developer.apple.com/jp/documentation/security/notarizing-macos-software-before-distribution)
 

@@ -95,7 +95,8 @@ typedef struct {
     // VU in hundredths: its scale is stretched near the top, where a tenth of
     // a dB moves the needle almost a degree.
     int vuHundredths[2],sampleLevelTenths[2],rmsTenths[2],ppmTenths[2];
-    // The same VU in tenths, for Audio Meter (system-monitor.m, frozen).
+    // The same VU in tenths, for meter apps that read only the tenths (the
+    // Audio Meter once in this repository, Ballistics before 0.9.13).
     int vuTenths[2];
     int momentaryTenths,shortTermTenths,integratedTenths;
     // Highest sample peak and true peak since the last reset, in tenths of dB
