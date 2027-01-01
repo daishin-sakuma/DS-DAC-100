@@ -12,21 +12,47 @@
 #                                                        all of it, on a copy of the driver
 #
 # Exit status: 10 the DMG could not be opened, 11 it does not hold the
-# firmware (another version of KORG's installer, or another file), 1 anything else.
+# firmware (another version of KORG's installer, or another file), 12 the
+# installer package could not be made or did not pass its checks, 1 anything
+# else. What went wrong is on standard error.
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# Tests (tests/kit.sh): a folder of stand-ins for the system's tools, found
+# first, to play a Mac where an extended attribute cannot be cleared or a
+# disk image cannot be ejected.
+[[ -z ${DSDAC_KIT_TOOLS:-} ]] || PATH=$DSDAC_KIT_TOOLS:$PATH
 
 expected=c5abee0ed510745c300d1f6bab50cf8bd50371c0a08bd13d442c2d16a855c9a1
 work=
 mounted=
-# The image is detached, by force when something still reads it (Spotlight
-# looks into an image just mounted), and the work folder removed. Never while
-# the image is still mounted inside it.
-cleanup() {
-    if [[ -n $mounted ]]; then
-        hdiutil detach "$mounted" >/dev/null 2>&1 || hdiutil detach -force "$mounted" >/dev/null 2>&1 || return 0
+stage=
+# Ejects KORG's image: by force when something still reads it (Spotlight
+# looks into an image just mounted). The one place that does it. When it
+# cannot be ejected it stays recorded as mounted, and that is said.
+detach() {
+    [[ -n $mounted ]] || return 0
+    local said
+    if said=$(hdiutil detach "$mounted" 2>&1) || said=$(hdiutil detach -force "$mounted" 2>&1); then
+        mounted=
+        return 0
     fi
-    [[ -z $work ]] || rm -rf "$work"
+    echo "KORG's disk image could not be ejected from $mounted" >&2
+    echo "$said" >&2
+    return 1
+}
+# At the end, however it comes: the image is ejected (another try, if the
+# first failed) and the work folder removed. Never while the image is still
+# mounted inside it: the folder stays then, and where it is is said.
+cleanup() {
+    local status=$?
+    if detach; then
+        [[ -z $work ]] || rm -rf "$work"
+    else
+        echo "It is still mounted (read-only). Eject it in Finder or restart the Mac; after that the folder $work can be deleted." >&2
+    fi
+    # A package that could not be made has a status of its own.
+    [[ $status -eq 1 && $stage == package ]] && status=12
+    exit "$status"
 }
 trap cleanup EXIT
 
@@ -47,8 +73,9 @@ firmware() {
         if verify "$k"; then
             mkdir -p "$(dirname "$out")"
             cp "$k" "$out"
-            hdiutil detach "$mounted" >/dev/null 2>&1 || hdiutil detach -force "$mounted" >/dev/null 2>&1 || true
-            mounted=
+            # The firmware is out: the image is not needed any more. If it
+            # cannot be ejected now, the end tries again (cleanup).
+            detach || true
             return 0
         fi
     done
@@ -67,8 +94,36 @@ finish() {
     codesign --verify --strict --all-architectures "$driver"
 }
 
+# pkgbuild stores a file's extended attributes as a second file beside it in
+# the payload (._name, AppleDouble). They are cleared before (package), but
+# not every Mac lets them go: com.apple.provenance, which macOS puts on what
+# an app from the internet writes, stays on some systems whatever xattr is
+# told. Those ._ files are then taken out of the component package itself:
+# out of its payload (a cpio archive, rewritten entry by entry, the files
+# themselves untouched), its bill of materials and its file count. The result
+# lists the same files as a package made where the attributes could be
+# cleared. Nothing is done when the payload has no ._ file.
+without_appledouble() {
+    local pkg=$1 count listed
+    listed=$(pkgutil --payload-files "$pkg")
+    grep -q '/\._' <<<"$listed" || return 0
+    echo "Extended attributes that could not be cleared from the driver's files:" >&2
+    xattr -r "$work/root" 2>/dev/null | sed 's/.*: //' | sort | uniq -c >&2 || true
+    echo "Their ._ files are taken out of the package." >&2
+    pkgutil --expand "$pkg" "$work/expanded"
+    tar -c --format odc --exclude '._*' -f - "@$work/expanded/Payload" | gzip -n > "$work/Payload"
+    mv -f "$work/Payload" "$work/expanded/Payload"
+    lsbom "$work/expanded/Bom" | grep -v -E $'/\\._[^/\t]*(\t|$)' > "$work/bom.txt"
+    mkbom -i "$work/bom.txt" "$work/expanded/Bom"
+    count=$(tar -tf "$work/expanded/Payload" | wc -l | tr -d ' ')
+    sed -i '' "s/numberOfFiles=\"[0-9]*\"/numberOfFiles=\"$count\"/" "$work/expanded/PackageInfo"
+    rm -f "$pkg"
+    pkgutil --flatten "$work/expanded" "$pkg"
+}
+
 package() {
     local driver=$1 out=$2 version payload
+    stage=package
     mkdir "$work/root"
     ditto "$driver" "$work/root/DSDAC.driver"
     # The copies carry extended attributes again (macOS marks the files a build
@@ -76,7 +131,8 @@ package() {
     # in the payload: on a Mac that does not take the attribute back, those would
     # be left in the bundle as files its signature does not cover. Cleared on the
     # copies (the signature does not include them), and checked in the payload.
-    xattr -cr "$work/root"
+    # Where they cannot be cleared, the ._ files are taken out below.
+    xattr -cr "$work/root" || true
     codesign --verify --strict --all-architectures "$work/root/DSDAC.driver"
     [[ -f "$work/root/DSDAC.driver/Contents/Resources/KORGUA" ]] || { echo "The driver has no firmware: $driver" >&2; return 1; }
     # The package's version is the driver's.
@@ -93,6 +149,7 @@ package() {
 <key>BundleOverwriteAction</key><string>upgrade</string>
 </dict></array></plist>
 PLIST
+    without_appledouble "$work/driver.pkg"
     cat > "$work/requirements.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict><key>arch</key><array><string>arm64</string><string>x86_64</string></array><key>os</key><array><string>10.15</string></array></dict></plist>
@@ -108,13 +165,23 @@ PLIST
         grep '/\._' <<<"$payload" >&2
         return 1
     fi
+    # What the package will install, unpacked: the very files of the signed
+    # driver, nothing beside them, and the signature still good.
+    pkgutil --expand-full "$work/DS-DAC-100.pkg" "$work/unpacked"
+    if ! diff -r "$work/root/DSDAC.driver" "$work/unpacked/driver.pkg/Payload/DSDAC.driver" >&2 ||
+       [[ $(ls -A "$work/unpacked/driver.pkg/Payload") != DSDAC.driver ]]; then
+        echo "The installer does not hold the driver as it was signed" >&2
+        return 1
+    fi
+    codesign --verify --strict --all-architectures "$work/unpacked/driver.pkg/Payload/DSDAC.driver"
     # In place only once it has passed: a failed build leaves no installer behind.
     mkdir -p "$(dirname "$out")"
     mv -f "$work/DS-DAC-100.pkg" "$out"
+    stage=
     echo "$payload"
 }
 
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n 's/^#   \(kit\.sh \)/usage: \1/p; s/^#       /      /p' "$0" >&2; exit 2; }
 
 [[ $# -ge 1 ]] || usage
 command=$1

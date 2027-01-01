@@ -48,6 +48,26 @@ struct StreamCounters {
     }
 };
 
+// The frames between a ring's read and write positions, for a thread that
+// owns neither (the diagnostics). Read one after the other, the pair can be
+// from two moments: a tail read after the head may have passed that head, and
+// the unsigned difference is then a huge number. The tail is read before and
+// after the head: unchanged, the head was read while the tail stood there
+// (the positions only move forward, and wrap together). A pair that keeps
+// changing, or a difference above the ring's size, gives no value (false)
+// rather than a wrong one.
+inline bool ringLevel(const std::atomic<unsigned> &head,const std::atomic<unsigned> &tail,unsigned capacity,unsigned &level) {
+    for (int attempt=0;attempt<4;++attempt) {
+        const unsigned before=tail.load(std::memory_order_acquire);
+        const unsigned h=head.load(std::memory_order_acquire);
+        if (tail.load(std::memory_order_acquire)!=before) continue;
+        if (h-before>capacity) return false;
+        level=h-before;
+        return true;
+    }
+    return false;
+}
+
 class PlaybackRing {
 public:
     static constexpr unsigned capacity=ringCapacity;
@@ -226,7 +246,10 @@ public:
     const std::atomic<unsigned> &inputRate() const { return inputRate_; }
     const std::atomic<unsigned> &outputRate() const { return outputRate_; }
     const std::atomic<int64_t> &floorMicros() const { return floorMicros_; }
-    unsigned levelFrames() const { return head_.load()-tail_.load(); }
+    // The frames in the ring now; false when no value can be given. The two
+    // positions are separate atomics, and the IO thread and the USB worker
+    // move them meanwhile (see ringLevel).
+    bool levelFrames(unsigned &frames) const { return ringLevel(head_,tail_,capacity,frames); }
     double lagFrames() const { return lagPublished_.load(); }
     unsigned refillTargetFrames() const { return prefillPublished_.load(); }
     unsigned maxWriteFrames() const { return maxWriteSeen_.load(); }

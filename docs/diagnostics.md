@@ -43,7 +43,11 @@ dist/dsdac-diag mark "通知音でプチッ"
 dist/dsdac-diag collect --minutes 30
 ```
 
-`~/Library/Logs/DS-DAC-100/DS-DAC-diagnostics-日時/` とその ZIP を作る。数十秒かかる。`--out フォルダ` で出力先を変えられる。知らないオプションや、数でない `--minutes` は使い方を表示して終わる（終了コード 2）。内容は次のとおり。
+`~/Library/Logs/DS-DAC-100/DS-DAC-diagnostics-日時/` とその ZIP を作る。数十秒かかる。`--out フォルダ` で出力先を変えられる。知らないオプションや、数でない `--minutes` は使い方を表示して終わる（終了コード 2）。
+
+フォルダと ZIP の場所を表示して終了コード 0 で終わるのは、レポートができたことを確かめた後だけ。ZIP を読み戻し、`summary.md`、`diagnostics.json`、`audio-system.json` が入っていること、本人だけが読める権限になっていることを確かめる。フォルダを作れない、この 3 つのどれかを書けない、ZIP を作れない場合は、理由と対処を表示して終了コード 1 で終わる（場所は表示しない）。ログなど、なくてもレポートになるファイルを書けなかった場合は、レポートを作ったうえで、欠けたファイルを表示し、レポートの `missing.txt` にも書く。同じ秒に 2 つ実行しても、フォルダは別々になる（2 つめは名前の末尾に `-2` が付く）。
+
+内容は次のとおり。
 
 | ファイル | 内容 |
 | --- | --- |
@@ -107,7 +111,11 @@ zsh では `log` が組み込みコマンドと重なるので、`/usr/bin/log` 
 | `SessionStart`, `Now` | ストリームの開始時刻と現在時刻（UNIX 秒） |
 | `InputRate`, `OutputRate` | Core Audio 側のレートと DAC へ送るレート |
 | `LagMs` | 読み出し位置が Core Audio の現在時刻からどれだけ遅れているか。制御の対象 |
-| `LevelMs` | 現在のリング残量。Core Audio の書き込みの先行分を含むため、IO バッファの大きさで変わる |
+| `LevelMs` | 現在のリング残量。Core Audio の書き込みの先行分を含むため、IO バッファの大きさで変わる。読む間に書き込み位置と読み出し位置が動いて、同じ瞬間の値が取れなかったときは `-1`（欠測） |
+| `SettingsLoaded` | ドライバが、保存済みの設定を Core Audio の保存領域から読み込んだか |
+| `SettingsGeneration` | 設定の世代。設定を受け取るたびに 1 増える（0 は、一度も受け取っていない） |
+| `SettingsSaved`, `SettingsSaveFailed` | 保存領域への書き込みが成功した最後の世代と、失敗した最後の世代。`SettingsSaved` が `SettingsGeneration` に達していれば、今の設定は保存済み。`SettingsSaveFailed` のほうが先に達していれば、今の設定は使われているが保存されておらず、Core Audio の再起動で元に戻る（もう一度設定すれば、書き込みをやり直す） |
+| `StorageWriteFailures` | 保存領域への書き込みの失敗の累計。学習した値（クロックのずれ、安全余裕）の書き込みも含む |
 | `FloorMs` | 安全余裕。残量の最小値をこの値以上に保つ |
 | `RefillTargetMs` | 途切れから再開するまでに蓄える量 |
 | `MaxWriteFrames` | このストリームで Core Audio が一度に書いた最大のフレーム数 |

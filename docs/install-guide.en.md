@@ -24,7 +24,7 @@ Both ways install the same driver.
 
 ## The easy way: the installer app
 
-The installer app comes with releases of the driver from 0.3.29 on.
+The installer app comes with releases of the driver from 0.3.30 on.
 
 1. Open the [releases page](https://github.com/daishin-sakuma/DS-DAC-100/releases/latest) and download **`DS-DAC-100-Installer.zip`** under Assets. If that file is not listed, use [Building it yourself](#building-it-yourself).
 2. Double-click the downloaded ZIP. An app named **DS-DAC-100 Installer** comes out.
@@ -40,6 +40,15 @@ The installer app comes with releases of the driver from 0.3.29 on.
 That is the installation. Go on to [step 8](#step-8-connect-the-ds-dac-100-and-play).
 
 > The app takes the firmware out of KORG's file, puts it into the driver inside the app and makes the installer. All of it happens on your Mac; nothing is sent anywhere. The app and the driver are built automatically on GitHub from the source code in this repository.
+>
+> If something goes wrong, the app says why and what to do next. The details are kept in `~/Library/Logs/DS-DAC-100 Installer.log`: please attach it when you open an [issue](https://github.com/daishin-sakuma/DS-DAC-100/issues/new/choose).
+
+### Checking the download (optional)
+
+The app has no signature from Apple, so macOS cannot tell you who made it. You can check in Terminal that the file is this repository's.
+
+- **Checksum**: if `shasum -a 256 ~/Downloads/DS-DAC-100-Installer.zip` prints the value given in the release's `SHA256SUMS.txt`, the download is intact.
+- **Build provenance**: with the [GitHub CLI](https://cli.github.com), `gh attestation verify ~/Downloads/DS-DAC-100-Installer.zip --repo daishin-sakuma/DS-DAC-100` checks that the file was built on GitHub from this repository's source code.
 
 ---
 
@@ -92,12 +101,12 @@ Building the installer needs a free set of tools from Apple. You only need to in
 1. Open the latest release page: https://github.com/daishin-sakuma/DS-DAC-100/releases/latest
 2. Under **Assets** near the bottom of the page, click **Source code (zip)**.
 3. Unzip the downloaded file.
-   - **Safari** unzips it automatically. Your Downloads folder now holds a folder with a name like `DS-DAC-100-0.3.29`.
-   - With **Chrome and other browsers**, double-click `DS-DAC-100-0.3.29.zip` in the Downloads folder to get a folder of the same name.
+   - **Safari** unzips it automatically. Your Downloads folder now holds a folder with a name like `DS-DAC-100-0.3.30`.
+   - With **Chrome and other browsers**, double-click `DS-DAC-100-0.3.30.zip` in the Downloads folder to get a folder of the same name.
 
 The rest of this guide calls this folder the **driver folder**. It is the right one if it contains files named `Makefile` and `README.md`.
 
-> The number in the folder name (0.3.29 here) depends on the version you downloaded.
+> The number in the folder name (0.3.30 here) depends on the version you downloaded.
 
 ---
 
@@ -120,7 +129,7 @@ Three things matter here.
 This tells Terminal to work inside the driver folder.
 
 1. Type **`cd `** in Terminal: the letters `cd` followed by **one space**. Do not press Return yet.
-2. Drag **the driver folder itself** from Finder onto the Terminal window and drop it. Its location (something like `/Users/yourname/Downloads/DS-DAC-100-0.3.29`) is typed in for you.
+2. Drag **the driver folder itself** from Finder onto the Terminal window and drop it. Its location (something like `/Users/yourname/Downloads/DS-DAC-100-0.3.30`) is typed in for you.
 3. Press **Return**.
 
 No message means it worked. To check, paste this:
@@ -189,7 +198,7 @@ In Terminal, while in the driver folder (step 5), paste and run:
 dist/dsdac-diag
 ```
 
-If the first line says **Driver 0.3.29** (the version you installed), the new driver is running.
+If the first line says **Driver 0.3.30** (the version you installed), the new driver is running.
 
 ---
 

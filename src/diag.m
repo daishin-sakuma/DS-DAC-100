@@ -11,6 +11,7 @@
 #import <Foundation/Foundation.h>
 #include <CoreAudio/CoreAudio.h>
 #include <os/log.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include "driver-client.h"
 #include "driver-settings.h"
@@ -227,7 +228,10 @@ static int mark(NSString *text) {
 
 // --- collect -------------------------------------------------------------
 
-static NSString *run(NSString *path,NSArray *args,NSTimeInterval timeout) {
+// The output of a program; `status` (when given) gets its exit status, -1
+// when it could not be run or did not end by itself.
+static NSString *runStatus(NSString *path,NSArray *args,NSTimeInterval timeout,int *status) {
+    if (status) *status=-1;
     NSTask *task=[NSTask new];
     task.executableURL=[NSURL fileURLWithPath:path];
     task.arguments=args;
@@ -247,7 +251,8 @@ static NSString *run(NSString *path,NSArray *args,NSTimeInterval timeout) {
     if (![task launchAndReturnError:&error]) return [NSString stringWithFormat:@"(could not run %@: %@)\n",path,error];
     NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:timeout];
     while (task.running && deadline.timeIntervalSinceNow>0) [NSThread sleepForTimeInterval:.05];
-    if (task.running) {
+    const BOOL late=task.running;
+    if (late) {
         // Asked to end, then, two seconds later, ended.
         [task terminate];
         NSDate *grace=[NSDate dateWithTimeIntervalSinceNow:2];
@@ -255,10 +260,12 @@ static NSString *run(NSString *path,NSArray *args,NSTimeInterval timeout) {
         if (task.running) kill(task.processIdentifier,SIGKILL);
     }
     [task waitUntilExit];
+    if (status && !late && task.terminationReason==NSTaskTerminationReasonExit) *status=task.terminationStatus;
     handle.readabilityHandler=nil;
     @synchronized (output) { [output appendData:[handle readDataToEndOfFile]]; }
     return [[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding] ?: @"";
 }
+static NSString *run(NSString *path,NSArray *args,NSTimeInterval timeout) { return runStatus(path,args,timeout,NULL); }
 
 static NSString *section(NSString *title,NSString *path,NSArray *args) {
     return [NSString stringWithFormat:@"### %@\n$ %@ %@\n%@\n",title,path.lastPathComponent,
@@ -438,16 +445,53 @@ static NSString *installedDriver(void) {
     return install;
 }
 
+// Collects a report into a folder of its own and a ZIP of it, and says so
+// only when both are there and whole. What a report cannot do without (the
+// folder, the driver's diagnostics, the audio system, the summary, the ZIP)
+// ends the collection with a failure when it cannot be written; the rest
+// (logs, system state) is listed as missing and the report is still made.
 static int collect(unsigned minutes,NSString *outRoot) {
+    NSFileManager *files=[NSFileManager defaultManager];
+    // For the user alone, wherever --out points: the report describes this
+    // Mac. Also what the programs started here create (the ZIP).
+    umask(077);
     NSDateFormatter *f=[NSDateFormatter new];
     f.dateFormat=@"yyyyMMdd-HHmmss";
-    NSString *name=[@"DS-DAC-diagnostics-" stringByAppendingString:[f stringFromDate:[NSDate date]]];
+    NSString *stamp=[@"DS-DAC-diagnostics-" stringByAppendingString:[f stringFromDate:[NSDate date]]];
     NSString *root=outRoot ?: [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/DS-DAC-100"];
-    NSString *dir=[root stringByAppendingPathComponent:name];
-    // For the user alone, wherever --out points: the report describes this Mac.
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES
-                                               attributes:@{NSFilePosixPermissions:@0700} error:NULL];
-    void (^write)(NSString *,NSData *)=^(NSString *file,NSData *data) { [data writeToFile:[dir stringByAppendingPathComponent:file] atomically:YES]; };
+    NSError *error=nil;
+    if (![files createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:&error]) {
+        fprintf(stderr,"The folder for the report could not be made: %s\n  %s\nChoose another place with --out DIR.\n",
+                root.UTF8String,error.localizedDescription.UTF8String);
+        return 1;
+    }
+    // A folder no other collection has: two started in the same second get
+    // two names (making a folder that exists fails, whoever made it).
+    NSString *dir=nil;
+    for (unsigned n=1;n<=100 && !dir;++n) {
+        NSString *name=n==1 ? stamp : [NSString stringWithFormat:@"%@-%u",stamp,n];
+        NSString *candidate=[root stringByAppendingPathComponent:name];
+        if ([files fileExistsAtPath:candidate] || [files fileExistsAtPath:[candidate stringByAppendingPathExtension:@"zip"]]) continue;
+        if ([files createDirectoryAtPath:candidate withIntermediateDirectories:NO
+                              attributes:@{NSFilePosixPermissions:@0700} error:&error]) dir=candidate;
+        else if (![files fileExistsAtPath:candidate]) break;   // not a name just taken: it cannot be written here
+    }
+    if (!dir) {
+        fprintf(stderr,"The report's folder could not be made in %s\n  %s\nChoose another place with --out DIR.\n",
+                root.UTF8String,error.localizedDescription.UTF8String);
+        return 1;
+    }
+    // Tests: a file whose write fails.
+    NSString *failing=NSProcessInfo.processInfo.environment[@"DSDAC_DIAG_FAIL_WRITE"];
+    NSMutableArray<NSString *> *unwritten=[NSMutableArray array];
+    void (^write)(NSString *,NSData *)=^(NSString *file,NSData *data) {
+        NSError *failure=nil;
+        if (data && ![file isEqual:failing] &&
+            [data writeToFile:[dir stringByAppendingPathComponent:file] options:NSDataWritingAtomic error:&failure]) return;
+        [unwritten addObject:file];
+        fprintf(stderr,"  could not write %s%s%s\n",file.UTF8String,failure ? ": " : "",
+                failure ? failure.localizedDescription.UTF8String : "");
+    };
     void (^text)(NSString *,NSString *)=^(NSString *file,NSString *s) { write(file,[s dataUsingEncoding:NSUTF8StringEncoding]); };
     fprintf(stderr,"Collecting into %s\n",dir.UTF8String);
 
@@ -466,9 +510,49 @@ static int collect(unsigned minutes,NSString *outRoot) {
     text(@"driver-install.txt",installedDriver());
     text(@"summary.md",summary(d,audio,minutes));
 
+    NSArray<NSString *> *required=@[@"diagnostics.json",@"audio-system.json",@"summary.md"];
+    for (NSString *file in required) {
+        if (![unwritten containsObject:file]) continue;
+        fprintf(stderr,"The report is not complete: %s could not be written. What was collected is in\n  %s\n"
+                       "Check the free space and the folder's permissions, or choose another place with --out DIR.\n",
+                file.UTF8String,dir.UTF8String);
+        return 1;
+    }
+    if (unwritten.count) {
+        // Part of the report: said here and in the report itself.
+        NSString *list=[unwritten componentsJoinedByString:@"\n"];
+        [[NSString stringWithFormat:@"These files could not be written and are missing from this report:\n%@\n",list]
+            writeToFile:[dir stringByAppendingPathComponent:@"missing.txt"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        fprintf(stderr,"Missing from the report (it is made without them): %s\n",
+                [unwritten componentsJoinedByString:@", "].UTF8String);
+    }
+
+    // The ZIP, checked before it is named: made, whole, with the files a
+    // report needs, and readable by the user alone.
     NSString *zip=[dir stringByAppendingPathExtension:@"zip"];
-    run(@"/usr/bin/ditto",@[@"-c",@"-k",@"--keepParent",dir,zip],120);
-    [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions:@0600} ofItemAtPath:zip error:NULL];
+    int made=-1, whole=-1, listed=-1;
+    NSString *output=runStatus(@"/usr/bin/ditto",@[@"-c",@"-k",@"--keepParent",dir,zip],120,&made);
+    NSString *problem=nil;
+    if (made!=0 || ![files fileExistsAtPath:zip]) {
+        problem=[NSString stringWithFormat:@"the ZIP could not be made (%d) %@",made,output];
+    } else if (![files setAttributes:@{NSFilePosixPermissions:@0600} ofItemAtPath:zip error:&error] ||
+               ([[files attributesOfItemAtPath:zip error:NULL][NSFilePosixPermissions] unsignedIntValue]&077)) {
+        problem=@"the ZIP could not be made private to you";
+        [files removeItemAtPath:zip error:NULL];
+    } else {
+        runStatus(@"/usr/bin/unzip",@[@"-tqq",zip],120,&whole);
+        NSArray<NSString *> *names=[runStatus(@"/usr/bin/zipinfo",@[@"-1",zip],120,&listed) componentsSeparatedByString:@"\n"];
+        if (whole!=0 || listed!=0) problem=@"the ZIP cannot be read back";
+        for (NSString *file in required)
+            if (!problem && ![names containsObject:[dir.lastPathComponent stringByAppendingPathComponent:file]])
+                problem=[NSString stringWithFormat:@"the ZIP lacks %@",file];
+        if (problem) [files removeItemAtPath:zip error:NULL];
+    }
+    if (problem) {
+        fprintf(stderr,"The report's ZIP is not usable: %s\nThe report itself is in\n  %s\n"
+                       "Check the free space, or choose another place with --out DIR.\n",problem.UTF8String,dir.UTF8String);
+        return 1;
+    }
     printf("%s\n%s\n",dir.UTF8String,zip.UTF8String);
     fputs("The report holds this Mac's model and settings, the names of its running programs,\n"
           "its audio and USB devices and the log lines of the driver and Core Audio.\n"

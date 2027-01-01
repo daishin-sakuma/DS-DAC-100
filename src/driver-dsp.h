@@ -55,6 +55,8 @@ void driverEQResponse(const DriverBiquad *filters,unsigned count,double hz,doubl
 double driverEQMagnitudeDB(DriverBiquad filter,double hz,double rate);
 void driverDSPInit(DriverDSP *dsp,DriverDSPSettings settings,unsigned rate);
 void driverDSPRender(DriverDSP *dsp,float *stereo,unsigned frames);
+// Forgets the signal so far (see driver-dsp.c). Same thread as driverDSPRender.
+void driverDSPResetHistory(DriverDSP *dsp);
 #ifdef __cplusplus
 }
 #endif

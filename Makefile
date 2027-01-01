@@ -17,7 +17,7 @@ TRANSPORT = $(patsubst %,src/%.m,$(DRIVER_TRANSPORT)) src/playback.h src/transfe
 # Unit tests of the C sources, built for both architectures.
 UNIT = xcrun clang $(ARCHS) -O3 -Wall -Wextra -Werror
 # The tests built for both architectures: make check runs their Intel slices too.
-UNIVERSAL_TESTS = test-playback test-reconnect test-driver-dsp test-pcm-dsp test-driver-settings
+UNIVERSAL_TESTS = test-playback test-reconnect test-driver-dsp test-pcm-dsp test-driver-settings test-panel-apply
 all: build/probe build/bootstrap build/test-stream build/dsdac-diag
 
 build/probe: src/probe.m src/playback.h
@@ -63,7 +63,7 @@ check: package tests
 
 # The tests alone: they need the compiled driver, not KORG's firmware.
 .PHONY: tests
-tests: driver
+tests: driver build/dsdac-diag
 	xcrun clang++ -std=c++17 -O2 -Wall -Wextra -Werror tests/driver-clock.cpp -o build/test-driver-clock
 	build/test-driver-clock
 	xcrun clang++ -std=c++17 -O2 -Wall -Wextra -Werror tests/input-watch.cpp -o build/test-input-watch
@@ -78,6 +78,10 @@ tests: driver
 	build/test-pcm-dsp
 	$(OBJC) -framework Foundation -framework CoreAudio tests/driver-settings.m src/driver-settings.m -o build/test-driver-settings
 	build/test-driver-settings
+	$(OBJC) -framework Foundation tests/panel-apply.m src/panel-apply.m -o build/test-panel-apply
+	build/test-panel-apply
+	tests/kit.sh
+	tests/diag-collect.sh
 	# The Intel slices too, under Rosetta on Apple silicon when it is installed:
 	# subnormals are flushed on Intel only (src/denormals.h), and the C sources'
 	# arithmetic is compiled anew for each architecture.
@@ -135,7 +139,7 @@ build/dsdac-installer: src/installer.m
 	@mkdir -p build
 	$(OBJC) -framework Cocoa $< -o $@
 
-build/dsdac-settings: src/driver-panel.m src/panel-theme.m src/panel-theme.h src/panel-controls.m src/panel-controls.h src/panel-equalizer.m src/panel-equalizer.h src/driver-client.m src/driver-client.h src/driver-settings.m src/driver-settings.h src/driver-dsp.c src/driver-dsp.h src/pcm24.h
+build/dsdac-settings: src/driver-panel.m src/panel-apply.m src/panel-apply.h src/panel-theme.m src/panel-theme.h src/panel-controls.m src/panel-controls.h src/panel-equalizer.m src/panel-equalizer.h src/driver-client.m src/driver-client.h src/driver-settings.m src/driver-settings.h src/driver-dsp.c src/driver-dsp.h src/pcm24.h
 	@mkdir -p build
 	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio -framework CoreText $(filter %.m %.c,$^) -o $@
 

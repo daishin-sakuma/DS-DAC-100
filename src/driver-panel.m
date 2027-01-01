@@ -2,6 +2,7 @@
 // schema (DriverSettings.plist) and shows its diagnostics counters.
 #import <AppKit/AppKit.h>
 #import "driver-client.h"
+#import "panel-apply.h"
 #import "driver-settings.h"
 #import "driver-dsp.h"
 #import "panel-controls.h"
@@ -44,6 +45,8 @@ static NSDictionary *readProperty(AudioObjectID object, AudioObjectPropertySelec
 @property NSTextField *diagnostics;
 @property NSArray<NSDictionary *> *schema;
 @property NSMutableDictionary *draft;
+// Counts Apply: a wait for storage belongs to one of them.
+@property NSUInteger applySerial;
 // The driver's settings the draft was made from (nil when they were not read,
 // or after Reset or Import, which replace every item). Apply sends only what
 // changed since, over the driver's settings of the moment; without a baseline
@@ -820,42 +823,108 @@ static NSDictionary *readProperty(AudioObjectID object, AudioObjectPropertySelec
     self.status.stringValue = @"編集内容を初期値に戻しました。反映するには適用してください。";
 }
 
+// The titles of settings, for a message that names them.
+- (NSString *)titlesOf:(NSArray<NSString *> *)keys {
+    NSMutableArray *titles = [NSMutableArray array];
+    for (NSString *key in keys) {
+        NSString *title = key;
+        for (NSDictionary *item in self.schema) if ([item[@"key"] isEqual:key] && item[@"title"]) title = item[@"title"];
+        [titles addObject:title];
+    }
+    return [titles componentsJoinedByString:@"、"];
+}
+
+- (void)showStatus:(NSString *)text failed:(BOOL)failed {
+    self.status.textColor = panelColor(failed ? PaletteDestructive : PaletteSecondary);
+    self.status.stringValue = text;
+}
+
+// Apply (panel-apply.h has the rules). A set the driver did not take, or
+// took differently, never replaces the draft: the edits stay for another try.
 - (void)apply:(id)sender {
     (void)sender;
     if (![self collect]) return;
+    ++self.applySerial;   // an earlier Apply's wait for storage ends
     AudioObjectID object = DSDACDriverObject();
     AudioObjectPropertyAddress address = {DSDACSettingsProperty, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    if (!object) {
+        [self showStatus:@"ドライバと通信できません。編集内容は残っています。" failed:YES];
+        return;
+    }
     // Send what was changed here since the driver's settings were read, over
     // the settings the driver holds now. They may have changed since: right
     // after Core Audio starts, the driver loads its stored settings after
     // this panel may have read the defaults, and another panel may have
-    // applied. The rest of this draft would put the old values back.
-    NSDictionary *current = readProperty(object, DSDACSettingsProperty);
-    NSMutableDictionary *proposed = [self.draft mutableCopy];
-    if (current && self.baseline) {
-        proposed = [DSDACSanitizeSettings(current, self.schema) mutableCopy];
-        for (NSString *key in self.draft)
-            if (![self.draft[key] isEqual:self.baseline[key]]) proposed[key] = self.draft[key];
+    // applied. The rest of this draft would put the old values back. (The
+    // read and the set are two calls: a set by another panel between them is
+    // seen below, for the items this panel meant.)
+    NSDictionary *read = readProperty(object, DSDACSettingsProperty);
+    NSDictionary *current = read ? DSDACSanitizeSettings(read, self.schema) : nil;
+    NSDictionary *proposed = DSDACApplyProposal(self.draft, self.baseline, current);
+    if (!proposed) {
+        [self showStatus:@"ドライバの現在の設定を読み取れなかったので、何も送っていません。編集内容は残っています。もう一度「適用」を押してください。" failed:YES];
+        return;
     }
     CFPropertyListRef value = (__bridge CFPropertyListRef)proposed;
-    OSStatus status = object ? AudioObjectSetPropertyData(object, &address, 0, NULL, sizeof value, &value) : -1;
-    NSDictionary *saved = status ? nil : readProperty(object, DSDACSettingsProperty);
-    const BOOL ok = [saved isEqual:proposed];
-    BOOL refreshed = NO;
-    if (saved) {
-        // From now on the draft starts from what the driver holds.
-        self.baseline = DSDACSanitizeSettings(saved, self.schema);
-        if (![self.baseline isEqual:self.draft]) {
-            self.draft = [self.baseline mutableCopy];
-            [self render];
-            refreshed = YES;
-        }
+    OSStatus status = AudioObjectSetPropertyData(object, &address, 0, NULL, sizeof value, &value);
+    NSDictionary *answer = status ? nil : readProperty(object, DSDACSettingsProperty);
+    if (!answer) {
+        [self showStatus:[NSString stringWithFormat:@"ドライバへの反映を確認できませんでした（%d）。編集内容は残っています。もう一度「適用」を押してください。", (int)status] failed:YES];
+        return;
     }
-    self.status.textColor = panelColor(ok ? PaletteSecondary : PaletteDestructive);
-    self.status.stringValue = !ok ?
-        [NSString stringWithFormat:@"ドライバへの保存を確認できませんでした（%d）。", (int)status] :
-        refreshed ? @"保存しました。変更していない項目はドライバの最新の設定を引き継ぎ、表示を更新しました。反映するには再生アプリが出力ストリームを開き直す必要があります。" :
-        @"保存しました。反映するには再生アプリが出力ストリームを開き直す必要があります。";
+    NSDictionary *held = DSDACSanitizeSettings(answer, self.schema);
+    NSArray<NSString *> *unconfirmed = DSDACApplyUnconfirmed(self.draft, self.baseline, held);
+    if (unconfirmed.count) {
+        [self showStatus:[NSString stringWithFormat:@"次の項目は、ドライバの値が編集内容と違います：%@。ほかの設定パネルが同時に変更した可能性があります。編集内容は残っています。もう一度「適用」を押すと、編集内容で上書きします。",
+                          [self titlesOf:unconfirmed]] failed:YES];
+        return;
+    }
+    // The driver holds every item meant here. From now on the draft starts
+    // from what it holds, with the items another panel changed.
+    const BOOL refreshed = ![held isEqual:self.draft];
+    self.baseline = held;
+    if (refreshed) {
+        self.draft = [held mutableCopy];
+        [self render];
+    }
+    // In use now; whether it is also in Core Audio's storage (and so still
+    // there after a restart) the driver reports a moment later.
+    NSDictionary *stats = readProperty(object, DSDACDiagnosticsProperty);
+    [self confirmSaveOf:[stats[@"SettingsGeneration"] unsignedLongLongValue] refreshed:refreshed serial:self.applySerial attempt:0];
+}
+
+// Waits, without holding the window up, for storage to report on the
+// settings just set: up to 3 s, asked every 100 ms.
+- (void)confirmSaveOf:(uint64_t)generation refreshed:(BOOL)refreshed serial:(NSUInteger)serial attempt:(unsigned)attempt {
+    if (serial != self.applySerial) return;
+    NSString *reopen = @"反映するには再生アプリが出力ストリームを開き直す必要があります。";
+    NSString *saved = refreshed ? [@"保存しました。変更していない項目はドライバの最新の設定を引き継ぎ、表示を更新しました。" stringByAppendingString:reopen] :
+                                  [@"保存しました。" stringByAppendingString:reopen];
+    const DSDACSaveResult result = DSDACSaveResultFor(readProperty(DSDACDriverObject(), DSDACDiagnosticsProperty), generation);
+    switch (result) {
+    case DSDACSaveUnknown:   // a driver before 0.3.30 does not report it
+    case DSDACSaveDone:
+        [self showStatus:saved failed:NO];
+        return;
+    case DSDACSaveFailed:
+        [self showStatus:@"設定はドライバに反映されましたが、保存できませんでした。このままでは、Mac を再起動すると元に戻ります。もう一度「適用」を押してください。" failed:YES];
+        return;
+    case DSDACSavePending:
+    case DSDACSaveWaitsLoad:
+        break;
+    }
+    if (attempt >= 30) {
+        if (result == DSDACSaveWaitsLoad)
+            [self showStatus:[@"設定はドライバに反映されました。保存は、ドライバが保存済みの設定を読み込んだあとに行われます。" stringByAppendingString:reopen] failed:NO];
+        else
+            [self showStatus:@"設定はドライバに反映されましたが、保存の完了を確認できませんでした。もう一度「適用」を押してください。" failed:YES];
+        return;
+    }
+    if (!attempt) [self showStatus:@"ドライバに反映しました。保存を確認しています…" failed:NO];
+    __weak typeof(self) weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        [weak confirmSaveOf:generation refreshed:refreshed serial:serial attempt:attempt + 1];
+    });
 }
 
 - (void)visibilityChanged:(NSNotification *)notification {
@@ -889,8 +958,11 @@ static NSDictionary *readProperty(AudioObjectID object, AudioObjectPropertySelec
     if (stats[@"FloorMs"]) {
         unsigned long long hal = [stats[@"HALGapFrames"] unsignedLongLongValue] + [stats[@"HALOverlapFrames"] unsignedLongLongValue];
         self.diagnostics.stringValue = [self.diagnostics.stringValue stringByAppendingFormat:
-            @"\n安全余裕 %.0f ms  ·  残量 %.0f ms  ·  HAL欠落・重複 %llu  ·  USB遅延 %@  ·  USBエラー %@",
-            [stats[@"FloorMs"] doubleValue], [stats[@"LevelMs"] doubleValue], hal, stats[@"TransportLate"], stats[@"TransportErrors"]];
+            @"\n安全余裕 %.0f ms  ·  残量 %@  ·  HAL欠落・重複 %llu  ·  USB遅延 %@  ·  USBエラー %@",
+            [stats[@"FloorMs"] doubleValue],
+            // Below zero: the driver could not give a value this time.
+            [stats[@"LevelMs"] doubleValue] < 0 ? @"—" : [NSString stringWithFormat:@"%.0f ms", [stats[@"LevelMs"] doubleValue]],
+            hal, stats[@"TransportLate"], stats[@"TransportErrors"]];
     }
     if ([stats[@"TruePeakEnabled"] boolValue]) {
         double truePeak = [stats[@"TruePeak"] doubleValue];

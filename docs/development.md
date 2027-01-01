@@ -8,7 +8,7 @@
 | --- | --- |
 | `make package` | インストーラ、設定パネル、診断ツール一式 |
 | `make check` | `make package` に加えてドライバの試験 |
-| `make tests` | ドライバの試験だけ（KORG のファイルが要らない） |
+| `make tests` | 試験だけ（KORG のファイルが要らない）。ドライバの模擬試験、設定パネルの適用の規則、`kit.sh`、`dsdac-diag collect` |
 | `make driver-panel` | 設定パネルと配布用 ZIP |
 | `make installer` | インストーラアプリと配布用 ZIP（KORG のファイルが要らない） |
 | `make site` | 紹介ページ（`build/site`） |
@@ -16,6 +16,10 @@
 `make check` は、両アーキテクチャ向けに作る試験（再生、再接続、DSP、変換フィルター、設定）について、Apple シリコンの Mac に Rosetta があれば Intel 側も実行する。
 
 ビルドは2段階に分かれる。`scripts/build-driver.sh` はドライバをコンパイルして `build/kit/DSDAC.driver` に置く。これには KORG のファームウェアが入っておらず、署名もない。`scripts/kit.sh` は、KORG の DMG からファームウェアを取り出し、ドライバに入れてアドホック署名し、インストーラを作る。`kit.sh` が使うのは、どの Mac にもある道具（`hdiutil`、`pkgutil`、`codesign`、`pkgbuild`、`productbuild` など）だけで、Command Line Tools は要らない。`make package` とインストーラアプリは、同じ `kit.sh` を使う。
+
+`pkgbuild` は、ファイルの拡張属性を `._` で始まる別ファイルとしてパッケージに入れる。`kit.sh` は先に `xattr -cr` で属性を消すが、消せない Mac がある（インターネットから取ったアプリが書いたファイルに macOS が付ける `com.apple.provenance` が、`xattr` で消えない環境を確認している）。その場合は、できたパッケージから `._` の項目だけを取り除く。ペイロード（cpio）を `tar` で項目ごとに写し、部品表（Bom）を `lsbom` と `mkbom` で作り直し、`PackageInfo` のファイル数を合わせて、`pkgutil --flatten` で閉じる。結果は、属性を消せた場合のパッケージと、項目、部品表、`PackageInfo` が一致する（`tests/kit.sh` が比べる）。最後に、できたパッケージを展開して、中身が署名済みのドライバと同じであること、署名が有効であることを確かめる。`kit.sh` の終了コードは、10（DMG を開けない）、11（ファームウェアがない）、12（パッケージを作れない、検査に通らない）、1（そのほか）。KORG の DMG を取り出せなかったときは、その場所を表示し、マウント先のある作業フォルダを消さずに残す。
+
+`tests/kit.sh` は、属性が消せない Mac、DMG を取り出せない Mac を、`DSDAC_KIT_TOOLS`（システムの道具の代役を置いたフォルダ。`kit.sh` が先に探す）で模擬する。KORG のファームウェアの代わりに、試験用のファイルを入れたドライバを使う。プロジェクトのフォルダに KORG の DMG があれば、DMG からインストーラまでの全工程も実行する。リリースの前に、DMG のある Mac で `make check` を実行して、これを通す。
 
 インストーラの版番号は `src/Info.plist` の `CFBundleShortVersionString` から取る。`scripts/kit.sh` は、パッケージに入れるドライバの拡張属性を消してから `pkgbuild` に渡し、できたパッケージに `._` で始まるファイルが 1 つでもあれば失敗する（`dist/DS-DAC-100.pkg` は置き換えない）。macOS はビルドで作ったファイルに `com.apple.provenance` を付け、`pkgbuild` はそれを `._` ファイルとして同梱する。拡張属性を復元しない環境に入れると、署名の対象でないファイルがバンドルに残る。`ditto --noextattr` や `COPYFILE_DISABLE=1` では消えない（macOS 27.3 で確認）。
 
@@ -59,7 +63,7 @@ libASPL は `build/libASPL.partial` に取得し、固定リビジョンをチ�
 
 `make installer` は `dist/DS-DAC-100 Installer.app` と `dist/DS-DAC-100-Installer.zip` を作る。アプリの中身は、ファームウェアのないドライバ（`Contents/Resources/DSDAC.driver`）と `kit.sh` で、KORG のものは入らない（入っていればビルドが失敗する）。利用者が KORG の DMG をドラッグすると、アプリは DMG を作業用フォルダへ写し、`kit.sh installer` でインストーラを作って開く。DMG をアプリのアイコンにドラッグしても同じ。
 
-`.github/workflows/installer.yml` は、GitHub 上で `make tests installer driver-panel` を実行する。手動で実行すると、2つの ZIP と `SHA256SUMS.txt` がその実行の成果物（artifact）になる。`v0.3.29` のような版のタグを push すると、同じものをリリースの下書きに付け、ビルド元の証明（attestation）を作る。タグが `src/Info.plist` の版と違えば失敗する。下書きは、内容を読んでから手で公開する。リリースノートの冒頭は `.github/release-notes-head.md`、変更点は `CHANGELOG.md` のその版の節から作る。
+`.github/workflows/installer.yml` は、GitHub 上で `make tests installer driver-panel` を実行する。プルリクエストでも実行する（読み取りだけの権限で、リリースは作らない）。ワークフローが使う Actions は、リリースのコミットに固定してある。新しい版に上げるときは、その変更点を読んでから、コミットと版の注記をいっしょに書き換える。手動で実行すると、2つの ZIP と `SHA256SUMS.txt` がその実行の成果物（artifact）になる。`v0.3.30` のような版のタグを push すると、同じものをリリースの下書きに付け、ビルド元の証明（attestation）を作る。タグが `src/Info.plist` の版と違えば失敗する。下書きは、内容を読んでから手で公開する。リリースノートの冒頭は `.github/release-notes-head.md`、変更点は `CHANGELOG.md` のその版の節から作る。
 
 アプリには Apple の署名がないので、ダウンロードした人の Mac では初回に Gatekeeper が止める。開き方は[インストール手順](install-guide.md#かんたんな方法)にある。
 
