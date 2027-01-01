@@ -9,12 +9,21 @@
 | `make package` | インストーラ、設定パネル、診断ツール一式 |
 | `make check` | `make package` に加えてドライバの試験 |
 | `make driver-panel` | 設定パネルと配布用 ZIP |
+| `make site` | 紹介ページ（`build/site`） |
 
 `make check` は、両アーキテクチャ向けに作る試験（再生、再接続、DSP、変換フィルター、メーター、設定）について、Apple シリコンの Mac に Rosetta があれば Intel 側も実行する。
 
 インストーラの版番号は `src/Info.plist` の `CFBundleShortVersionString` から取る。`scripts/package.sh` は、パッケージに入れるドライバの拡張属性を消してから `pkgbuild` に渡し、できたパッケージに `._` で始まるファイルが 1 つでもあれば失敗する（`dist/DS-DAC-100.pkg` は置き換えない）。macOS はビルドで作ったファイルに `com.apple.provenance` を付け、`pkgbuild` はそれを `._` ファイルとして同梱する。拡張属性を復元しない環境に入れると、署名の対象でないファイルがバンドルに残る。`ditto --noextattr` や `COPYFILE_DISABLE=1` では消えない（macOS 27.3 で確認）。
 
 libASPL は `build/libASPL.partial` に取得し、固定リビジョンをチェックアウトしてから `build/libASPL` へ移す。ビルドのたびに、リビジョンが固定のものであることと、ソースに変更がないことを確かめる。
+
+## 紹介ページ
+
+`site/build.py` が、日本語と英語の紹介ページ、`sitemap.xml`、検索エンジン向けの構造化データ（ソフトウェアの情報とよくある質問）を作る。文章はすべて `site/build.py` の `PAGES` にある。版番号は `src/Info.plist` から取る。`make site` で `build/site` に作り、`build/site/index.html` をブラウザで開いて確かめる。
+
+`main` に push すると、`.github/workflows/pages.yml` が GitHub Pages（https://daishin-sakuma.github.io/DS-DAC-100/）へ公開する。Google Search Console の所有権の確認は、「HTML タグ」の方法で出る値を `site/build.py` の `GOOGLE_SITE_VERIFICATION` に入れる。
+
+リンクを共有したときに出る画像は `site/og-ja.png` と `site/og-en.png`（1280×640）。README と紹介ページの画面写真は `docs/images/settings-panel-equalizer.png`。
 
 ## 開発用のツール
 

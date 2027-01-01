@@ -1,0 +1,32 @@
+name: 不具合の報告 / Bug report
+description: 音の途切れ、認識しない、ビルドの失敗など。 Dropouts, device not recognised, build failures.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 起きたこと / What happened
+      description: 何をしたときに、どうなったか。 / What you did and what happened.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS の版と CPU / macOS version and CPU
+      placeholder: "例 / e.g. Sequoia 15.5, Apple silicon"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ドライバの版 / Driver version
+      description: "`dist/dsdac-diag` の1行目 / first line of `dist/dsdac-diag`"
+  - type: textarea
+    id: logs
+    attributes:
+      label: 記録 / Logs
+      description: |
+        ビルドの失敗は、ターミナルの最後の20行ほどを貼ってください。音の途切れは、`dist/dsdac-diag collect --minutes 30` でできた `summary.md` の内容を貼ってください。ZIP には Mac の機種や設定、動いているアプリの名前、ログが入ります。公開の場所に載せる前に中身を確認してください。
+
+        For a build failure, paste the last 20 lines or so from Terminal. For dropouts, paste `summary.md` from `dist/dsdac-diag collect --minutes 30`. The ZIP contains your Mac model, settings, the names of running apps and logs, so look through it before posting it in public.
+      render: text

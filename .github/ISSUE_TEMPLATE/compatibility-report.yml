@@ -1,0 +1,58 @@
+name: 動作報告 / Compatibility report
+description: 動いた・動かなかった環境を教えてください。 Tell us where the driver worked or did not work.
+title: "動作報告: macOS ○○ / "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        確認できている環境は Apple シリコンと macOS 27.2.1 だけです。ほかの環境の結果は、動かなかった場合も含めて役に立ちます。日本語でも英語でも構いません。
+
+        Only macOS 27.2.1 on Apple silicon has been tested so far. Results from any other system help, including failures. English or Japanese is fine.
+  - type: dropdown
+    id: result
+    attributes:
+      label: 結果 / Result
+      options:
+        - 音が出た / Sound plays
+        - 出力の一覧に出るが、音が出ない / Appears as an output but no sound
+        - 出力の一覧に出ない / Does not appear as an output
+        - ビルドかインストールに失敗した / Build or install failed
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS の版 / macOS version
+      description: アップルメニュー →「この Mac について」 / Apple menu > About This Mac
+      placeholder: "例 / e.g. Sequoia 15.5"
+    validations:
+      required: true
+  - type: dropdown
+    id: cpu
+    attributes:
+      label: CPU
+      options:
+        - Apple シリコン / Apple silicon
+        - Intel
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 機種 / Device
+      description: DS-DAC-100 以外（DS-DAC-100m、DS-DAC-10）の場合は、「システム情報」→「USB」の製品 ID と製造元 ID も書いてください。 / For a DS-DAC-100m or DS-DAC-10, add the Product ID and Vendor ID from System Information > USB.
+      placeholder: "DS-DAC-100"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ドライバの版 / Driver version
+      description: "`dist/dsdac-diag` の1行目 / first line of `dist/dsdac-diag`"
+      placeholder: "0.3.28"
+  - type: textarea
+    id: notes
+    attributes:
+      label: 気づいたこと / Notes
+      description: 使ったアプリ、サンプルレート、途切れの有無、ターミナルに出たエラーなど。 / Apps used, sample rates, dropouts, errors shown in Terminal.

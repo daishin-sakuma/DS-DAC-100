@@ -1,0 +1,180 @@
+# Install guide: KORG DS-DAC-100 driver for macOS
+
+[日本語](install-guide.md) | **English**
+
+This guide goes from the first download to the first sound, one step at a time. It assumes no experience with the Terminal. Allow 30 minutes to an hour; most of that is waiting for downloads and automatic steps.
+
+This is an unofficial driver that makes the KORG DS-DAC-100 work on recent Macs. The program that runs inside the DS-DAC-100 (its firmware) belongs to KORG and cannot be redistributed, so there is no ready-made installer. Instead you build the installer on your own Mac from KORG's official file, then install it. It looks harder than it is: you collect three things and paste a few fixed commands.
+
+## What you need
+
+- A Mac running macOS 10.15 Catalina or later (Apple silicon or Intel)
+- A KORG DS-DAC-100 and a USB cable
+- An internet connection
+- The password you use to log in to the Mac (you will be asked for it a few times)
+
+---
+
+## Step 1: Open Terminal
+
+Terminal is an app for giving the Mac instructions as text. In this guide you only copy and paste fixed commands into it; you do not need to understand them.
+
+1. Click **Finder** in the Dock (the blue and white face).
+2. Click **Applications** in the sidebar of the Finder window.
+3. Find the **Utilities** folder and double-click it.
+4. Double-click **Terminal**.
+5. A window with only text opens. This is Terminal. Keep it open until you finish this guide.
+
+> If you do not see Applications in the sidebar, choose Go > Applications from the menu bar.
+
+### Using Terminal (three things to remember)
+
+- **Paste and run**: copy the text in a grey box in this guide, click the Terminal window, press **Command-V** to paste, then press **Return**.
+- **Typing a password**: when you see `Password:`, type your Mac login password and press Return. **Nothing appears on screen as you type**, not even dots, but the password is being entered. Type it to the end and press Return.
+- **Waiting**: a lot of text may scroll past. The command has finished when the text stops and the last line ends with your name and `%` (or `$`).
+
+---
+
+## Step 2: Install the Command Line Tools
+
+Building the installer needs a free set of tools from Apple. You only need to install them once.
+
+1. Paste this into Terminal and press Return.
+
+   ```
+   xcode-select --install
+   ```
+
+2. When a window says the command requires the command line developer tools, click **Install**.
+3. Click **Agree** on the licence window.
+4. The download and installation start. This can take 10 to 30 minutes. When it says the software was installed, click **Done**.
+
+> If Terminal answers that the tools are "already installed", go straight to the next step.
+
+---
+
+## Step 3: Download the driver's source code
+
+1. Open the latest release page: https://github.com/daishin-sakuma/DS-DAC-100/releases/latest
+2. Under **Assets** near the bottom of the page, click **Source code (zip)**.
+3. Unzip the downloaded file.
+   - **Safari** unzips it automatically. Your Downloads folder now holds a folder with a name like `DS-DAC-100-0.3.28`.
+   - With **Chrome and other browsers**, double-click `DS-DAC-100-0.3.28.zip` in the Downloads folder to get a folder of the same name.
+
+The rest of this guide calls this folder the **driver folder**. It is the right one if it contains files named `Makefile` and `README.md`.
+
+> The number in the folder name (0.3.28 here) depends on the version you downloaded.
+
+---
+
+## Step 4: Download KORG's official installer
+
+1. Open KORG's download page for the DS-DAC-100: https://www.korg.com/us/support/download/product/0/276/
+2. Download the macOS entry, **"AudioGate and USB Audio Device Setup for Mojave"**, version 4.5.2 (r4). The file is named **`AudioGate4_and_USBAudioDevice_Setup_r4.dmg`**. KORG shows its licence agreement on that page; read it before downloading.
+3. In Finder, **drag `AudioGate4_and_USBAudioDevice_Setup_r4.dmg` into the driver folder**, so that it sits next to `Makefile`.
+
+Three things matter here.
+
+- **Do not rename the file.** The build checks the name and the contents, and fails if the name differs.
+- **Do not open the file or run the installer inside it.** It only needs to be there. KORG's old driver does not work on recent macOS, so there is nothing to install from it.
+- If a disk icon or window opened by itself after the download, close the window and eject the disk (drag it to the Trash or click the ⏏ button). The file itself is still in your Downloads folder.
+
+---
+
+## Step 5: Go to the driver folder in Terminal
+
+This tells Terminal to work inside the driver folder.
+
+1. Type **`cd `** in Terminal: the letters `cd` followed by **one space**. Do not press Return yet.
+2. Drag **the driver folder itself** from Finder onto the Terminal window and drop it. Its location (something like `/Users/yourname/Downloads/DS-DAC-100-0.3.28`) is typed in for you.
+3. Press **Return**.
+
+No message means it worked. To check, paste this:
+
+```
+ls
+```
+
+If the list includes `Makefile`, `README.md` and `AudioGate4_and_USBAudioDevice_Setup_r4.dmg`, you are in the right place.
+
+---
+
+## Step 6: Build the installer
+
+Paste this into Terminal and press Return.
+
+```
+make package
+```
+
+`make package` tells the Mac to follow the recipe in the driver folder (`Makefile`). It compiles the driver, extracts the firmware from KORG's file and builds the installer, in that order.
+
+- It takes from a few minutes up to about 10. A lot of text scrolls past; that is normal. Leave it alone until it finishes.
+- The first build downloads one component from the internet.
+- It has finished when the text stops and the last line ends with your name and `%`.
+
+Check the result with:
+
+```
+open dist
+```
+
+Finder opens a folder named `dist`. If it contains **`DS-DAC-100.pkg`**, the build succeeded. That file is the driver installer.
+
+> If the last lines contain `Error` and there is no `DS-DAC-100.pkg`, see "If something goes wrong" below.
+
+---
+
+## Step 7: Install the driver
+
+1. In the `dist` folder from step 6, **double-click `DS-DAC-100.pkg`**.
+2. The installer opens. Click **Continue**, then **Install**.
+3. When asked, type your Mac login password and click **Install Software**.
+4. When it says the installation was successful, click **Close**.
+5. **Restart the Mac** (Apple menu > Restart).
+
+> Instead of restarting you can run `sudo killall coreaudiod` in Terminal (it asks for your password). If in doubt, restart.
+
+---
+
+## Step 8: Connect the DS-DAC-100 and play
+
+1. Connect the DS-DAC-100 to the Mac with the USB cable and wait a few seconds.
+2. Choose the DS-DAC-100 as the sound output.
+   - macOS 13 Ventura or later: Apple menu > **System Settings** > **Sound** > Output > **DS-DAC-100**.
+   - macOS 12 Monterey or earlier: Apple menu > **System Preferences** > **Sound** > Output > **DS-DAC-100**.
+3. Play some music. If you hear it from the headphones or speakers connected to the DS-DAC-100, you are done. **Set the volume with the knob on the front of the DS-DAC-100.**
+
+> If DS-DAC-100 is not in the list, unplug the USB cable, plug it in again and wait a few seconds. If it still does not appear, restart the Mac once more.
+
+### Checking the installed version (optional)
+
+In Terminal, while in the driver folder (step 5), paste and run:
+
+```
+dist/dsdac-diag
+```
+
+If the first line says **Driver 0.3.28** (the version you installed), the new driver is running.
+
+---
+
+## If something goes wrong
+
+| Message or symptom | Cause and fix |
+| --- | --- |
+| `xcrun: error: invalid active developer path` | The tools from step 2 are not installed. Repeat step 2. |
+| `hdiutil: attach failed` or `Required firmware image missing in DMG` | KORG's file is not in the driver folder, or it has a different name. Follow step 4: keep the name and put it next to `Makefile`. |
+| `make: *** No rule to make target` or `No such file or directory` | Terminal is not in the driver folder. Repeat step 5. |
+| Fetching libASPL fails | Check that you are online, then run `make package` again. |
+| You want to start over after a failed build | In the driver folder, run `rm -rf build dist/DS-DAC-100.pkg`, then run `make package` again. |
+| The sound drops out | In Terminal, in the driver folder, run `dist/dsdac-diag collect`. It creates a ZIP with diagnostics that you can attach to a bug report. The ZIP contains your Mac model, settings, the names of running apps and logs, so look through it before posting it in public. |
+
+Still stuck? Open an [issue](https://github.com/daishin-sakuma/DS-DAC-100/issues/new/choose) and paste the last 20 lines or so from Terminal.
+
+## Uninstall
+
+1. Under Sound, switch the output to something else, such as the Mac's built-in speakers.
+2. In Finder choose Go > Go to Folder…, type `/Library/Audio/Plug-Ins/HAL/` and press Return.
+3. In the folder that opens, move **`DSDAC.driver` and nothing else** to the Trash (type your password if asked).
+4. Restart the Mac.

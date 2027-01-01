@@ -1,16 +1,41 @@
-# KORG DS-DAC-100 用 macOS ドライバ
+# KORG DS-DAC-100 用 macOS ドライバ（非公式）
 
-DS-DAC-100 を「DS-DAC-100」というステレオ出力として Core Audio に登録する非公式ドライバ。システム音や音楽アプリから 24-bit PCM を再生できる。対応するサンプルレートは 44.1、48、88.2、96、176.4、192 kHz。
+**日本語** | [English](README.en.md)
 
-**English:** Unofficial macOS Core Audio driver for the KORG DS-DAC-100 USB DAC. KORG no longer supports the DS-DAC-100 on macOS Catalina or later. This driver registers the DAC as a stereo output and plays 24-bit PCM at 44.1 to 192 kHz. It comes with a settings panel (EQ, filters, USB transfer) and a diagnostics tool. You build the installer on your own Mac from KORG's official installer, because KORG's firmware cannot be redistributed. Verified on Apple silicon with macOS 27.2.1; other versions are untested. Not affiliated with or endorsed by KORG.
+[![最新版](https://img.shields.io/github/v/release/daishin-sakuma/DS-DAC-100?label=%E6%9C%80%E6%96%B0%E7%89%88)](https://github.com/daishin-sakuma/DS-DAC-100/releases/latest)
+![macOS 10.15 以降](https://img.shields.io/badge/macOS-10.15%20Catalina%20%E4%BB%A5%E9%99%8D-blue)
+![Apple シリコン / Intel](https://img.shields.io/badge/CPU-Apple%20%E3%82%B7%E3%83%AA%E3%82%B3%E3%83%B3%20%2F%20Intel-lightgrey)
+
+**macOS Catalina 以降で使えなくなった KORG DS-DAC-100 を、いまの Mac でもう一度使うための非公式ドライバです。** DS-DAC-100 を「DS-DAC-100」というステレオ出力として Core Audio に登録します。システム音や音楽アプリから 24-bit PCM を再生できます。対応するサンプルレートは 44.1、48、88.2、96、176.4、192 kHz です。無料で、ソースコードを公開しています。
+
+**English:** Unofficial macOS Core Audio driver for the KORG DS-DAC-100 USB DAC, which KORG no longer supports on macOS Catalina or later. Works as a normal sound output on Apple silicon and Intel Macs: 24-bit PCM at 44.1 to 192 kHz, with a settings panel (EQ, filters, USB transfer) and a diagnostics tool. See the [English README](README.en.md) and the [English install guide](docs/install-guide.en.md). Not affiliated with or endorsed by KORG.
+
+![DS-DAC-100 設定パネルのイコライザー画面](docs/images/settings-panel-equalizer.png)
 
 > **はじめての方へ**：Mac の操作に慣れていない方向けに、準備からインストール、音が出るまでの全工程を順番に説明した[インストール手順](docs/install-guide.md)があります。
 
-このリポジトリにあるのは、ドライバ、インストーラのビルド、設定パネル、診断ツール。版ごとの変更は[変更履歴](CHANGELOG.md)にある。0.3.27 の後、DSDAC Studio（直接再生プレーヤー）と DSF の直接再生ツールは別のリポジトリに移し、Audio Meter は削除した。Audio Meter の後継は無料の VU・ラウドネスメーター [Ballistics](https://ballistics-audio.vercel.app) で、ドライバが外部のメーターアプリへ渡す計測値も表示できる。
+## こんな方へ
+
+- Mac を買い替えたら、または macOS を更新したら、DS-DAC-100 が使えなくなった。
+- USB でつないでも、サウンド出力の一覧に DS-DAC-100 が出ない（認識しない）。
+- Apple シリコンの Mac で DS-DAC-100 を使いたい。
+- KORG の純正ドライバが Catalina 以降に対応していないので、代わりを探している。
+
+KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対象外](https://www.korg.com/jp/support/download/software/0/528/4476/) としています。DS-DAC-100 は USB の標準的なオーディオ機器（USB Audio Class）ではないため、つなぐだけでは macOS に認識されません。このドライバは、その間を埋めます。
+
+## できること
+
+- **ふつうのサウンド出力として使える**：「システム設定」→「サウンド」→「出力」で「DS-DAC-100」を選ぶと、ブラウザや音楽アプリの音がそのまま DAC から出ます。専用の再生アプリは要りません。
+- **24-bit PCM、44.1〜192 kHz**：レートは「Audio MIDI 設定」で切り替えます。
+- **Apple シリコンと Intel の両方に対応した共通バイナリ**：カーネル拡張は使いません。
+- **設定パネル**：ヘッドルーム、5バンドEQ、左右のレベル・極性・遅延、クロスフィード、補正FIR、SRC、ディザ、USB 転送の調整。
+- **診断ツール**：音が途切れたときに、原因を記録から調べられます。
+
+このリポジトリにあるのは、ドライバ、インストーラのビルド、設定パネル、診断ツールです。版ごとの変更は[変更履歴](CHANGELOG.md)にあります。0.3.27 の後、DSDAC Studio（直接再生プレーヤー）と DSF の直接再生ツールは別のリポジトリに移し、Audio Meter は削除しました。Audio Meter の後継は無料の VU・ラウドネスメーター [Ballistics](https://ballistics-audio.vercel.app) で、ドライバが外部のメーターアプリへ渡す計測値も表示できます。
 
 ## 対象 macOS
 
-KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対象外](https://www.korg.com/jp/support/download/software/0/528/4476/) としている。現行（0.3.28）のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
+現行（0.3.28）のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
 
 | macOS | 対象 CPU | 実機での確認 |
 | --- | --- | --- |
@@ -110,14 +135,65 @@ dist/dsdac-diag watch                  # その場でイベントと毎秒の統
 
 記録の内容と読み方は [再生診断の資料](docs/diagnostics.md) を参照してください。設定パネルの診断欄にも、安全余裕、リング残量、Core Audioの書き込みの欠落・重複、USBの遅延とエラーの件数を表示します。
 
+## よくある質問
+
+### macOS Catalina 以降の Mac で DS-DAC-100 は使えますか
+
+KORG の純正ドライバは使えません。このドライバを入れると、Mac のサウンド出力として使えます。Catalina 10.15 以降を対象に作っています。
+
+### Apple シリコンの Mac で動きますか
+
+動きます。Apple シリコンの Mac（macOS 27.2.1）で、実機の再生を確認しています。
+
+### Sonoma、Sequoia、Tahoe で動きますか
+
+対象に含めて作っていますが、実機では確認できていません（[対象 macOS](#対象-macos) の表）。確認できているのは macOS 27.2.1 だけです。動いた・動かなかった、どちらの報告も [Issue](https://github.com/daishin-sakuma/DS-DAC-100/issues/new/choose) で歓迎します。
+
+### DS-DAC-100m、DS-DAC-10 でも使えますか
+
+確認できていません。このドライバがつながるのは、USB の識別子が `0944:0207` の機器だけで、確認したのは DS-DAC-100 です。DS-DAC-100m や DS-DAC-10 をお持ちの方は、「システム情報」→「USB」に出る製品 ID と製造元 ID を [Issue](https://github.com/daishin-sakuma/DS-DAC-100/issues/new/choose) で教えてください。DS-DAC-10R と Nu I は、[KORG の現行のドライバ](https://www.korg.com/jp/support/download/software/0/528/4476/)の対象です。
+
+### DSD は再生できますか
+
+このドライバが DAC へ送るのは PCM です。DSD のファイルは、再生アプリで PCM に変換して再生してください。DSD のネイティブ再生には対応していません。
+
+### AudioGate は必要ですか
+
+要りません。Mac のサウンド出力を使うアプリなら、どれでも使えます。KORG の古いドライバをインストールする必要もありません。
+
+### なぜ完成品のインストーラを配っていないのですか
+
+DS-DAC-100 は、つなぐたびに Mac からファームウェアを受け取って動きます。このファームウェアは KORG のもので、再配布できません。そのため、KORG の公式インストーラを自分で入手し、手元の Mac でインストーラを作る方式にしています。手順は[インストール手順](docs/install-guide.md)にあり、ターミナルに貼り付けるコマンドは数行です。
+
+### 無料ですか。Mac に何を入れますか
+
+無料です。入るのは `/Library/Audio/Plug-Ins/HAL/DSDAC.driver` の1つだけです。カーネル拡張は入れません。元に戻すときは、このファイルを消して再起動します（[取り外し](#取り外し)）。
+
+### KORG の公式のソフトウェアですか
+
+いいえ。KORG とは関係のない個人が作った、非公式のドライバです。KORG のサポート対象ではありません。このドライバについて KORG に問い合わせないでください。
+
+### 音が途切れます
+
+[途切れたときの診断](#途切れたときの診断)の手順で記録を取り、[Issue](https://github.com/daishin-sakuma/DS-DAC-100/issues/new/choose) で知らせてください。
+
+## 動作報告のお願い
+
+確認できている環境は、Apple シリコンと macOS 27.2.1 の1つだけです。ほかの macOS や Intel の Mac で試した方は、結果を [Issue](https://github.com/daishin-sakuma/DS-DAC-100/issues/new/choose) の「動作報告」で教えてください。動かなかった報告も役に立ちます。
+
 ## 資料
 
 | 資料 | 内容 |
 | --- | --- |
-| [インストール手順](docs/install-guide.md) | はじめての方向けの、準備から音が出るまでの全工程 |
+| [インストール手順](docs/install-guide.md) | はじめての方向けの、準備から音が出るまでの全工程（[English](docs/install-guide.en.md)） |
 | [設定パネル](docs/settings-panel.md) | `DS-DAC-100 Settings.app` の使い方 |
 | [USB 転送設定](docs/usb-transfer.md) | パッケージに同梱する転送設定（`Transfer.plist`） |
 | [再生診断](docs/diagnostics.md) | `dsdac-diag` の記録の内容と読み方 |
 | [検証記録](docs/driver-verification.md) | 動作環境ごとの確認と、拡張機能の検証 |
 | [開発者向けの資料](docs/development.md) | make のターゲット、開発用のツール、ソースの構成、配布 |
 | [変更履歴](CHANGELOG.md) | 版ごとの変更 |
+| [紹介ページ](https://daishin-sakuma.github.io/DS-DAC-100/) | このドライバの概要（[English](https://daishin-sakuma.github.io/DS-DAC-100/en/)） |
+
+---
+
+KORG、DS-DAC、AudioGate は株式会社コルグの商標または登録商標です。このプロジェクトは株式会社コルグとは関係がなく、同社の承認や支援を受けていません。

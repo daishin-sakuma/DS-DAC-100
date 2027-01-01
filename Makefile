@@ -98,3 +98,8 @@ driver-panel: build/dsdac-settings
 build/dsdac-settings: src/driver-panel.m src/panel-theme.m src/panel-theme.h src/panel-controls.m src/panel-controls.h src/panel-equalizer.m src/panel-equalizer.h src/driver-client.m src/driver-client.h src/driver-settings.m src/driver-settings.h src/driver-dsp.c src/driver-dsp.h src/pcm24.h src/vu-meter.c src/vu-meter.h
 	@mkdir -p build
 	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio -framework CoreText -framework Accelerate $(filter %.m %.c,$^) -o $@
+
+# The project web page (published by .github/workflows/pages.yml).
+.PHONY: site
+site:
+	python3 site/build.py build/site
