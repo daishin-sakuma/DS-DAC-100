@@ -95,7 +95,7 @@ PAGES = {
         ],
         "footer": [
             "<a href=\"%(repo)s\">GitHub</a> · <a href=\"%(repo)s/blob/main/docs/install-guide.md\">インストール手順</a> · <a href=\"%(repo)s/blob/main/CHANGELOG.md\">変更履歴</a> · <a href=\"%(repo)s/issues\">不具合・動作の報告</a>",
-            "音を針とバーで見たい方へ：無料の VU・ラウドネスメーター <a href=\"https://ballistics-audio.vercel.app\">Ballistics</a> は、このドライバの計測値も表示できます。",
+            "音を針とバーで見たい方へ：無料の VU・ラウドネスメーター <a href=\"https://ballistics-audio.vercel.app\">Ballistics</a> もあります。",
             "KORG、DS-DAC、AudioGate は株式会社コルグの商標または登録商標です。このプロジェクトは株式会社コルグとは関係がなく、同社の承認や支援を受けていません。",
         ],
     },
@@ -170,7 +170,7 @@ PAGES = {
         ],
         "footer": [
             "<a href=\"%(repo)s/blob/main/README.en.md\">GitHub</a> · <a href=\"%(repo)s/blob/main/docs/install-guide.en.md\">Install guide</a> · <a href=\"%(repo)s/blob/main/CHANGELOG.md\">Change log (Japanese)</a> · <a href=\"%(repo)s/issues\">Issues and compatibility reports</a>",
-            "Like watching needles and bars? <a href=\"https://ballistics-audio.vercel.app\">Ballistics</a>, a free VU and loudness meter, can show this driver's measurements.",
+            "Like watching needles and bars? Try <a href=\"https://ballistics-audio.vercel.app\">Ballistics</a>, a free VU and loudness meter.",
             "KORG, DS-DAC and AudioGate are trademarks or registered trademarks of KORG Inc. This project is not affiliated with, endorsed by or supported by KORG Inc.",
         ],
     },

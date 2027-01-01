@@ -11,7 +11,7 @@
 | `make driver-panel` | 設定パネルと配布用 ZIP |
 | `make site` | 紹介ページ（`build/site`） |
 
-`make check` は、両アーキテクチャ向けに作る試験（再生、再接続、DSP、変換フィルター、メーター、設定）について、Apple シリコンの Mac に Rosetta があれば Intel 側も実行する。
+`make check` は、両アーキテクチャ向けに作る試験（再生、再接続、DSP、変換フィルター、設定）について、Apple シリコンの Mac に Rosetta があれば Intel 側も実行する。
 
 インストーラの版番号は `src/Info.plist` の `CFBundleShortVersionString` から取る。`scripts/package.sh` は、パッケージに入れるドライバの拡張属性を消してから `pkgbuild` に渡し、できたパッケージに `._` で始まるファイルが 1 つでもあれば失敗する（`dist/DS-DAC-100.pkg` は置き換えない）。macOS はビルドで作ったファイルに `com.apple.provenance` を付け、`pkgbuild` はそれを `._` ファイルとして同梱する。拡張属性を復元しない環境に入れると、署名の対象でないファイルがバンドルに残る。`ditto --noextattr` や `COPYFILE_DISABLE=1` では消えない（macOS 27.3 で確認）。
 
@@ -38,13 +38,13 @@ libASPL は `build/libASPL.partial` に取得し、固定リビジョンをチ�
 | ファイル | 役割 |
 | --- | --- |
 | `src/driver.mm` | HAL プラグインの入口。以下のヘッダを1つの翻訳単位にまとめる |
-| `src/driver-output.h` | 出力デバイスの処理。スレッド（HAL の IO・制御、USB 送信、メーター、診断、保存）の持ち主 |
+| `src/driver-output.h` | 出力デバイスの処理。スレッド（HAL の IO・制御、USB 送信、診断、保存）の持ち主 |
 | `src/driver-ring.h`、`driver-resampler.h`、`driver-timeline.h` | リングバッファ、サンプリングレート変換、Core Audio の時刻 |
 | `src/driver-stream-config.h`、`driver-store.h` | 設定からストリームの構成を作る処理、設定と学習値の保存 |
 | `src/driver-transport.h`、`driver-presence.h` | USB 送信スレッドの開始・再接続、DAC の接続監視 |
-| `src/driver-meter.h`、`driver-publisher.h` | 外部メーター向けの計測値、診断の記録と公開 |
+| `src/driver-publisher.h`、`driver-diagnostics.h` | 診断の記録と公開 |
 | `src/playback.m`、`src/usb.m` | USB の isochronous 転送、DAC の起動と制御 |
-| `src/driver-dsp.c`、`src/pcm-dsp.c`、`src/monitor-meter.c`、`src/vu-meter.c` | DSP、変換フィルター、メーターの計算 |
+| `src/driver-dsp.c`、`src/pcm-dsp.c` | DSP（True Peak の推定を含む）、変換フィルター |
 | `src/driver-panel.m` と `src/panel-*.m`、`src/diag.m`、`src/driver-client.m` | 設定パネル、`dsdac-diag`、ドライバのプロパティを読む共通処理 |
 
 ドライバのソース一覧は `scripts/driver-sources.mk` にあり、`Makefile` と `scripts/build-driver.sh` が共有する。

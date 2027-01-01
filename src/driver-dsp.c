@@ -6,6 +6,38 @@
 
 static double gain(double db) { return pow(10,db/20); }
 
+// The true-peak estimate. The waveform between two samples is reconstructed
+// at the quarter points with a Blackman-windowed sinc, each phase scaled to
+// unity gain at DC.
+static void peakKernel(double kernel[DSDACPeakPhases-1][DSDACPeakTaps]) {
+    for (unsigned phase=1;phase<DSDACPeakPhases;++phase) {
+        double sum=0, *taps=kernel[phase-1];
+        for (unsigned k=0;k<DSDACPeakTaps;++k) {
+            double x=(double)k-(DSDACPeakTaps/2-1)-phase/(double)DSDACPeakPhases;
+            double angle=2*M_PI*x/DSDACPeakTaps;
+            taps[k]=(.42+.5*cos(angle)+.08*cos(2*angle))*sin(M_PI*x)/(M_PI*x);
+            sum+=taps[k];
+        }
+        for (unsigned k=0;k<DSDACPeakTaps;++k) taps[k]/=sum;
+    }
+}
+
+// The largest magnitude of `sample` and of the points reconstructed around
+// the middle of the history, which trail it by half the taps.
+static double reconstructedPeak(DriverPeakHistory *state,const double kernel[DSDACPeakPhases-1][DSDACPeakTaps],double sample) {
+    if (!isfinite(sample)) sample=0;
+    state->history[state->next]=state->history[state->next+DSDACPeakTaps]=sample;
+    state->next=(state->next+1)%DSDACPeakTaps;
+    const double *history=state->history+state->next;
+    double peak=fmax(fabs(sample),fabs(history[DSDACPeakTaps/2-1]));
+    for (unsigned phase=1;phase<DSDACPeakPhases;++phase) {
+        double value=0;
+        for (unsigned k=0;k<DSDACPeakTaps;++k) value+=history[k]*kernel[phase-1][k];
+        peak=fmax(peak,fabs(value));
+    }
+    return peak;
+}
+
 DriverBiquad driverEQFilter(unsigned type,unsigned channel,double hz,double db,double q,double rate) {
     // Without a rate, a frequency or a Q there is no filter to design (the
     // coefficients would not be numbers): the signal passes unchanged.
@@ -102,7 +134,7 @@ void driverDSPInit(DriverDSP *d,DriverDSPSettings p,unsigned rate) {
     d->delays[1]=(unsigned)fmin(DSDACDelayCapacity-1,round(rate*p.rightDelayMs/1000));
     d->scale=p.bits==16 ? 32768 : 8388608;
     d->rng=0xe275a31d;
-    if (p.truePeak) d->peakCalibration=vuCalibration(rate);
+    if (p.truePeak) peakKernel(d->peakKernel);
     if (p.dcHz) addFilter(d,DSDACFilterHighPass,0,p.dcHz,0,.707);
     if (p.deemphasis) {
         // Bilinear transform of (1+s*15 us)/(1+s*50 us).
@@ -200,7 +232,7 @@ void driverDSPRender(DriverDSP *d,float *samples,unsigned frames) {
             }
             samples[2*i+c]=(float)x[c];
             if (p->truePeak) {
-                double observed=reconstructedPeak(&d->peakHistory[c],&d->peakCalibration,pcm24Sample(samples[2*i+c])/8388608.0);
+                double observed=reconstructedPeak(&d->peakHistory[c],d->peakKernel,pcm24Sample(samples[2*i+c])/8388608.0);
                 d->truePeak=fmax(d->truePeak,observed);
             }
         }

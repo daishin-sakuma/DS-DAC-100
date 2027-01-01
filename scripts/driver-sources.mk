@@ -10,4 +10,4 @@ DRIVER_TRANSPORT = usb playback
 # Objective-C
 DRIVER_OBJC = driver-settings
 # C
-DRIVER_C = driver-dsp pcm-dsp vu-meter monitor-meter
+DRIVER_C = driver-dsp pcm-dsp

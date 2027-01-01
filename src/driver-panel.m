@@ -247,12 +247,26 @@ static NSDictionary *readProperty(AudioObjectID object, AudioObjectPropertySelec
     return layout;
 }
 
+// The About window, with the licences of this app, its font and its icons
+// (Licenses.txt, put together by the Makefile).
+- (void)showAbout:(id)sender {
+    NSURL *url = [NSBundle.mainBundle URLForResource:@"Licenses" withExtension:@"txt"];
+    NSString *text = url ? [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:NULL] : nil;
+    NSDictionary *attributes = @{NSFontAttributeName: [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightRegular],
+                                 NSForegroundColorAttributeName: NSColor.labelColor};
+    NSAttributedString *credits = [[NSAttributedString alloc] initWithString:text ?: @"" attributes:attributes];
+    [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionCredits: credits}];
+}
+
 - (void)installMenu {
     NSMenu *menu = [NSMenu new];
     NSMenuItem *app = [NSMenuItem new], *edit = [NSMenuItem new];
     [menu addItem:app];
     [menu addItem:edit];
     app.submenu = [[NSMenu alloc] initWithTitle:@"DS-DAC-100"];
+    NSMenuItem *about = [app.submenu addItemWithTitle:@"DS-DAC-100設定パネルについて" action:@selector(showAbout:) keyEquivalent:@""];
+    about.target = self;
+    [app.submenu addItem:NSMenuItem.separatorItem];
     [app.submenu addItemWithTitle:@"終了" action:@selector(terminate:) keyEquivalent:@"q"];
     edit.submenu = [[NSMenu alloc] initWithTitle:@"編集"];
     [edit.submenu addItemWithTitle:@"カット" action:@selector(cut:) keyEquivalent:@"x"];

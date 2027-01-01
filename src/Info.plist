@@ -22,7 +22,7 @@
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.28</string>
+	<string>0.3.29</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleSupportedPlatforms</key>
@@ -30,7 +30,7 @@
 		<string>MacOSX</string>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>32</string>
+	<string>33</string>
 	<key>CFPlugInFactories</key>
 	<dict>
 		<key>056AA7AD-7EA9-48C6-8351-61D603B7EBA5</key>
@@ -44,7 +44,7 @@
 		</array>
 	</dict>
 	<key>NSHumanReadableCopyright</key>
-	<string>Independent DS-DAC driver; libASPL attribution included in Resources.</string>
+	<string>Copyright © 2026-2027 Daishin Sakuma. MIT License. Not affiliated with KORG Inc. The licences, with libASPL's, are in Resources/Licenses.</string>
 	<key>NSPrincipalClass</key>
 	<string></string>
 	<key>sandboxSafe</key>

@@ -58,12 +58,12 @@ Building the installer needs a free set of tools from Apple. You only need to in
 1. Open the latest release page: https://github.com/daishin-sakuma/DS-DAC-100/releases/latest
 2. Under **Assets** near the bottom of the page, click **Source code (zip)**.
 3. Unzip the downloaded file.
-   - **Safari** unzips it automatically. Your Downloads folder now holds a folder with a name like `DS-DAC-100-0.3.28`.
-   - With **Chrome and other browsers**, double-click `DS-DAC-100-0.3.28.zip` in the Downloads folder to get a folder of the same name.
+   - **Safari** unzips it automatically. Your Downloads folder now holds a folder with a name like `DS-DAC-100-0.3.29`.
+   - With **Chrome and other browsers**, double-click `DS-DAC-100-0.3.29.zip` in the Downloads folder to get a folder of the same name.
 
 The rest of this guide calls this folder the **driver folder**. It is the right one if it contains files named `Makefile` and `README.md`.
 
-> The number in the folder name (0.3.28 here) depends on the version you downloaded.
+> The number in the folder name (0.3.29 here) depends on the version you downloaded.
 
 ---
 
@@ -86,7 +86,7 @@ Three things matter here.
 This tells Terminal to work inside the driver folder.
 
 1. Type **`cd `** in Terminal: the letters `cd` followed by **one space**. Do not press Return yet.
-2. Drag **the driver folder itself** from Finder onto the Terminal window and drop it. Its location (something like `/Users/yourname/Downloads/DS-DAC-100-0.3.28`) is typed in for you.
+2. Drag **the driver folder itself** from Finder onto the Terminal window and drop it. Its location (something like `/Users/yourname/Downloads/DS-DAC-100-0.3.29`) is typed in for you.
 3. Press **Return**.
 
 No message means it worked. To check, paste this:
@@ -155,7 +155,7 @@ In Terminal, while in the driver folder (step 5), paste and run:
 dist/dsdac-diag
 ```
 
-If the first line says **Driver 0.3.28** (the version you installed), the new driver is running.
+If the first line says **Driver 0.3.29** (the version you installed), the new driver is running.
 
 ---
 

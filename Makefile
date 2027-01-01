@@ -17,7 +17,7 @@ TRANSPORT = $(patsubst %,src/%.m,$(DRIVER_TRANSPORT)) src/playback.h src/transfe
 # Unit tests of the C sources, built for both architectures.
 UNIT = xcrun clang $(ARCHS) -O3 -Wall -Wextra -Werror
 # The tests built for both architectures: make check runs their Intel slices too.
-UNIVERSAL_TESTS = test-playback test-reconnect test-driver-dsp test-pcm-dsp test-vu-meter test-monitor-meter test-driver-settings
+UNIVERSAL_TESTS = test-playback test-reconnect test-driver-dsp test-pcm-dsp test-driver-settings
 all: build/probe build/bootstrap build/test-stream build/dsdac-diag
 
 build/probe: src/probe.m src/playback.h
@@ -60,17 +60,13 @@ check: package
 	xcrun clang++ -std=c++17 -O2 -Wall -Wextra -Werror tests/input-watch.cpp -o build/test-input-watch
 	build/test-input-watch
 	$(OBJC) $(USB) tests/playback.m -o build/test-playback
-	xcrun clang++ -std=c++17 -fobjc-arc $(ARCHS) -Ibuild/libASPL/include tests/reconnect.mm $(DRIVER_OBJS) $(USB) -framework CoreAudio -framework Accelerate -o build/test-reconnect
+	xcrun clang++ -std=c++17 -fobjc-arc $(ARCHS) -Ibuild/libASPL/include tests/reconnect.mm $(DRIVER_OBJS) $(USB) -framework CoreAudio -o build/test-reconnect
 	build/test-playback
 	build/test-reconnect
-	$(UNIT) tests/driver-dsp.c src/driver-dsp.c src/vu-meter.c -framework Accelerate -o build/test-driver-dsp
+	$(UNIT) tests/driver-dsp.c src/driver-dsp.c -o build/test-driver-dsp
 	build/test-driver-dsp
 	$(UNIT) tests/pcm-dsp.c src/pcm-dsp.c -o build/test-pcm-dsp
 	build/test-pcm-dsp
-	$(UNIT) tests/vu-meter.c src/vu-meter.c -framework Accelerate -o build/test-vu-meter
-	build/test-vu-meter
-	$(UNIT) tests/monitor-meter.c src/monitor-meter.c src/vu-meter.c -framework Accelerate -o build/test-monitor-meter
-	build/test-monitor-meter
 	$(OBJC) -framework Foundation -framework CoreAudio tests/driver-settings.m src/driver-settings.m -o build/test-driver-settings
 	build/test-driver-settings
 	# The Intel slices too, under Rosetta on Apple silicon when it is installed:
@@ -86,18 +82,22 @@ driver-panel: build/dsdac-settings
 	mkdir -p "$(PANEL)/Contents/MacOS" "$(PANEL)/Contents/Resources"
 	cp src/DriverPanel.plist "$(PANEL)/Contents/Info.plist"
 	cp config/DriverSettings.plist assets/SettingsIcon.icns "$(PANEL)/Contents/Resources/"
-	@rm -rf "$(PANEL)/Contents/Resources/ZenKakuGothicNew"
 	ditto assets/NotoSansJP "$(PANEL)/Contents/Resources/NotoSansJP"
 	ditto assets/Heroicons "$(PANEL)/Contents/Resources/Heroicons"
+	# What the About window shows: this project's licence, then the font's and the icons'.
+	{ cat LICENSE; \
+	  printf '\n\n%s\n\n' '---- Noto Sans JP (the text in this app): SIL Open Font License 1.1 ----'; cat assets/NotoSansJP/OFL.txt; \
+	  printf '\n\n%s\n\n' '---- Heroicons (the icons in this app): MIT License ----'; cat assets/Heroicons/LICENSE.txt; \
+	} > "$(PANEL)/Contents/Resources/Licenses.txt"
 	cp build/dsdac-settings "$(PANEL)/Contents/MacOS/"
 	xattr -cr "$(PANEL)"
 	codesign --force --sign - "$(PANEL)"
 	codesign --verify --strict --all-architectures "$(PANEL)"
 	ditto -c -k --sequesterRsrc --keepParent "$(PANEL)" dist/DS-DAC-100-Settings.zip
 
-build/dsdac-settings: src/driver-panel.m src/panel-theme.m src/panel-theme.h src/panel-controls.m src/panel-controls.h src/panel-equalizer.m src/panel-equalizer.h src/driver-client.m src/driver-client.h src/driver-settings.m src/driver-settings.h src/driver-dsp.c src/driver-dsp.h src/pcm24.h src/vu-meter.c src/vu-meter.h
+build/dsdac-settings: src/driver-panel.m src/panel-theme.m src/panel-theme.h src/panel-controls.m src/panel-controls.h src/panel-equalizer.m src/panel-equalizer.h src/driver-client.m src/driver-client.h src/driver-settings.m src/driver-settings.h src/driver-dsp.c src/driver-dsp.h src/pcm24.h
 	@mkdir -p build
-	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio -framework CoreText -framework Accelerate $(filter %.m %.c,$^) -o $@
+	$(OBJC) -Wno-deprecated-declarations -framework AppKit -framework CoreAudio -framework CoreText $(filter %.m %.c,$^) -o $@
 
 # The project web page (published by .github/workflows/pages.yml).
 .PHONY: site

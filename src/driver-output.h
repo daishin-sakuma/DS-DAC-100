@@ -4,16 +4,15 @@
 //
 //   HAL IO thread      OnWriteMixedOutput: writes the ring (PlaybackRing::write)
 //   HAL control/property threads
-//                      OnStartIO, OnStopIO, settings, diagnostics, meter reads
+//                      OnStartIO, OnStopIO, settings, diagnostics
 //   USB worker         StreamWorker: runs the transport (playback.m) at
 //                      real-time priority. Only the render chain it calls
-//                      for each packet (ring read, DSP, meter feed) is
+//                      for each packet (ring read, DSP) is
 //                      real-time safe: no locks, allocation, Objective-C or
 //                      logging. The rest of the worker is not: the transport
 //                      loop uses Objective-C and logs failures; started()
 //                      takes the worker's lock, and a reconnect journals,
 //                      logs and waits.
-//   meter thread       MeterPublisher: analyses what was sent ('dcvu')
 //   publisher thread   DiagnosticsPublisher: log lines, history ('dcdg', 'dcdx')
 //   storage queue      SettingsStore: writes to Core Audio's storage
 //   presence monitor   PresenceMonitor (driver-presence.h): loads storage,
@@ -23,7 +22,6 @@
 #import <Foundation/Foundation.h>
 #include "driver-diagnostics.h"
 #include "driver-dsp.h"
-#include "driver-meter.h"
 #include "driver-publisher.h"
 #include "driver-ring.h"
 #include "driver-store.h"
@@ -51,13 +49,11 @@ public:
                       offsetof(Output,counters_)<offsetof(Output,publisher_),
                       "declare journal_, window_ and counters_ before ring_, and ring_ and worker_ before publisher_");
 #pragma clang diagnostic pop
-        meter_.start();
         publisher_.start();
     }
     ~Output() override {
         OnStopIO();
         worker_.joinStuck();
-        meter_.stop();
         publisher_.stop();
     }
     void configure(std::shared_ptr<aspl::Storage> storage,NSBundle *bundle) {
@@ -169,11 +165,6 @@ public:
         }
     }
 
-    // --- Meter ('dcvu').
-    CFPropertyListRef copyMeter() { return meter_.copy(worker_.active(),ring_.outputRate()); }
-    // Ballistics' RESET: the integrated loudness, the peak maxima and the lamp history.
-    void requestLoudnessReset() { meter_.requestReset(); }
-
     // --- Streams. HAL's control thread.
     OSStatus OnStartIO() override {
         OnStopIO();
@@ -197,7 +188,6 @@ public:
         ring_.restartClock();
         if (!ring_.configureResampler(config)) return kAudioHardwareUnspecifiedError;
         driverDSPInit(&dsp_,signalSettings(settings),config.outputRate);
-        meter_.streamStarted(config.outputRate);
         counters_.reset(dsp_.settings.truePeak);
         ring_.empty();
         sessionStart_=[NSDate date].timeIntervalSince1970;
@@ -257,8 +247,6 @@ public:
     void seedClock(double drift) { ring_.seedClock(drift); clockSeeded_=true; }
     void setTimeouts(std::chrono::milliseconds start,std::chrono::milliseconds stop) { worker_.setTimeouts(start,stop); }
     void setStartRetry(std::chrono::milliseconds window) { worker_.setStartRetry(window); }
-    uint64_t meterPasses() const { return meter_.passes(); }
-    bool meterDenormalsSafe() const { return meter_.denormalsSafe(); }
 
 private:
     // The diagnostics property's format (docs/diagnostics.md).
@@ -287,7 +275,6 @@ private:
     void reconnecting(unsigned attempt,int result) override {
         ++counters_.reconnects;
         journal_.post(DSDACEventReconnect,attempt,result,0);
-        meter_.restart();
     }
     static int running(void *context) { return static_cast<Output *>(context)->worker_.running(); }
     static void started(void *context,int ok) {
@@ -298,7 +285,6 @@ private:
         auto *self=static_cast<Output *>(context);
         self->ring_.read(samples,frames);
         driverDSPRender(&self->dsp_,samples,frames);
-        self->meter_.feed(samples,frames);
         self->counters_.clips.store(self->dsp_.clips,std::memory_order_relaxed);
         self->counters_.truePeak.store(self->dsp_.truePeak,std::memory_order_relaxed);
         self->counters_.peak.store(self->dsp_.peak,std::memory_order_relaxed);
@@ -340,7 +326,6 @@ private:
     StreamCounters counters_;
     PlaybackRing ring_{journal_,window_,counters_};
     DriverDSP dsp_{};   // USB worker (set up by OnStartIO before it starts)
-    MeterPublisher meter_;
     StreamWorker worker_;
     DiagnosticsPublisher publisher_{journal_,window_,{worker_.active(),ring_.inputRate(),ring_.floorMicros(),
                                                       ring_.clockRateValue(),counters_.bufferRecoveries}};

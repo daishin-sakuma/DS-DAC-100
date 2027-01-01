@@ -3,11 +3,7 @@
 using namespace std::chrono_literals;
 static std::atomic<bool> connected{false}, resumed{false};
 static std::atomic<unsigned> probes{0}, attempts{0};
-static bool meterTest=false, manualTest=false;
-// Meter test: the USB worker stops rendering while held, renders without a
-// pause while spinning; renders counts its calls.
-static std::atomic<bool> holdRender{false}, spinRender{false};
-static std::atomic<unsigned> renders{0};
+static bool manualTest=false;
 // Busy DAC: the first `busyStarts` attempts fail as if another process held
 // the USB device; later ones play like manualTest.
 static std::atomic<int> busyStarts{0}, busyCalls{0};
@@ -35,15 +31,6 @@ extern "C" int playDAC(const char *, unsigned, DACRender render, DACRunning runn
         manualContext=context;
         started(context,1);
         while (running(context)) std::this_thread::sleep_for(1ms);
-        return 0;
-    }
-    if (meterTest) {
-        started(context,1);
-        while (running(context)) {
-            float stereo[48]={};
-            if (!holdRender) { render(context,stereo,24); ++renders; }
-            if (!spinRender) std::this_thread::sleep_for(1ms);
-        }
         return 0;
     }
     ++attempts;
@@ -126,19 +113,6 @@ template<class Predicate> static void await(Predicate predicate) {
 int main() { @autoreleasepool {
     auto device=std::make_shared<Device>(std::make_shared<aspl::Context>(),aspl::DeviceParameters{});
     Output output(device,"",simulatedPresence);
-    // Loaded but idle (no stream, no meter app): the meter thread sleeps
-    // instead of waking the audio server every few milliseconds (it used to
-    // pass every 5 ms, 60 to 200 times a second).
-    {
-        std::this_thread::sleep_for(300ms);
-        const uint64_t before=output.meterPasses();
-        std::this_thread::sleep_for(1500ms);
-        const uint64_t idle=output.meterPasses()-before;
-        std::printf("idle driver: %llu meter passes in 1.5 s\n",(unsigned long long)idle);
-        assert(idle<=3);
-        // Its filters run with subnormals flushed on Intel (denormals.h).
-        assert(output.meterDenormalsSafe());
-    }
     assert(output.OnStartIO()==noErr);
     await([]{ return probes>=2; });
     assert(attempts==1);
@@ -150,98 +124,6 @@ int main() { @autoreleasepool {
     await([]{return probes>=4;});
     output.OnStopIO();
     assert(attempts==2);
-
-    meterTest=true;
-    assert(output.OnStartIO()==noErr);
-    NSDictionary *initial=CFBridgingRelease(output.copyMeter());
-    assert(![initial[@"Signal"] boolValue]);
-    float tone[4096*2];
-    for (unsigned i=0;i<4096;++i) {
-        tone[2*i]=(i%2 ? -.98f : .98f);
-        tone[2*i+1]=0;
-    }
-    output.OnWriteMixedOutput({},0,0,tone,sizeof tone);
-    await([&] {
-        NSDictionary *reading=CFBridgingRelease(output.copyMeter());
-        return [reading[@"Signal"] boolValue] && [reading[@"SamplePeak"] unsignedIntValue]==1 &&
-            [reading[@"LevelLeft"] intValue]>-10 && [reading[@"LevelRight"] intValue]<=-600;
-    });
-    // A pause in reading of 0.6 s, shorter than the meter thread's idle wait,
-    // that the USB worker notices only after the meter thread's last pass (it
-    // renders in bursts), and that ends before the meter thread runs again
-    // (here the worker spins, so it starts measuring again at once): nothing
-    // was measured during the pause, so the meters start over from rest and
-    // read as stopped until the next pass, not as they stood before it.
-    double toneTime=4096;
-    for (unsigned chunk=0;chunk<8;++chunk,toneTime+=4096) output.OnWriteMixedOutput({},0,toneTime,tone,sizeof tone);
-    std::this_thread::sleep_for(300ms);   // the needle rises on the tone
-    {
-        const int steady=[CFBridgingRelease(output.copyMeter())[@"Left"] intValue];
-        holdRender=true;
-        std::this_thread::sleep_for(600ms);
-        const unsigned rendered=renders;
-        spinRender=true;
-        holdRender=false;
-        await([&] { return renders>rendered+50; });   // the worker sees that nobody reads
-        NSDictionary *back=CFBridgingRelease(output.copyMeter());
-        holdRender=true;
-        spinRender=false;
-        assert(![back[@"Running"] boolValue]);
-        int after=0;
-        await([&] {
-            NSDictionary *reading=CFBridgingRelease(output.copyMeter());
-            after=[reading[@"Left"] intValue];
-            return [reading[@"Running"] boolValue];
-        });
-        std::printf("meter after a pause in reading: VU %d -> %d tenths\n",steady,after);
-        assert(after<steady-100);
-        holdRender=false;
-    }
-    // Enough programme for an integrated loudness (four 100 ms blocks).
-    for (unsigned chunk=0;chunk<12;++chunk,toneTime+=4096) output.OnWriteMixedOutput({},0,toneTime,tone,sizeof tone);
-    int integrated=MonitorLevelFloor, measured=0;
-    await([&] {
-        NSDictionary *reading=CFBridgingRelease(output.copyMeter());
-        integrated=[reading[@"Integrated"] intValue];
-        measured=[reading[@"MeasuredTime"] intValue];
-        return integrated>MonitorLevelFloor && [reading[@"MaxSamplePeak"] intValue]>-10;
-    });
-    {
-        // VU in hundredths alongside the tenths, and the time measured.
-        NSDictionary *reading=CFBridgingRelease(output.copyMeter());
-        const int tenths=[reading[@"Left"] intValue], hundredths=[reading[@"LeftHundredths"] intValue];
-        assert(reading[@"LeftHundredths"] && reading[@"RightHundredths"] && std::abs(10*tenths-hundredths)<=5);
-        assert(hundredths>=-20000 && hundredths<=10000);
-        assert(measured>0 && [reading[@"MeasuredTime"] intValue]>=measured);
-        measured=[reading[@"MeasuredTime"] intValue];
-    }
-    output.OnStopIO();
-    NSDictionary *stopped=CFBridgingRelease(output.copyMeter());
-    assert(![stopped[@"Running"] boolValue]);
-    // Playback resumes at the same rate (a new IO start after a pause): the
-    // integrated loudness and the peak maximum carry on until Ballistics
-    // asks for a RESET; only the short windows start over.
-    assert(output.OnStartIO()==noErr);
-    {
-        NSDictionary *resumed=CFBridgingRelease(output.copyMeter());
-        assert([resumed[@"Integrated"] intValue]==integrated);
-        assert([resumed[@"MeasuredTime"] intValue]>=measured);   // kept across the restart
-        assert([resumed[@"Momentary"] intValue]==MonitorLevelFloor && [resumed[@"MaxSamplePeak"] intValue]>-10);
-        output.OnWriteMixedOutput({},0,0,tone,sizeof tone);
-        await([&] {
-            NSDictionary *reading=CFBridgingRelease(output.copyMeter());
-            return [reading[@"Running"] boolValue] && [reading[@"Signal"] boolValue];
-        });
-        std::this_thread::sleep_for(50ms);
-        NSDictionary *running=CFBridgingRelease(output.copyMeter());
-        assert([running[@"Integrated"] intValue]>MonitorLevelFloor && [running[@"MaxSamplePeak"] intValue]>-10);
-        output.requestLoudnessReset();
-        NSDictionary *reset=CFBridgingRelease(output.copyMeter());
-        assert([reset[@"Integrated"] intValue]==MonitorLevelFloor && [reset[@"MaxSamplePeak"] intValue]==MonitorLevelFloor);
-        assert(!reset[@"MeasuredTime"] && !reset[@"LoudnessRange"]);
-    }
-    output.OnStopIO();
-    meterTest=false;
 
     // Ring timing, fault recording and the diagnostics property.
     manualTest=true;

@@ -484,7 +484,7 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
     uint64_t readyFrame=0;
     uint64_t checked=0;   // batches whose completion has been checked, in order
     uint64_t enqueued=0;  // batches handed to USB, in order
-    // The render callbacks run the DSP and meters on this thread (see denormals.h).
+    // The render callbacks run the DSP on this thread (see denormals.h).
     const unsigned floatingPoint=denormalsFlushBegin();
     for (uint64_t j=0;ok && running(ctx);++j) @autoreleasepool {
         // The first `slots` batches go out at once; each later one when the DAC

@@ -10,7 +10,6 @@
 //   driver-clock.h          the clock correction and the adaptive floor
 //   driver-stream-config.h  what a stream plays with, from the settings
 //   driver-transport.h      the USB worker running playback.m
-//   driver-meter.h          the 'dcvu' meter and its thread
 //   driver-publisher.h      diagnostics: log lines, history, clients
 //   driver-diagnostics.h    the journal and per-second window the real-time threads write
 //   driver-store.h          settings and learned values in Core Audio's storage
@@ -25,8 +24,9 @@
 
 namespace {
 std::shared_ptr<aspl::Driver> createDriver() {
-    // libASPL traces every property call to the unified log by default. Meter
-    // polling would then log hundreds of lines per second from the audio process.
+    // libASPL traces every property call to the unified log by default. The
+    // settings panel and dsdac-diag poll the diagnostics, which would fill the
+    // log from the audio process.
     auto context=std::make_shared<aspl::Context>(std::make_shared<aspl::Tracer>(aspl::Tracer::Mode::Noop));
     aspl::DeviceParameters p;
     p.Name="DS-DAC-100";
@@ -50,7 +50,7 @@ std::shared_ptr<aspl::Driver> createDriver() {
     auto plugin=std::make_shared<aspl::Plugin>(context);
     auto driver=std::make_shared<aspl::Driver>(context,plugin);
     handler->configure(driver->GetStorage(),bundle);
-    // The custom properties (driver-settings.h): settings, diagnostics, meter.
+    // The custom properties (driver-settings.h): settings and diagnostics.
     auto settingsGetter=[handler]() -> CFPropertyListRef { return handler->copySettings(); };
     auto settingsSetter=[handler](CFPropertyListRef settings) { handler->setSettings(settings); };
     auto diagnostics=[handler]() -> CFPropertyListRef { return handler->copyDiagnostics(false); };
@@ -59,11 +59,6 @@ std::shared_ptr<aspl::Driver> createDriver() {
         std::function<void(CFPropertyListRef)>(settingsSetter));
     plugin->RegisterCustomProperty(DSDACDiagnosticsProperty,diagnostics);
     plugin->RegisterCustomProperty(DSDACDiagnosticsDetailProperty,detail);
-    plugin->RegisterCustomProperty(DSDACMonitorProperty,
-        std::function<CFPropertyListRef()>([handler] { return handler->copyMeter(); }),
-        std::function<void(CFPropertyListRef)>([handler](CFPropertyListRef value) {
-            if (value && CFEqual(value,kCFBooleanTrue)) handler->requestLoudnessReset();
-        }));
     driver->SetDriverHandler(std::make_shared<PresenceMonitor>(plugin,device,path ? path.fileSystemRepresentation : ""));
     return driver;
 }

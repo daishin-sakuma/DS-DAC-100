@@ -31,7 +31,7 @@ KORG's release notes say that the DS-DAC driver is [no longer supported on macOS
 
 ## Supported macOS versions
 
-The current installer (0.3.28) is a universal package built for the following systems.
+The current installer (0.3.29) is a universal package built for the following systems.
 
 | macOS | CPU | Tested on real hardware |
 | --- | --- | --- |
@@ -172,6 +172,12 @@ The ZIP contains your Mac model, settings, the names of running apps and logs. L
 | [Developer notes](docs/development.md) | Japanese | Make targets, tools, source layout, distribution |
 
 Issues and pull requests are welcome in English or Japanese.
+
+## License
+
+The source code and documentation in this repository are under the [MIT License](LICENSE). libASPL (MIT), which is linked into the driver, and the settings panel's font Noto Sans JP (SIL Open Font License) and icons from Heroicons (MIT) keep their own licences. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists the copyright holders, where each licence text is, and which texts the built products carry.
+
+KORG's firmware is not in this repository and is not covered by the MIT License. The installer you build (`dist/DS-DAC-100.pkg`) contains KORG's firmware, so do not redistribute it.
 
 ---
 

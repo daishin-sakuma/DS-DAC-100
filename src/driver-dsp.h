@@ -1,9 +1,11 @@
 #pragma once
 
 #include <stdint.h>
-#include "vu-meter.h"
 
 enum { DSDACFilterCount=5, DSDACDelayCapacity=4096, DSDACFIRCapacity=128 };
+// The true-peak estimate reconstructs the waveform at three points between
+// every two samples, each from DSDACPeakTaps samples.
+enum { DSDACPeakTaps=24, DSDACPeakPhases=4 };
 enum { DSDACFilterNone, DSDACFilterPeak, DSDACFilterLowShelf, DSDACFilterHighShelf,
        DSDACFilterHighPass, DSDACFilterLowPass, DSDACFilterNotch };
 
@@ -25,6 +27,11 @@ typedef struct {
 } DriverBiquad;
 
 typedef struct {
+    unsigned next;
+    double history[2*DSDACPeakTaps];   // each sample twice, so a read never wraps
+} DriverPeakHistory;
+
+typedef struct {
     DriverDSPSettings settings;
     DriverBiquad filters[DSDACFilterCount+2];
     float delay[2][DSDACDelayCapacity];
@@ -36,8 +43,8 @@ typedef struct {
     uint32_t rng;
     uint64_t clips;
     double peak,truePeak;
-    VUCalibration peakCalibration;
-    PCMReconstruction peakHistory[2];
+    double peakKernel[DSDACPeakPhases-1][DSDACPeakTaps];
+    DriverPeakHistory peakHistory[2];
 } DriverDSP;
 
 #ifdef __cplusplus

@@ -31,11 +31,11 @@ KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対�
 - **設定パネル**：ヘッドルーム、5バンドEQ、左右のレベル・極性・遅延、クロスフィード、補正FIR、SRC、ディザ、USB 転送の調整。
 - **診断ツール**：音が途切れたときに、原因を記録から調べられます。
 
-このリポジトリにあるのは、ドライバ、インストーラのビルド、設定パネル、診断ツールです。版ごとの変更は[変更履歴](CHANGELOG.md)にあります。0.3.27 の後、DSDAC Studio（直接再生プレーヤー）と DSF の直接再生ツールは別のリポジトリに移し、Audio Meter は削除しました。Audio Meter の後継は無料の VU・ラウドネスメーター [Ballistics](https://ballistics-audio.vercel.app) で、ドライバが外部のメーターアプリへ渡す計測値も表示できます。
+このリポジトリにあるのは、ドライバ、インストーラのビルド、設定パネル、診断ツールです。版ごとの変更は[変更履歴](CHANGELOG.md)にあります。0.3.27 の後、DSDAC Studio（直接再生プレーヤー）と DSF の直接再生ツールは別のリポジトリに移し、Audio Meter は削除しました。Audio Meter の後継は、無料の VU・ラウドネスメーター [Ballistics](https://ballistics-audio.vercel.app) です。0.3.29 で、外部のメーターアプリへ計測値を渡す機能をドライバから外しました。
 
 ## 対象 macOS
 
-現行（0.3.28）のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
+現行（0.3.29）のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
 
 | macOS | 対象 CPU | 実機での確認 |
 | --- | --- | --- |
@@ -90,7 +90,7 @@ Command Line Tools は Big Sur 11 以降に入る版（macOS 13.1 SDK 以降）�
 4. 必要なら試験を実行する。
 
    ```sh
-   make check          # ドライバのクロック、再生、再接続、DSP、設定、メーターの模擬試験
+   make check          # ドライバのクロック、再生、再接続、DSP、設定の模擬試験
    ```
 
    実機をつながなくても実行できる。Intel の Mac では x86_64 版だけを試験する。
@@ -193,6 +193,12 @@ DS-DAC-100 は、つなぐたびに Mac からファームウェアを受け取�
 | [開発者向けの資料](docs/development.md) | make のターゲット、開発用のツール、ソースの構成、配布 |
 | [変更履歴](CHANGELOG.md) | 版ごとの変更 |
 | [紹介ページ](https://daishin-sakuma.github.io/DS-DAC-100/) | このドライバの概要（[English](https://daishin-sakuma.github.io/DS-DAC-100/en/)） |
+
+## ライセンス
+
+このリポジトリのソースコードと資料は [MIT ライセンス](LICENSE)です。ドライバにリンクする libASPL（MIT）、設定パネルのフォント Noto Sans JP（SIL Open Font License）とアイコン Heroicons（MIT）は、それぞれのライセンスに従います。著作権者、ライセンス文の場所、ビルドしたものに入るライセンス文は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にまとめています。
+
+KORG のファームウェアは、このリポジトリに含まれず、MIT ライセンスの対象でもありません。ビルドしたインストーラ（`dist/DS-DAC-100.pkg`）には KORG のファームウェアが入るので、再配布しないでください。
 
 ---
 

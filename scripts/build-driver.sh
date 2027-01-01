@@ -61,7 +61,7 @@ done
 # longer supported; the driver still supports it, so that one stays a warning.
 xcrun clang++ -O2 -std=c++17 -fobjc-arc "${warn[@]}" -Wno-error=#warnings "${arch[@]}" -isystem "$lib/include" -c src/driver.mm -o build/obj/dac_entry.o
 objects+=(build/obj/dac_entry.o)
-xcrun clang++ -bundle "${arch[@]}" "${objects[@]}" -framework Foundation -framework IOKit -framework IOUSBHost -framework CoreAudio -framework Accelerate -o "$d/MacOS/DSDAC"
+xcrun clang++ -bundle "${arch[@]}" "${objects[@]}" -framework Foundation -framework IOKit -framework IOUSBHost -framework CoreAudio -o "$d/MacOS/DSDAC"
 cp src/Info.plist "$d/"
 cp config/DriverSettings.plist "$d/Resources/"
 cp build/resources/KORGUA "$d/Resources/"
@@ -71,7 +71,12 @@ if [[ -n ${DSDAC_TRANSFER_SETTINGS:-} ]]; then
 elif [[ -f "$d/Resources/Transfer.plist" ]]; then
     unlink "$d/Resources/Transfer.plist"
 fi
-cp "$lib"/LICENSE* "$d/Resources/"
+# The licences that go with the binary: this project's and libASPL's (linked in).
+rm -rf "$d/Resources/Licenses"
+rm -f "$d/Resources"/LICENSE*
+mkdir "$d/Resources/Licenses"
+cp LICENSE "$d/Resources/Licenses/DS-DAC-100.txt"
+for f in "$lib"/LICENSE*; do cp "$f" "$d/Resources/Licenses/libASPL-${f##*/}.txt"; done
 # Sources from a downloaded ZIP carry quarantine and other attributes; keep
 # them out of the bundle and the installer payload.
 xattr -cr build/DSDAC.driver
