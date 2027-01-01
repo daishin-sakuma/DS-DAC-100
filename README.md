@@ -183,6 +183,8 @@ DS-DAC-100 は、つなぐたびに Mac からファームウェアを受け取�
 
 確認できている環境は、Apple シリコンと macOS 27.2.1 の1つだけです。ほかの macOS や Intel の Mac で試した方は、結果を [Issue](https://github.com/daishin-sakuma/DS-DAC-100/issues/new/choose) の「動作報告」で教えてください。動かなかった報告も役に立ちます。
 
+インストールや使い方の質問は、[Discussions](https://github.com/daishin-sakuma/DS-DAC-100/discussions) の「Q&A」に書いてください。日本語でも英語でも構いません。
+
 ## 資料
 
 | 資料 | 内容 |
