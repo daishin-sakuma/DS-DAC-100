@@ -155,7 +155,10 @@ BOOL eqFilterHasGain(NSInteger type) {
     NSRect plot = self.plot;
     double x = fmin(1, fmax(0, (point.x-NSMinX(plot))/NSWidth(plot)));
     double gain = fmin(18, fmax(-18, 54*(point.y-NSMinY(plot))/NSHeight(plot)-36));
-    self.move(_draggedBand, round(20*pow(2000,x)), round(gain*10)/10);
+    // Not past where the filter can be at this rate (driverEQFilter holds it
+    // at 0.475 of the rate): the node would leave the curve's peak behind.
+    double highest = self.rate > 0 ? fmin(40000, floor(self.rate*.475)) : 40000;
+    self.move(_draggedBand, fmin(highest, round(20*pow(2000,x))), round(gain*10)/10);
 }
 - (void)mouseUp:(NSEvent *)event {
     (void)event;

@@ -44,6 +44,10 @@ typedef struct {
 static Faults faults;
 static BOOL inBatches(unsigned batch,unsigned from,unsigned to) { return from && batch>=from && batch<to; }
 static _Atomic int pendingTransfers;   // isochronous transfers not completed yet
+// Control commands sent, in all and after a pipe was aborted (the transfers
+// had timed out); alternate settings selected after an abort.
+static _Atomic unsigned commandsSent, commandsAfterAbort, settingsAfterAbort;
+static _Atomic bool pipesAborted;
 static uint8_t lastOpcode, lastSequence;
 typedef void (^Completion)(IOReturn);
 @interface FakeBus : NSObject
@@ -59,7 +63,11 @@ typedef void (^Completion)(IOReturn);
     (void)time;
     return (uint64_t)((mach_absolute_time()-busStart)/busTicksPerMs);
 }
-- (BOOL)selectAlternateSetting:(NSUInteger)setting error:(NSError **)error { (void)setting; (void)error; return YES; }
+- (BOOL)selectAlternateSetting:(NSUInteger)setting error:(NSError **)error {
+    (void)setting; (void)error;
+    if (pipesAborted) ++settingsAfterAbort;
+    return YES;
+}
 - (IOUSBHostPipe *)copyPipeWithAddress:(NSUInteger)address error:(NSError **)error {
     (void)error;
     FakeBus *pipe=[FakeBus new];
@@ -70,6 +78,7 @@ typedef void (^Completion)(IOReturn);
 - (void)destroy {}
 - (BOOL)abortWithOption:(IOUSBHostAbortOption)option error:(NSError **)error {
     (void)option; (void)error;
+    pipesAborted=true;
     NSArray<Completion> *held;
     @synchronized (self) { held=[self.held copy]; [self.held removeAllObjects]; }
     for (Completion complete in held) complete(kIOReturnAborted);
@@ -80,6 +89,8 @@ typedef void (^Completion)(IOReturn);
     (void)timeout; (void)error;
     uint8_t *p=data.mutableBytes;
     if (self.address==1) {   // command out
+        ++commandsSent;
+        if (pipesAborted) ++commandsAfterAbort;
         lastOpcode=p[2];
         lastSequence=p[3];
         completion(kIOReturnSuccess,data.length);
@@ -186,6 +197,8 @@ static void *runStream(void *context) {
 static Stream stream(unsigned iterations,unsigned failing,unsigned hold,unsigned delayMs,unsigned timeoutMs) {
     Stream result={.iterations=iterations};
     outTransfers=0;
+    commandsSent=commandsAfterAbort=settingsAfterAbort=0;
+    pipesAborted=false;
     failingOutTransfer=failing;
     holdFromTransfer=hold;
     completionDelayMs=delayMs;
@@ -238,6 +251,9 @@ int main(void) { @autoreleasepool {
         // in a batch checked while streaming, in the last batch (checked when
         // the stream stops), and among several batches still in flight then.
         Stream checked=stream(16,10,0,0,1000), last=stream(16,16,0,0,1000), inFlight=stream(16,15,0,30,1000);
+        // A stream that stops normally mutes the DAC and stops its runtime.
+        const unsigned normalCommands=commandsSent;
+        assert(normalCommands>=2 && !pipesAborted);
         for (unsigned i=0;i<3;++i) {
             const Stream s=i==0 ? checked : i==1 ? last : inFlight;
             assert(s.started && s.frameErrors==1 && s.timeouts==0 && s.stopResult==1);
@@ -257,6 +273,11 @@ int main(void) { @autoreleasepool {
         const double waited=(mach_absolute_time()-t0)/busTicksPerMs;
         assert(hung.timeouts==1 && hung.stopResult==100+2 && pendingTransfers==0);
         assert(waited<1000);
+        // After the timeout nothing more is asked of the DAC: it answers no
+        // command either, and each would wait out a timeout of its own while
+        // the driver's StopIO waits for this thread. (This bus answers at
+        // once, so the commands are counted, not timed.)
+        assert(pipesAborted && commandsAfterAbort==0 && settingsAfterAbort==0 && commandsSent<normalCommands);
         // Real-time scheduling is reported as granted only where it took
         // effect: on the driver's own thread and on Studio's playback thread,
         // not on a dispatch worker thread, which accepts the request but keeps

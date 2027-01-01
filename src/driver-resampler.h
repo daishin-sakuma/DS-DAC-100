@@ -6,6 +6,7 @@
 //
 // Part of the driver's single translation unit (driver.mm): internal linkage.
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 extern "C" {
@@ -60,6 +61,11 @@ public:
         index_+=frames;
         history_.advance(frames);
     }
+    // How many input frames must lie between the read position and `head`
+    // for render() to make `frames` output frames: the taps ahead of the last
+    // frame's anchor, and the frames the position moves by (its fraction can
+    // carry one more).
+    unsigned needed(unsigned frames) const { return (unsigned)anchor_+2+(unsigned)std::ceil(frames*step_); }
     // Up to `frames` output frames from the ring's frames before `head`.
     // Returns how many it made: it stops where the kernel would read past head.
     unsigned render(const float *ring,unsigned head,float *samples,unsigned frames) {

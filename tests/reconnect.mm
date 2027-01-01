@@ -11,7 +11,8 @@ static std::atomic<unsigned> renders{0};
 // Busy DAC: the first `busyStarts` attempts fail as if another process held
 // the USB device; later ones play like manualTest.
 static std::atomic<int> busyStarts{0}, busyCalls{0};
-static std::atomic<bool> hangTest{false}, hangRelease{false};
+// hangStarted: the hanging DAC reports its start first.
+static std::atomic<bool> hangTest{false}, hangRelease{false}, hangStarted{false};
 static DACRender manualRender;
 static DACStarted manualStarted;
 static void *manualContext;
@@ -19,8 +20,9 @@ static bool simulatedPresence() { ++probes; return connected; }
 extern "C" int playDAC(const char *, unsigned, DACRender render, DACRunning running,
                        DACStarted started, void *context) {
     if (hangTest) {
-        // A DAC that never answers: no start report, and the call does not
-        // return until released, whatever running() says.
+        // A DAC that never answers: no start report (unless hangStarted), and
+        // the call does not return until released, whatever running() says.
+        if (hangStarted) started(context,1);
         while (!hangRelease) std::this_thread::sleep_for(1ms);
         return 1;
     }
@@ -271,15 +273,28 @@ int main() { @autoreleasepool {
     assert([after[@"BufferRecoveries"] intValue]==1);
     assert([after[@"FloorMs"] doubleValue]>20.5);  // floor raised after the underrun
     assert([afterNames containsObject:@"underrun"] && [afterNames containsObject:@"floor-changed"]);
-    assert([after[@"History"] count]>=1 && [after[@"DiagnosticsVersion"] intValue]==2);
-    unsigned writes=0, reads=0;
-    for (NSDictionary *second in after[@"History"]) {
-        assert(second[@"MinLevelMs"] && second[@"MaxWriteGapMs"] && second[@"MaxLoopGapMs"]);
-        writes+=[second[@"Writes"] unsignedIntValue];
-        reads+=[second[@"Reads"] unsignedIntValue];
+    assert([after[@"DiagnosticsVersion"] intValue]==2);
+    // Reading the detail does not end the second being measured: a reader
+    // that polls it (dsdac-diag watch) once cut every second short and pushed
+    // the history out. Only the publisher thread, once a second, adds one.
+    {
+        const NSUInteger seconds=[diagnosticsOf(output)[@"History"] count];
+        for (int i=0;i<50;++i) diagnosticsOf(output);
+        assert([diagnosticsOf(output)[@"History"] count]<=seconds+1);
     }
-    assert(writes>=5 && reads>=401);  // history also holds the earlier sessions
     output.OnStopIO();
+    // The end of the stream adds what was measured since the last second.
+    {
+        NSDictionary *ended=diagnosticsOf(output);
+        assert([ended[@"History"] count]>=1);
+        unsigned writes=0, reads=0;
+        for (NSDictionary *second in ended[@"History"]) {
+            assert(second[@"MinLevelMs"] && second[@"MaxWriteGapMs"] && second[@"MaxLoopGapMs"]);
+            writes+=[second[@"Writes"] unsignedIntValue];
+            reads+=[second[@"Reads"] unsignedIntValue];
+        }
+        assert(writes>=5 && reads>=401);  // history also holds the earlier sessions
+    }
 
     // HAL repeats whole blocks it already sent (starts 0, 512, 0, 512, 1024):
     // the repeats are dropped entirely and the audio comes out once, in order.
@@ -639,11 +654,76 @@ int main() { @autoreleasepool {
         assert(std::fabs([d[@"FloorMs"] doubleValue]-37)<.01 && [d[@"BufferRecoveries"] intValue]==0);
     }
     output.OnStopIO();
+
+    // After the ring ran dry, HAL comes back late with a short block: the
+    // read position trails HAL's "now" by more than the target, but the ring
+    // holds less than one read. The refill must not end on that: it would run
+    // dry within the same read, counted as a second underrun and widening the
+    // floor again for nothing. It ends once the ring holds what a read takes.
+    assert(output.OnStartIO()==noErr);
+    {
+        const int64_t mark=newestEvent(diagnosticsOf(output));
+        std::vector<float> chunk(2*4096,.25f), sink(2*64);
+        auto count=[&](NSString *name) { return eventsSince(diagnosticsOf(output),mark,name).count; };
+        fakeTicks=0;
+        output.publishAnchor(0,0,1);                        // one tick a frame
+        output.OnWriteMixedOutput({},0,0,chunk.data(),4096*8);
+        fakeTicks=4000;
+        for (unsigned i=0;i<200 && !count(@"underrun");++i) manualRender(manualContext,sink.data(),64);
+        assert(count(@"underrun")==1 && count(@"initial-fill")==1);
+        const NSUInteger floors=count(@"floor-changed");
+        output.OnWriteMixedOutput({},0,4096,chunk.data(),32*8);   // 32 frames, late
+        fakeTicks=4096+3528;                                // HAL's now: 80 ms past them
+        for (unsigned i=0;i<3;++i) {
+            sink.assign(2*64,1);
+            manualRender(manualContext,sink.data(),64);
+            assert(sink[0]==0 && sink[127]==0);             // still filling
+        }
+        assert(count(@"underrun")==1 && count(@"recovered")==0 && count(@"floor-changed")==floors);
+        output.OnWriteMixedOutput({},0,4128,chunk.data(),4096*8);
+        manualRender(manualContext,sink.data(),64);
+        assert(sink[127]>0);                                // plays again
+        // The old frames are skipped, down to the target lag.
+        NSDictionary *d=diagnosticsOf(output);
+        NSArray *aligns=eventsSince(d,mark,@"align");
+        assert(count(@"underrun")==1 && count(@"recovered")==1 && count(@"floor-changed")==floors);
+        assert(aligns.count==2 && [aligns[1][@"A"] intValue]==[aligns[1][@"B"] intValue]-[aligns[1][@"C"] intValue]);
+        assert(std::fabs([d[@"LagMs"] doubleValue]-[d[@"RefillTargetMs"] doubleValue])<2);
+    }
+    output.OnStopIO();
+    // A HAL sample time that is not a number is taken as following the last
+    // block. Passed on, it would become the write position's time: the lag
+    // read against it is no number either, and the clock is steered on it.
+    assert(output.OnStartIO()==noErr);
+    {
+        const int64_t mark=newestEvent(diagnosticsOf(output));
+        std::vector<float> chunk(2*2048,.25f), sink(2*64);
+        fakeTicks=0;
+        output.publishAnchor(0,0,1);
+        output.OnWriteMixedOutput({},0,0,chunk.data(),2048*8);
+        output.OnWriteMixedOutput({},0,2048,chunk.data(),2048*8);
+        fakeTicks=3600;
+        manualRender(manualContext,sink.data(),64);
+        assert(sink[127]>0);
+        output.OnWriteMixedOutput({},0,std::nan(""),chunk.data(),2048*8);
+        for (unsigned i=0;i<8;++i,fakeTicks+=64) manualRender(manualContext,sink.data(),64);
+        NSDictionary *d=diagnosticsOf(output);
+        assert(sink[127]==.25f && std::isfinite([d[@"LagMs"] doubleValue]) && std::isfinite([d[@"ClockPPM"] doubleValue]));
+        assert(std::fabs([d[@"LagMs"] doubleValue]-[d[@"RefillTargetMs"] doubleValue])<5);
+        // The block after it follows on: no gap, no overlap.
+        output.OnWriteMixedOutput({},0,6144,chunk.data(),2048*8);
+        manualRender(manualContext,sink.data(),64);
+        d=diagnosticsOf(output);
+        assert(std::isfinite([d[@"LagMs"] doubleValue]) && eventsSince(d,mark,@"underrun").count==0);
+        assert(eventsSince(d,mark,@"hal-gap").count==0 && eventsSince(d,mark,@"hal-resync").count==0 &&
+               eventsSince(d,mark,@"hal-overlap").count==0);
+    }
+    output.OnStopIO();
     output.setHostClock(mach_absolute_time);
     manualTest=false;
 
     // A DAC that hangs in USB must not hold HAL's control thread: start gives
-    // up after its timeout, stop sets the worker aside, and further starts are
+    // up after its timeout and sets the worker aside, and further starts are
     // refused at once until the worker returns. Then playback works again.
     output.setTimeouts(200ms,200ms);
     hangTest=true;
@@ -654,8 +734,10 @@ int main() { @autoreleasepool {
     };
     auto [first,firstTime]=timed([&]{ return output.OnStartIO(); });
     assert(first==kAudioHardwareNotRunningError && firstTime<1s);
+    // HAL sends no StopIO after a failed start: the next start must not wait
+    // the stop timeout for the worker before it is refused.
     auto [second,secondTime]=timed([&]{ return output.OnStartIO(); });
-    assert(second==kAudioHardwareNotRunningError && secondTime<1s);
+    assert(second==kAudioHardwareNotRunningError && secondTime<100ms);
     // A client whose start fails through the device is never shown as running,
     // and the failure is recorded.
     device->SetControlHandler(&output);
@@ -676,8 +758,8 @@ int main() { @autoreleasepool {
     NSDictionary *hung=CFBridgingRelease(output.copyDiagnostics(true));
     NSMutableSet *hangEvents=[NSMutableSet set];
     for (NSDictionary *e in hung[@"Events"]) [hangEvents addObject:e[@"Name"]];
-    assert([hangEvents containsObject:@"start-timeout"] && [hangEvents containsObject:@"stop-timeout"] &&
-           [hangEvents containsObject:@"worker-stuck"]);
+    assert([hangEvents containsObject:@"start-timeout"] && [hangEvents containsObject:@"worker-stuck"] &&
+           ![hangEvents containsObject:@"stop-timeout"]);
     hangRelease=true;
     hangTest=false;
     manualTest=true;
@@ -688,6 +770,31 @@ int main() { @autoreleasepool {
         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(firstTime).count(),
         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(secondTime).count(),
         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(stopTime).count());
+    // A DAC that started and then does not return when the stream stops: stop
+    // gives up after its timeout and sets the worker aside, and the next
+    // start is refused at once until it returns.
+    {
+        const int64_t mark=newestEvent(diagnosticsOf(output));
+        hangRelease=false;
+        hangStarted=true;
+        hangTest=true;
+        assert(output.OnStartIO()==noErr);
+        const auto hungStop=timed([&]{ output.OnStopIO(); return 0; }).second;
+        assert(hungStop>=200ms && hungStop<1s);
+        auto [refused,refusedTime]=timed([&]{ return output.OnStartIO(); });
+        assert(refused==kAudioHardwareNotRunningError && refusedTime<100ms);
+        NSDictionary *d=diagnosticsOf(output);
+        NSArray *timeouts=eventsSince(d,mark,@"stop-timeout");
+        assert(timeouts.count==1 && [timeouts[0][@"A"] intValue]==200 && eventsSince(d,mark,@"worker-stuck").count==1);
+        hangRelease=true;
+        hangTest=false;
+        hangStarted=false;
+        manualTest=true;
+        await([&]{ return output.OnStartIO()==noErr; });
+        output.OnStopIO();
+        manualTest=false;
+    }
+    output.setTimeouts(15000ms,2000ms);
 
     // The first load from storage comes late (right after Core Audio starts).
     {
@@ -784,5 +891,140 @@ int main() { @autoreleasepool {
         stored.setSettings((__bridge CFPropertyListRef)settings);
         assert(std::fabs(stored.presentationSeconds()-standard-.032)<1e-9);
         assert([writesSoFar()[@"PlaybackSettingsV1"][@"Profile"] isEqual:@"Stable"]);
+
+        // With the resampler (44.1 kHz to a DAC at 192 kHz). Steady programme
+        // on the timeline plays without a fault. Then the ring runs dry: the
+        // resampler stops with its taps' worth of frames still in the ring,
+        // and those must not end the refill, however far the read position
+        // trails HAL's "now": not one frame could be made from them, and
+        // every read would count an underrun and widen the floor.
+        settings[@"RatePolicy"]=@1;
+        settings[@"OutputRate"]=@192000;
+        stored.setSettings((__bridge CFPropertyListRef)settings);
+        manualTest=true;
+        stored.setHostClock(fakeClock);
+        assert(stored.OnStartIO()==noErr);
+        {
+            NSDictionary *begun=diagnosticsOf(stored);
+            assert([begun[@"InputRate"] intValue]==44100 && [begun[@"OutputRate"] intValue]==192000);
+            const int64_t mark=newestEvent(begun);
+            auto count=[&](NSString *name) { return eventsSince(diagnosticsOf(stored),mark,name).count; };
+            std::vector<float> chunk(2*4096,.25f), sink192(2*192);
+            double hal=0, next=0, readAt=0;
+            const uint64_t seconds=8;
+            for (fakeTicks=0;fakeTicks<44100*seconds;++fakeTicks) {
+                const double ratio=stored.clockRate();
+                hal+=ratio;
+                stored.publishAnchor(fakeTicks,hal,1/ratio);
+                while (next<=hal+512) {
+                    stored.OnWriteMixedOutput({},0,next,chunk.data(),512*8);
+                    next+=512;
+                }
+                if (fakeTicks>=readAt) {                    // 8 ms: 1536 frames at 192 kHz
+                    for (unsigned done=0;done<1536;done+=192) manualRender(manualContext,sink192.data(),192);
+                    readAt+=352.8;
+                }
+            }
+            NSDictionary *steady=diagnosticsOf(stored);
+            std::printf("44.1 to 192 kHz: lag %.1f ms at a %.1f ms target, %u underruns\n",[steady[@"LagMs"] doubleValue],
+                        [steady[@"RefillTargetMs"] doubleValue],[steady[@"BufferRecoveries"] unsignedIntValue]);
+            assert(count(@"underrun")==0 && count(@"initial-fill")==1 && [steady[@"DiscardedFrames"] intValue]==0);
+            assert(sink192[2*191]>.2f && sink192[2*191]<.3f);
+            assert(std::fabs([steady[@"LagMs"] doubleValue]-[steady[@"FloorMs"] doubleValue])<12);
+            // HAL stops writing: the reader runs dry.
+            for (unsigned i=0;i<400 && !count(@"underrun");++i) manualRender(manualContext,sink192.data(),192);
+            assert(count(@"underrun")==1);
+            const NSUInteger floors=count(@"floor-changed");
+            assert([diagnosticsOf(stored)[@"LevelMs"] doubleValue]>0);     // the taps ahead are still there
+            fakeTicks+=44100/10;                                           // 100 ms later
+            for (unsigned i=0;i<20;++i) {
+                sink192.assign(2*192,1);
+                manualRender(manualContext,sink192.data(),192);
+                assert(sink192[0]==0 && sink192[2*191]==0);
+            }
+            assert(count(@"underrun")==1 && count(@"recovered")==0 && count(@"floor-changed")==floors);
+            // HAL writes again: one recovery, and the sound is back.
+            for (unsigned i=0;i<8;++i,next+=512) stored.OnWriteMixedOutput({},0,next,chunk.data(),512*8);
+            for (unsigned i=0;i<8;++i) manualRender(manualContext,sink192.data(),192);
+            assert(count(@"underrun")==1 && count(@"recovered")==1 && sink192[2*191]>.2f);
+        }
+        stored.OnStopIO();
+        stored.setHostClock(mach_absolute_time);
+
+        // RingFrames below what the safety floor can need: the stream uses
+        // twice the floor's ceiling plus a USB burst (2 x 72 ms) instead. In
+        // the 1024 frames asked for, the read position could trail HAL by
+        // 512 frames at most (11.6 ms at 44.1 kHz, 2.7 ms at 192 kHz), far
+        // less than the floor, and HAL's writes would overflow the ring.
+        settings[@"RatePolicy"]=@0;
+        settings[@"RingFrames"]=@1024;
+        stored.setSettings((__bridge CFPropertyListRef)settings);
+        stored.setHostClock(fakeClock);
+        assert(stored.OnStartIO()==noErr);
+        {
+            NSDictionary *begun=diagnosticsOf(stored);
+            assert([begun[@"RingLimitFrames"] intValue]==6350 && [begun[@"OutputRate"] intValue]==44100);
+            const int64_t mark=newestEvent(begun);
+            std::vector<float> chunk(2*512,.25f), sink(2*22);
+            double hal=0, next=0;
+            unsigned readAt=0;
+            for (fakeTicks=0;fakeTicks<44100*8ull;++fakeTicks) {
+                const double ratio=stored.clockRate();
+                hal+=ratio;
+                stored.publishAnchor(fakeTicks,hal,1/ratio);
+                while (next<=hal+512) {
+                    stored.OnWriteMixedOutput({},0,next,chunk.data(),512*8);
+                    next+=512;
+                }
+                if (fakeTicks>=readAt) {
+                    for (unsigned done=0;done<352;done+=22) manualRender(manualContext,sink.data(),22);
+                    readAt+=352;
+                }
+            }
+            NSDictionary *d=diagnosticsOf(stored);
+            std::printf("RingFrames 1024 at 44.1 kHz: %d frames in use, lag %.1f ms at a %.1f ms floor, %d dropped\n",
+                        [d[@"RingLimitFrames"] intValue],[d[@"LagMs"] doubleValue],[d[@"FloorMs"] doubleValue],
+                        [d[@"DiscardedFrames"] intValue]-[begun[@"DiscardedFrames"] intValue]);
+            assert([d[@"DiscardedFrames"] intValue]==[begun[@"DiscardedFrames"] intValue]);
+            assert(eventsSince(d,mark,@"underrun").count==0 && eventsSince(d,mark,@"overrun").count==0);
+            assert([d[@"LagMs"] doubleValue]>=[d[@"FloorMs"] doubleValue]-4 && std::fabs([d[@"ClockPPM"] doubleValue])<300);
+        }
+        stored.OnStopIO();
+        stored.setHostClock(mach_absolute_time);
+        manualTest=false;
+        // A bundle whose settings schema cannot be read gives settings
+        // without any item. The stream then plays as without settings (the
+        // signal passed through, the whole ring); read as settings, they
+        // were a signal matrix of zeros (silence) in a ring of 1024 frames.
+        {
+            auto bareDevice=std::make_shared<Device>(context,aspl::DeviceParameters{});
+            Output bare(bareDevice,"",simulatedPresence);
+            bare.configure(std::make_shared<aspl::Storage>(context),nil);
+            bare.loadStorage();
+            assert([CFBridgingRelease(bare.copySettings()) count]==0);
+            manualTest=true;
+            assert(bare.OnStartIO()==noErr);
+            std::vector<float> chunk(2*4096,.25f), sink(2*64);
+            bare.OnWriteMixedOutput({},0,0,chunk.data(),4096*8);
+            for (unsigned i=0;i<4;++i) manualRender(manualContext,sink.data(),64);
+            assert(sink[0]==.25f && sink[127]==.25f);
+            assert([diagnosticsOf(bare)[@"RingLimitFrames"] intValue]==65536);
+            bare.OnStopIO();
+            manualTest=false;
+        }
+        // The same at 192 kHz: 27648 frames.
+        {
+            auto journal=std::make_unique<DiagnosticJournal>();
+            auto window=std::make_unique<DiagnosticWindow>();
+            auto counters=std::make_unique<StreamCounters>();
+            auto ring=std::make_unique<PlaybackRing>(*journal,*window,*counters);
+            StreamConfig config=streamConfig(@{@"RingFrames":@1024},192000);
+            assert(config.ringLimit==1024);
+            ring->prepare(config,NAN);
+            assert(ring->limitFrames()==27648);
+            config=streamConfig(@{@"RingFrames":@40000},192000);
+            ring->prepare(config,NAN);
+            assert(ring->limitFrames()==40000);
+        }
     }
 } }

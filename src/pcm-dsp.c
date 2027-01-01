@@ -174,8 +174,12 @@ bool pcmConvolve(PCMResult *audio,const PCMResult *impulse) {
     return pcmConvolveWhile(audio,impulse,0,NULL,NULL);
 }
 bool pcmConvolveWhile(PCMResult *audio,const PCMResult *impulse,size_t lead,PCMContinue keepGoing,void *context) {
+    // The padding is on top of the limit. The lead has a limit of its own:
+    // without one, a large lead would let through an impulse of any length,
+    // and the sizes computed below would wrap.
     if (!audio || !impulse || !audio->samples || !audio->frames || !impulse->samples || !impulse->frames ||
-        impulse->frames>16384+2*lead || lead>=impulse->frames) return false;   // padding is on top of the limit
+        lead>PCMMaxImpulseLead || impulse->frames>PCMMaxImpulseFrames+2*lead || lead>=impulse->frames ||
+        audio->frames>SIZE_MAX/(2*sizeof(float))-lead) return false;
     // With a lead, run `lead` frames past the end on silence and drop the
     // first `lead` output frames, so the result lines up with the input.
     const size_t frames=audio->frames;
@@ -243,7 +247,8 @@ bool pcmConvolveWhile(PCMResult *audio,const PCMResult *impulse,size_t lead,PCMC
 PCMResult pcmResampleImpulse(const float *impulse,size_t frames,double sourceRate,unsigned rate,size_t *lead) {
     PCMResult result={0};
     if (lead) *lead=0;
-    if (!impulse || !frames || !lead || !isfinite(sourceRate) || sourceRate<8000 || rate<8000) return result;
+    if (!impulse || !frames || frames>PCMMaxOutputFrames || !lead || !isfinite(sourceRate) || sourceRate<8000 ||
+        rate<8000) return result;
     const PCMProfile neutral={.bandwidth=94,.attenuation=100,.eqHz=1000,.eqQ=0.707,.taps=128};
     if (sourceRate==rate) return pcmProcess(impulse,frames,sourceRate,rate,neutral);
     // At least half the kernel of silence on each side keeps the resampler's

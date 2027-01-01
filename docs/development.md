@@ -10,6 +10,12 @@
 | `make check` | `make package` に加えてドライバの試験 |
 | `make driver-panel` | 設定パネルと配布用 ZIP |
 
+`make check` は、両アーキテクチャ向けに作る試験（再生、再接続、DSP、変換フィルター、メーター、設定）について、Apple シリコンの Mac に Rosetta があれば Intel 側も実行する。
+
+インストーラの版番号は `src/Info.plist` の `CFBundleShortVersionString` から取る。`scripts/package.sh` は、パッケージに入れるドライバの拡張属性を消してから `pkgbuild` に渡し、できたパッケージに `._` で始まるファイルが 1 つでもあれば失敗する（`dist/DS-DAC-100.pkg` は置き換えない）。macOS はビルドで作ったファイルに `com.apple.provenance` を付け、`pkgbuild` はそれを `._` ファイルとして同梱する。拡張属性を復元しない環境に入れると、署名の対象でないファイルがバンドルに残る。`ditto --noextattr` や `COPYFILE_DISABLE=1` では消えない（macOS 27.3 で確認）。
+
+libASPL は `build/libASPL.partial` に取得し、固定リビジョンをチェックアウトしてから `build/libASPL` へ移す。ビルドのたびに、リビジョンが固定のものであることと、ソースに変更がないことを確かめる。
+
 ## 開発用のツール
 
 `build/probe` は USB 記述子と起動段階を表示する。デバイスの識別子は `0944:0207`、USB 製品文字列は `DS-DAC-10`。起動は 3 段階で、段階 1 で FX2 の RAM にローダーを転送し、段階 2 で FPGA とランタイムを設定し、段階 3 で FPGA 状態を照合する。

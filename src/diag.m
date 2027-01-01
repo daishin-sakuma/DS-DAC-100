@@ -34,6 +34,8 @@ static const unsigned faultsShown=15, secondsShown=5;
 // seconds with the least margin.
 static const double faultEventWindow=3, faultSecondWindow=2;
 static const unsigned tightestSecondsShown=10;
+// The longest log window collect takes (--minutes): 30 days.
+static const long maxLogMinutes=30*24*60;
 
 // The detail ('dcdx', with events and history), or the counters of a driver
 // older than 0.3.9.
@@ -236,13 +238,22 @@ static NSString *run(NSString *path,NSArray *args,NSTimeInterval timeout) {
     NSFileHandle *handle=pipe.fileHandleForReading;
     handle.readabilityHandler=^(NSFileHandle *h) {
         NSData *chunk=h.availableData;
+        // No data means the end of the output: without this the handler
+        // would be called again and again until the process has gone.
+        if (!chunk.length) { h.readabilityHandler=nil; return; }
         @synchronized (output) { [output appendData:chunk]; }
     };
     NSError *error=nil;
     if (![task launchAndReturnError:&error]) return [NSString stringWithFormat:@"(could not run %@: %@)\n",path,error];
     NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:timeout];
     while (task.running && deadline.timeIntervalSinceNow>0) [NSThread sleepForTimeInterval:.05];
-    if (task.running) [task terminate];
+    if (task.running) {
+        // Asked to end, then, two seconds later, ended.
+        [task terminate];
+        NSDate *grace=[NSDate dateWithTimeIntervalSinceNow:2];
+        while (task.running && grace.timeIntervalSinceNow>0) [NSThread sleepForTimeInterval:.05];
+        if (task.running) kill(task.processIdentifier,SIGKILL);
+    }
     [task waitUntilExit];
     handle.readabilityHandler=nil;
     @synchronized (output) { [output appendData:[handle readDataToEndOfFile]]; }
@@ -404,7 +415,10 @@ static NSString *systemState(void) {
     [system appendString:section(@"Thermal",@"/usr/bin/pmset",@[@"-g",@"therm"])];
     [system appendString:section(@"Power",@"/usr/bin/pmset",@[@"-g"])];
     [system appendString:section(@"Busiest processes",@"/usr/bin/top",@[@"-l",@"1",@"-n",@"15",@"-o",@"cpu",@"-stats",@"pid,command,cpu,threads,mem"])];
-    [system appendString:section(@"Audio processes",@"/bin/ps",@[@"-axo",@"pid,pri,nice,%cpu,rss,etime,command"])];
+    // The programs by name (comm), without their arguments (command): a
+    // command line can hold a password, a token or the name of a private
+    // file, and this report is made to be passed on.
+    [system appendString:section(@"Processes",@"/bin/ps",@[@"-axo",@"pid,pri,nice,%cpu,rss,etime,comm"])];
     return system;
 }
 
@@ -430,7 +444,9 @@ static int collect(unsigned minutes,NSString *outRoot) {
     NSString *name=[@"DS-DAC-diagnostics-" stringByAppendingString:[f stringFromDate:[NSDate date]]];
     NSString *root=outRoot ?: [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/DS-DAC-100"];
     NSString *dir=[root stringByAppendingPathComponent:name];
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+    // For the user alone, wherever --out points: the report describes this Mac.
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES
+                                               attributes:@{NSFilePosixPermissions:@0700} error:NULL];
     void (^write)(NSString *,NSData *)=^(NSString *file,NSData *data) { [data writeToFile:[dir stringByAppendingPathComponent:file] atomically:YES]; };
     void (^text)(NSString *,NSString *)=^(NSString *file,NSString *s) { write(file,[s dataUsingEncoding:NSUTF8StringEncoding]); };
     fprintf(stderr,"Collecting into %s\n",dir.UTF8String);
@@ -452,7 +468,11 @@ static int collect(unsigned minutes,NSString *outRoot) {
 
     NSString *zip=[dir stringByAppendingPathExtension:@"zip"];
     run(@"/usr/bin/ditto",@[@"-c",@"-k",@"--keepParent",dir,zip],120);
+    [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions:@0600} ofItemAtPath:zip error:NULL];
     printf("%s\n%s\n",dir.UTF8String,zip.UTF8String);
+    fputs("The report holds this Mac's model and settings, the names of its running programs,\n"
+          "its audio and USB devices and the log lines of the driver and Core Audio.\n"
+          "Look through it before you post it where others can read it.\n",stderr);
     return 0;
 }
 
@@ -467,13 +487,22 @@ int main(int argc,const char *argv[]) {
             return mark([words componentsJoinedByString:@" "]);
         }
         if ([command isEqual:@"collect"]) {
+            // An option that is not known, has no value or is not a number of
+            // minutes ends with the usage, not with a report of something else.
             unsigned minutes=30;
             NSString *out=nil;
-            for (int i=2;i+1<argc;i+=2) {
-                if (!strcmp(argv[i],"--minutes")) minutes=(unsigned)MAX(1,atoi(argv[i+1]));
-                else if (!strcmp(argv[i],"--out")) out=@(argv[i+1]);
+            BOOL valid=YES;
+            for (int i=2;i<argc && valid;i+=2) {
+                const char *value=i+1<argc ? argv[i+1] : NULL;
+                if (value && !strcmp(argv[i],"--minutes")) {
+                    char *end=NULL;
+                    const long count=strtol(value,&end,10);
+                    valid=*value && !*end && count>=1 && count<=maxLogMinutes;
+                    minutes=(unsigned)count;
+                } else if (value && *value && !strcmp(argv[i],"--out")) out=@(value);
+                else valid=NO;
             }
-            return collect(minutes,out);
+            if (valid) return collect(minutes,out);
         }
         fputs("usage: dsdac-diag [status | watch | mark [text] | collect [--minutes N] [--out DIR]]\n",stderr);
         return 2;

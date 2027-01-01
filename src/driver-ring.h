@@ -65,7 +65,8 @@ public:
     void prepare(const StreamConfig &config,double storedFloor) {
         inputRate_=config.inputRate; outputRate_=config.outputRate;
         inputWatch_.configure(config.inputRate);
-        limit_=config.ringLimit;
+        // RingFrames, but never less than the floor can need (minimumLimit).
+        limit_=std::min(capacity,std::max(config.ringLimit,minimumLimit(config.inputRate)));
         prefillSetting_=config.prefillFrames;
         // Start with room for a typical stall on a busy Mac, and from the floor
         // this Mac needed in earlier streams when that was more.
@@ -103,6 +104,10 @@ public:
     // --- HAL IO thread. Must not block, allocate or log.
     void write(Float64 sampleTime,const void *data,UInt32 bytes) {
         const uint64_t now=hostNow_();
+        // HAL stamps every write. A time that is not a number would reach the
+        // write head, and from there the lag and the clock: such a block is
+        // taken as following the last one.
+        if (!std::isfinite(sampleTime)) sampleTime=nextSample_<0 ? 0 : nextSample_;
         if (lastWrite_) atomicMax(window_.maxWriteGap,now-lastWrite_);
         double halNow;
         if (timeline_.now(now,halNow)) atomicMin(window_.minLead,(int64_t)llround(sampleTime-halNow));
@@ -159,8 +164,13 @@ public:
         // The level target is fixed when the fill starts; the lag target
         // follows the floor.
         const unsigned target=r.timeline ? refillTarget(true) : prefill_;
-        endRefill(r,target);
-        catchUp(r,target,frames);
+        // What this read takes from the ring: a refill ends, and a skip stops,
+        // with that much left. Never more than half the ring in use, which a
+        // fill always reaches (USB reads are a few hundred frames at most).
+        const unsigned needed=std::min(resampler_.active() ? resampler_.needed(frames) : frames,
+                                       limit_.load(std::memory_order_relaxed)/2);
+        endRefill(r,target,needed);
+        catchUp(r,target,frames,needed);
         const bool playing=!prefilling_;
         const unsigned count=playing ? deliver(r,samples,frames) : 0;
         const unsigned level=r.head-readIndex(r.tail);
@@ -327,19 +337,22 @@ private:
         }
     }
 
-    // The fill reached its target: play again behind a short fade-in.
-    void endRefill(Read &r,unsigned target) {
-        if (!(prefilling_ && (r.timeline ? r.available>0 && r.lag>=target : r.available>=target))) return;
+    // The fill reached its target: play again behind a short fade-in. Not
+    // before the ring holds what this read takes (`needed`): when HAL wrote
+    // late, the lag is past the target with only a few frames in the ring,
+    // and playing those would run dry within this same read (with the
+    // resampler, which needs its taps ahead, without playing a frame),
+    // counted as an underrun and widening the floor for nothing.
+    void endRefill(Read &r,unsigned target,unsigned needed) {
+        if (!prefilling_ || r.available<needed) return;
+        if (!(r.timeline ? r.lag>=target : r.available>=target)) return;
         prefilling_=false;
         fadeIn_=fadeLength_;
         journal_.post(refillKind_==AfterUnderrun ? DSDACEventRecovered : DSDACEventInitialFill,refillWait_,r.available,target);
         refillWait_=0;
         // Old audio from before the fill would only add latency.
-        if (r.timeline && r.lag>target+inputRate_.load(std::memory_order_relaxed)*refillSlackSeconds) {
-            const unsigned skip=std::min<unsigned>((unsigned)(r.lag-target),r.available-1);
-            journal_.post(DSDACEventAlign,skip,llround(r.lag),target);
-            skipAhead(r,skip);
-        }
+        if (r.timeline && r.lag>target+inputRate_.load(std::memory_order_relaxed)*refillSlackSeconds)
+            align(r,target,needed);
     }
 
     // After the USB worker lost time (a stall made it reschedule ahead),
@@ -349,25 +362,32 @@ private:
     // Only then: a lag that grows slowly means the clock correction is
     // off, and skipping it away would hide that error from the clock and
     // cut the sound again every few seconds.
-    void catchUp(Read &r,unsigned target,unsigned frames) {
+    void catchUp(Read &r,unsigned target,unsigned frames,unsigned needed) {
         if (lostTime_.exchange(false,std::memory_order_relaxed))
             catchUpFrames_=outputRate_.load(std::memory_order_relaxed)/catchUpWindowsPerSecond;
         const bool catchingUp=catchUpFrames_>0;
         catchUpFrames_-=std::min(catchUpFrames_,frames);
         if (r.timeline && !prefilling_ && catchingUp &&
-            r.lag>target+inputRate_.load(std::memory_order_relaxed)*catchUpSlackSeconds && r.available>1) {
-            const unsigned skip=std::min<unsigned>((unsigned)(r.lag-target),r.available-1);
-            journal_.post(DSDACEventAlign,skip,llround(r.lag),target);
-            skipAhead(r,skip);
+            r.lag>target+inputRate_.load(std::memory_order_relaxed)*catchUpSlackSeconds && align(r,target,needed)) {
             fadeIn_=fadeLength_;
             clock_.pause();
         }
     }
 
-    void skipAhead(Read &r,unsigned skip) {
+    // Skips the read position ahead to the lag `target`, as far as the ring
+    // holds frames beyond the `needed` ones this read takes. False when there
+    // was nothing to skip. The lag is past the target here; it is limited
+    // before it becomes a frame count, as a lag from a timeline far off would
+    // not fit one.
+    bool align(Read &r,unsigned target,unsigned needed) {
+        if (r.available<=needed) return false;
+        const unsigned skip=(unsigned)std::min<double>(r.lag-target,r.available-needed);
+        if (!skip) return false;
+        journal_.post(DSDACEventAlign,skip,llround(r.lag),target);
         if (resampler_.active()) resampler_.skip(skip); else r.tail+=skip;
         r.lag-=skip;
         r.available-=skip;
+        return true;
     }
 
     // Copies or resamples up to `frames` frames; returns how many.
@@ -426,6 +446,15 @@ private:
     void noteFloor(unsigned reason,bool timeline) {
         floorMicros_=llround(floor_.value*1e6);
         journal_.post(DSDACEventFloorChanged,floorMicros_.load(),reason,refillTarget(timeline));
+    }
+
+    // The least of the ring a stream uses, whatever RingFrames says: twice
+    // the highest refill target (the floor's ceiling plus one USB burst), the
+    // rest for what HAL writes ahead. In a smaller ring the read position
+    // could never trail by the floor: the clock correction would run to its
+    // limit and HAL overflow the ring, cycle after cycle.
+    unsigned minimumLimit(unsigned rate) const {
+        return 2*(unsigned)lround((floor_.ceiling+refillBurstSeconds)*rate);
     }
 
     // Where audio resumes: the adaptive floor plus one USB batch burst, but

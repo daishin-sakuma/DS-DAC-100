@@ -43,7 +43,9 @@ public:
             std::atomic_thread_fence(std::memory_order_acquire);
             if (seq_.load(std::memory_order_relaxed)!=seq) continue;
             if (ticks<=0) return false;
-            sample=base+(double(host)-double(anchor))/ticks;
+            // The difference as integers: host ticks as doubles lose their
+            // last bits once a Mac has been up for months.
+            sample=base+(host>=anchor ? double(host-anchor) : -double(anchor-host))/ticks;
             return true;
         }
         return false;

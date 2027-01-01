@@ -107,6 +107,10 @@ static NSDictionary *readProperty(AudioObjectID object, AudioObjectPropertySelec
     [self loadDriver:nil];
     [self refresh:nil];
     [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(refresh:) userInfo:nil repeats:YES];
+    // The timer asks the driver nothing while the window cannot be seen
+    // (see refresh:); the line is brought up to date as it comes back.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(visibilityChanged:)
+        name:NSWindowDidChangeOcclusionStateNotification object:self.window];
     if (![self.window setFrameUsingName:@"DSDACSettingsWorkspace"]) [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [self.window makeFirstResponder:nil];
@@ -286,16 +290,24 @@ static NSDictionary *readProperty(AudioObjectID object, AudioObjectPropertySelec
     return YES;
 }
 
+// The schema's item for a setting.
+- (NSDictionary *)itemForKey:(NSString *)key {
+    for (NSDictionary *item in self.schema) if ([item[@"key"] isEqual:key]) return item;
+    return nil;
+}
+
 - (void)updateEqualizerGraph {
     if (!self.equalizerGraph) return;
     NSMutableDictionary *values = [self.draft mutableCopy];
     for (NSString *key in self.controls) {
         if (![key hasPrefix:@"EQ"]) continue;
         NSView *view = self.controls[key];
-        if ([view isKindOfClass:NSPopUpButton.class]) {
-            values[key] = @([(NSPopUpButton *)view indexOfSelectedItem]);
-        } else if ([view isKindOfClass:PanelSegments.class]) {
-            values[key] = @([(PanelSegments *)view selectedSegment]);
+        if ([view isKindOfClass:NSPopUpButton.class] || [view isKindOfClass:PanelSegments.class]) {
+            // The value the choice stands for, as collect takes it.
+            NSInteger index = [view isKindOfClass:NSPopUpButton.class] ? [(NSPopUpButton *)view indexOfSelectedItem] :
+                [(PanelSegments *)view selectedSegment];
+            NSArray *choices = [self itemForKey:key][@"values"];
+            if (index >= 0 && (NSUInteger)index < choices.count) values[key] = choices[index];
         } else {
             NSTextField *field = (NSTextField *)view;
             NSScanner *scanner = [NSScanner scannerWithString:field.currentEditor ? field.currentEditor.string : field.stringValue];
@@ -763,7 +775,11 @@ static NSDictionary *readProperty(AudioObjectID object, AudioObjectPropertySelec
 - (void)controlTextDidEndEditing:(NSNotification *)notification {
     NSTextField *field = notification.object;
     if (field == self.search) return;
-    [[self.sliders objectForKey:field] syncFromField];
+    // Only a number moves the slider: text that is not one reads as 0, and
+    // the slider would jump there while the field still shows the text.
+    NSScanner *scanner = [NSScanner scannerWithString:field.stringValue];
+    double value;
+    if ([scanner scanDouble:&value] && scanner.isAtEnd && isfinite(value)) [[self.sliders objectForKey:field] syncFromField];
 }
 
 - (void)loadDriver:(id)sender {
@@ -828,8 +844,16 @@ static NSDictionary *readProperty(AudioObjectID object, AudioObjectPropertySelec
         @"保存しました。反映するには再生アプリが出力ストリームを開き直す必要があります。";
 }
 
+- (void)visibilityChanged:(NSNotification *)notification {
+    (void)notification;
+    if (self.window.occlusionState & NSWindowOcclusionStateVisible) [self refresh:nil];
+}
+
 - (void)refresh:(NSTimer *)timer {
-    (void)timer;
+    // Minimised, hidden or covered: nobody reads the line, so the timer does
+    // not ask Core Audio for it every second (which also kept the app from
+    // napping). Called without a timer, it always reads.
+    if (timer && !(self.window.occlusionState & NSWindowOcclusionStateVisible)) return;
     NSDictionary *stats = readProperty(DSDACDriverObject(), DSDACDiagnosticsProperty);
     if (!stats) {
         self.diagnostics.stringValue = @"ドライバ診断　接続待ち";

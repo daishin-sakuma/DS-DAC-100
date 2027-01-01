@@ -19,7 +19,11 @@ enum { vendorOut=0x40, vendorIn=0xc0, fx2Load=0xa0, fx2CPUCS=0xe600 };
 // Requests of the DS-DAC's own loader (boot stages 1 to 3).
 enum { requestIdentity=1, requestStatus=2, requestFPGABegin=8, requestFPGAEnd=9 };
 
+// An error's description for a message; some calls fail without one.
+static const char *reason(NSError *error) { return error ? error.description.UTF8String : "unknown error"; }
+
 static NSData *verifiedDriver(const char *path) {
+    if (!path || !*path) return nil;
     NSData *file = [NSData dataWithContentsOfFile:@(path)];
     const uint8_t expected[] = {0xc5,0xab,0xee,0x0e,0xd5,0x10,0x74,0x5c,
         0x30,0x0d,0x1f,0x6b,0xab,0x50,0xcf,0x8b,0xd5,0x03,0x71,0xc0,0xa0,
@@ -73,7 +77,7 @@ IOUSBHostInterface *openInterface(IOUSBHostDevice *device, unsigned number) {
                               options:0 queue:completionQueue() error:&error interestHandler:nil];
                 IOObjectRelease(child);
                 IOObjectRelease(children);
-                if (!iface) fprintf(stderr,"Open interface: %s\n",error.description.UTF8String);
+                if (!iface) fprintf(stderr,"Open interface: %s\n",reason(error));
                 return iface;
             }
             IOObjectRelease(child);
@@ -87,7 +91,7 @@ IOUSBHostInterface *openInterface(IOUSBHostDevice *device, unsigned number) {
 static BOOL configureFPGA(IOUSBHostDevice *device, NSData *bits) {
     NSError *error = nil;
     if (![device configureWithValue:1 matchInterfaces:YES error:&error]) {
-        fprintf(stderr,"Configure USB: %s\n",error.description.UTF8String);
+        fprintf(stderr,"Configure USB: %s\n",reason(error));
         return NO;
     }
     IOUSBHostInterface *iface = openInterface(device,0);
@@ -143,7 +147,7 @@ IOUSBHostDevice *openDevice(void) {
         IOUSBHostDevice *device = [[IOUSBHostDevice alloc] initWithIOService:s options:0 queue:completionQueue()
                                                                       error:&error interestHandler:nil];
         IOObjectRelease(s);
-        if (!device) { fprintf(stderr,"%s\n",error.description.UTF8String); return nil; }
+        if (!device) { fprintf(stderr,"Open device: %s\n",reason(error)); return nil; }
         return device;
 }
 

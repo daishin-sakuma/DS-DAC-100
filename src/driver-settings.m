@@ -24,9 +24,13 @@ NSDictionary *DSDACSanitizeSettings(id proposed, NSArray<NSDictionary *> *schema
             while ([scanner scanDouble:&coefficient]) {
                 if (!isfinite(coefficient) || fabs(coefficient)>8 || ++count>128) {valid=NO; break;}
             }
-            result[key]=valid && scanner.isAtEnd ? value : fallback;
+            // A copy: the caller's string may be mutable.
+            result[key]=valid && scanner.isAtEnd ? [value copy] : fallback;
         } else if (choices) {
-            result[key]=[choices containsObject:value ?: NSNull.null] ? value : fallback;
+            // The schema's own value, not the caller's equal one: a plist
+            // <true/> equals 1, and would otherwise be stored as a boolean.
+            const NSUInteger index=[choices indexOfObject:value ?: NSNull.null];
+            result[key]=index!=NSNotFound ? choices[index] : fallback;
         } else if ([value isKindOfClass:[NSNumber class]]) {
             // A plist <true/> or <false/> is stored as the number 1 or 0, the
             // way the panel writes switches; the USB settings reader accepts

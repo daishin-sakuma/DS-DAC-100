@@ -16,6 +16,8 @@ DRIVER_OBJS = $(ASPL_OBJS) $(patsubst %,build/obj/%.o,$(DRIVER_OBJC) $(DRIVER_C)
 TRANSPORT = $(patsubst %,src/%.m,$(DRIVER_TRANSPORT)) src/playback.h src/transfer-settings.h src/pcm24.h src/denormals.h src/diagnostic-events.h
 # Unit tests of the C sources, built for both architectures.
 UNIT = xcrun clang $(ARCHS) -O3 -Wall -Wextra -Werror
+# The tests built for both architectures: make check runs their Intel slices too.
+UNIVERSAL_TESTS = test-playback test-reconnect test-driver-dsp test-pcm-dsp test-vu-meter test-monitor-meter test-driver-settings
 all: build/probe build/bootstrap build/test-stream build/dsdac-diag
 
 build/probe: src/probe.m src/playback.h
@@ -61,12 +63,6 @@ check: package
 	xcrun clang++ -std=c++17 -fobjc-arc $(ARCHS) -Ibuild/libASPL/include tests/reconnect.mm $(DRIVER_OBJS) $(USB) -framework CoreAudio -framework Accelerate -o build/test-reconnect
 	build/test-playback
 	build/test-reconnect
-	# The Intel slices too, under Rosetta on Apple silicon when it is installed:
-	# subnormals are flushed on Intel only (src/denormals.h).
-	@if [ "$$(uname -m)" = arm64 ] && arch -x86_64 /usr/bin/true 2>/dev/null; then \
-		echo "arch -x86_64 build/test-playback && arch -x86_64 build/test-reconnect"; \
-		arch -x86_64 build/test-playback && arch -x86_64 build/test-reconnect; \
-	elif [ "$$(uname -m)" = arm64 ]; then echo "Intel slices skipped: Rosetta is not installed"; fi
 	$(UNIT) tests/driver-dsp.c src/driver-dsp.c src/vu-meter.c -framework Accelerate -o build/test-driver-dsp
 	build/test-driver-dsp
 	$(UNIT) tests/pcm-dsp.c src/pcm-dsp.c -o build/test-pcm-dsp
@@ -75,6 +71,14 @@ check: package
 	build/test-vu-meter
 	$(UNIT) tests/monitor-meter.c src/monitor-meter.c src/vu-meter.c -framework Accelerate -o build/test-monitor-meter
 	build/test-monitor-meter
+	$(OBJC) -framework Foundation -framework CoreAudio tests/driver-settings.m src/driver-settings.m -o build/test-driver-settings
+	build/test-driver-settings
+	# The Intel slices too, under Rosetta on Apple silicon when it is installed:
+	# subnormals are flushed on Intel only (src/denormals.h), and the C sources'
+	# arithmetic is compiled anew for each architecture.
+	@if [ "$$(uname -m)" = arm64 ] && arch -x86_64 /usr/bin/true 2>/dev/null; then \
+		for test in $(UNIVERSAL_TESTS); do echo "arch -x86_64 build/$$test"; arch -x86_64 build/$$test || exit 1; done; \
+	elif [ "$$(uname -m)" = arm64 ]; then echo "Intel slices skipped: Rosetta is not installed"; fi
 
 PANEL = dist/DS-DAC-100 Settings.app
 .PHONY: driver-panel

@@ -5,10 +5,22 @@ scripts/firmware.sh
 lib=build/libASPL
 revision=633e0f70203edd87d320fc5a3cae901e1363aac5
 if [[ ! -d "$lib/.git" ]]; then
-    git clone https://github.com/gavv/libASPL.git "$lib"
-    git -C "$lib" checkout --detach "$revision"
+    # Cloned beside its place and moved there when complete: a clone that was
+    # interrupted must not leave a build/libASPL that looks finished.
+    if [[ -e "$lib" ]]; then
+        echo "$lib is not a clone of libASPL: remove it and build again" >&2
+        exit 1
+    fi
+    rm -rf "$lib.partial"
+    git clone https://github.com/gavv/libASPL.git "$lib.partial"
+    git -C "$lib.partial" checkout --detach "$revision"
+    mv "$lib.partial" "$lib"
 fi
-[[ $(git -C "$lib" rev-parse HEAD) == "$revision" ]]
+# The pinned revision, and nothing changed in it.
+[[ $(git -C "$lib" rev-parse HEAD) == "$revision" ]] ||
+    { echo "$lib is not at libASPL $revision: remove it and build again" >&2; exit 1; }
+git -C "$lib" diff --quiet HEAD -- ||
+    { echo "$lib has local changes: remove it and build again" >&2; exit 1; }
 d=build/DSDAC.driver/Contents
 mkdir -p "$d/MacOS" "$d/Resources" build/obj
 arch=(-Werror=unguarded-availability -arch arm64 -arch x86_64 -Xarch_arm64 -mmacosx-version-min=11.0 -Xarch_x86_64 -mmacosx-version-min=10.15)

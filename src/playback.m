@@ -554,9 +554,16 @@ static BOOL streamAudio(IOUSBHostDevice *device,const Rate *rate,DACRender rende
            (unsigned long long)t.missedMicroframes,(unsigned long long)t.failedBatches,(unsigned long long)t.reschedules,
            settings.batchMs,settings.slots,settings.leadMs,t.dsd ? 0 : settings.warmupMs);
     // Mute and stop the runtime, then back to the idle alternate setting.
-    BOOL muted=spi(c,0);
-    BOOL disabled=regWrite(c,0,2);
-    [audio selectAlternateSetting:0 error:NULL];
+    // Not after a timeout: a DAC that completes nothing answers no command
+    // either, and each would wait out its own timeout, seconds in all, past
+    // the time the driver's StopIO waits for this thread. The next start
+    // configures the runtime from the beginning.
+    BOOL muted=NO, disabled=NO;
+    if (!t.timedOut) {
+        muted=spi(c,0);
+        disabled=regWrite(c,0,2);
+        [audio selectAlternateSetting:0 error:NULL];
+    }
     [audio destroy];
     [control destroy];
     return ok && muted && disabled;

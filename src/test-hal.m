@@ -6,23 +6,29 @@ static OSStatus changed(AudioServerPlugInHostRef h, AudioObjectID obj, UInt32 n,
                         const AudioObjectPropertyAddress *addr) { return noErr; }
 // Settings storage, as coreaudiod provides it: the driver saves its learned
 // clock drift when a stream stops, so the host must implement both calls.
+// The driver calls them on threads of its own (it reads on its presence
+// monitor and writes on its storage queue), so every access takes the lock.
 static NSMutableDictionary *storage;
 static OSStatus copySetting(AudioServerPlugInHostRef host,CFStringRef key,CFPropertyListRef *data) {
     (void)host;
-    id value=storage[(__bridge NSString *)key];
+    id value;
+    @synchronized (storage) { value=storage[(__bridge NSString *)key]; }
     *data=value ? CFBridgingRetain(value) : NULL;
     return noErr;
 }
 static OSStatus saveSetting(AudioServerPlugInHostRef host,CFStringRef key,CFPropertyListRef data) {
     (void)host;
     if (!key || !data) return kAudioHardwareIllegalOperationError;
-    storage[(__bridge NSString *)key]=(__bridge id)data;
+    @synchronized (storage) { storage[(__bridge NSString *)key]=(__bridge id)data; }
     return noErr;
 }
 static OSStatus deleteSetting(AudioServerPlugInHostRef host,CFStringRef key) {
     (void)host;
-    [storage removeObjectForKey:(__bridge NSString *)key];
+    @synchronized (storage) { [storage removeObjectForKey:(__bridge NSString *)key]; }
     return noErr;
+}
+static id stored(NSString *key) {
+    @synchronized (storage) { return storage[key]; }
 }
 static AudioObjectID child(AudioServerPlugInDriverRef driver, AudioObjectID obj,
                            UInt32 selector,UInt32 scope) {
@@ -79,8 +85,11 @@ int main(int argc,char **argv) {
         }
         OSStatus stopped=(*driver)->StopIO(driver,device,1);
         // Stopping saves the learned drift and the safety floor (seconds,
-        // 20 to 64 ms), each a finite number under its key.
-        id drift=storage[@"ClockDriftV1"], floor=storage[@"RingFloorV1"];
+        // 20 to 64 ms), each a finite number under its key. The driver writes
+        // them after StopIO has returned, on its storage queue: wait for both,
+        // two seconds at most.
+        for (int i=0;i<100 && !(stored(@"ClockDriftV1") && stored(@"RingFloorV1"));++i) usleep(20000);
+        id drift=stored(@"ClockDriftV1"), floor=stored(@"RingFloorV1");
         BOOL saved=drift && [drift isKindOfClass:NSNumber.class] && isfinite([drift doubleValue]) &&
                    floor && [floor isKindOfClass:NSNumber.class] && [floor doubleValue]>=.0199 && [floor doubleValue]<=.0641;
         printf("HAL device %u stream %u write %d stop %d drift %s floor %s\n",device,stream,(int)status,(int)stopped,

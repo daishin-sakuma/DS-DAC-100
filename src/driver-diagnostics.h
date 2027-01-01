@@ -35,8 +35,11 @@ public:
         slot.seq.store(index + 1, std::memory_order_release);
     }
 
-    // Calls f(record) for each complete record at or after `from`. Returns
-    // the index to resume from and counts records lost to wraparound.
+    // Calls f(record) for each complete record at or after `from`, in order.
+    // Returns the index to resume from and counts records lost to
+    // wraparound. It stops at a record still being written (its thread took
+    // the index and has not finished the slot yet) and resumes there next
+    // time: going on past it would drop that record without counting it.
     template <class F> uint64_t drain(uint64_t from, uint64_t &lost, F f) const {
         const uint64_t end = next_.load(std::memory_order_acquire);
         if (end - from > capacity) {
@@ -45,7 +48,10 @@ public:
         }
         for (uint64_t i = from; i < end; ++i) {
             const Slot &slot = slots_[i % capacity];
-            if (slot.seq.load(std::memory_order_acquire) != i + 1) continue;
+            const uint64_t seq = slot.seq.load(std::memory_order_acquire);
+            // A later record already took the slot: this one is lost.
+            if (seq > i + 1) { ++lost; continue; }
+            if (seq != i + 1) return i;
             DiagnosticRecord r;
             r.index = i;
             r.host = slot.host.load(std::memory_order_relaxed);
@@ -54,7 +60,8 @@ public:
             r.b = slot.b.load(std::memory_order_relaxed);
             r.c = slot.c.load(std::memory_order_relaxed);
             std::atomic_thread_fence(std::memory_order_acquire);
-            if (slot.seq.load(std::memory_order_relaxed) != i + 1) continue;
+            // Overwritten while it was read (the journal went once around).
+            if (slot.seq.load(std::memory_order_relaxed) != i + 1) { ++lost; continue; }
             f(r);
         }
         return end;

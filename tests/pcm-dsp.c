@@ -143,6 +143,29 @@ int main(void) {
         assert(audio.samples && pcmConvolveWhile(&audio,&ir,lead,NULL,NULL));
         free(audio.samples); free(ir.samples); free(longIR);
     }
+    // The padding has a limit of its own. Without one, a large `lead` let an
+    // impulse of any length through (the limit on its length grows with the
+    // lead), and the sizes made from it could wrap.
+    {
+        const size_t frames=PCMMaxImpulseFrames+2*(size_t)PCMMaxImpulseLead+2;
+        PCMResult ir={.samples=calloc(frames*2,sizeof(float)),.frames=frames};
+        PCMResult audio={.samples=calloc(64*2,sizeof(float)),.frames=64};
+        assert(ir.samples && audio.samples);
+        ir.samples[0]=ir.samples[1]=1;
+        assert(!pcmConvolveWhile(&audio,&ir,PCMMaxImpulseLead+1,NULL,NULL));   // the lead is too long
+        assert(!pcmConvolveWhile(&audio,&ir,SIZE_MAX/2+1,NULL,NULL));          // 2*lead wraps to 0
+        assert(!pcmConvolveWhile(&audio,&ir,SIZE_MAX,NULL,NULL));
+        assert(!pcmConvolveWhile(&audio,&ir,PCMMaxImpulseLead,NULL,NULL));     // two frames over the limit
+        assert(audio.frames==64);                                              // and the audio is left as it was
+        // An impulse response too long to resample is refused before any
+        // memory is taken for it (its length is not read: nothing is copied).
+        size_t lead=7;
+        PCMResult none=pcmResampleImpulse(ir.samples,(size_t)PCMMaxOutputFrames+1,44100,192000,&lead);
+        assert(!none.samples && !none.frames && lead==0);
+        none=pcmResampleImpulse(ir.samples,SIZE_MAX/2,44100,192000,&lead);
+        assert(!none.samples && lead==0);
+        free(audio.samples); free(ir.samples);
+    }
     profile.bandwidth=101;
     assert(!pcmProcess(input,length,48000,96000,profile).samples);
 }

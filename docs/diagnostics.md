@@ -43,7 +43,7 @@ dist/dsdac-diag mark "通知音でプチッ"
 dist/dsdac-diag collect --minutes 30
 ```
 
-`~/Library/Logs/DS-DAC-100/DS-DAC-diagnostics-日時/` とその ZIP を作る。数十秒かかる。内容は次のとおり。
+`~/Library/Logs/DS-DAC-100/DS-DAC-diagnostics-日時/` とその ZIP を作る。数十秒かかる。`--out フォルダ` で出力先を変えられる。知らないオプションや、数でない `--minutes` は使い方を表示して終わる（終了コード 2）。内容は次のとおり。
 
 | ファイル | 内容 |
 | --- | --- |
@@ -54,9 +54,11 @@ dist/dsdac-diag collect --minutes 30
 | `log-dsdac.txt` | ドライバと USB 転送の統合ログ（`subsystem == "local.dsdac100"` などに一致する行） |
 | `log-coreaudio.txt` | coreaudiod とドライバサービスのエラー、過負荷（overload）、グリッチ |
 | `log-context.txt` | 通知音サーバとウィンドウの表示状態の変化（アプリ切り替えの目安） |
-| `system.txt` | macOS、機種、負荷、温度、電源設定、CPU 使用率の高いプロセス、全プロセスの一覧 |
+| `system.txt` | macOS、機種、負荷、温度、電源設定、CPU 使用率の高いプロセス、全プロセスの一覧（実行ファイルの名前だけ。引数は含めない） |
 | `usb.txt` | DS-DAC-100 の USB レジストリと USB ツリー |
 | `driver-install.txt` | インストール済みドライバの Info.plist、署名、同梱の転送設定 |
+
+レポートには、Mac の機種と設定、動いているプログラムの名前、オーディオ機器と USB 機器、ドライバと Core Audio のログが入る。フォルダと ZIP は本人だけが読める権限（700 と 600）で作る。0.3.27 までは全プロセスの引数（コマンドライン）も入っていた。引数にはパスワードやトークン、ファイル名が含まれることがあるので、0.3.28 で外した。公開の場所に載せる前に、中身を確認する。
 
 統合ログは macOS が数日で消すため、途切れたら早めに集める。
 
@@ -90,8 +92,12 @@ zsh では `log` が組み込みコマンドと重なるので、`/usr/bin/log` 
 
 | セレクタ | 用途 |
 | --- | --- |
-| `'dcdg'`（`DSDACDiagnosticsProperty`） | カウンタと現在の状態。設定パネルが毎秒数回読む |
+| `'dcdg'`（`DSDACDiagnosticsProperty`） | カウンタと現在の状態。設定パネルが、ウィンドウが見えている間だけ毎秒読む |
 | `'dcdx'`（`DSDACDiagnosticsDetailProperty`） | 上記に加えて `Events`、`History`、`Clients`。`dsdac-diag` が読む |
+
+`'dcdx'` を読むと、その時点までのイベントが `Events` に入る。`History` に 1 秒分を足すのは、背景スレッド（毎秒）とストリームの停止だけ。0.3.27 までは `'dcdx'` を読むたびに計測中の 1 秒を締めていたので、`dsdac-diag watch` のように続けて読むと、1 秒に満たない記録で 15 分の履歴が早く押し出され、ログの行も増えていた。
+
+これらのプロパティと設定（`'dcst'`）は、Core Audio のプロパティとして公開している。この Mac にログインしているユーザーのプロセスなら、どれでも読める。設定は書き込める（書けるのはスキーマにある項目と範囲だけ）。診断値には、再生中のアプリの PID とバンドル ID が入る。呼び出し元を確かめる仕組みは Core Audio のプラグインにはなく、ドライバは coreaudiod のサンドボックス内で動くので、利用者を限る処理は入れていない。複数人で使う Mac では、他のユーザーのプロセスからも読み書きできる点に注意する。
 
 主なキーは次のとおり。
 
@@ -165,4 +171,4 @@ zsh では `log` が組み込みコマンドと重なるので、`/usr/bin/log` 
 - イベントを増やす: `diagnostic-events.h` に番号・名前を追加し、障害なら `DSDACEventIsFault` にも加える。`diag.m` の `describe()` に説明を書く。引数に決まった値があるときは、`DSDACFloor*`・`DSDACTransport*` のように名前付きの定数を `diagnostic-events.h` に置く。
 - IO スレッドと USB スレッドの描画の連鎖（リングの読み出し、DSP、メーターへの受け渡し）からは `journal_.post()` と `atomicMax` / `atomicMin` だけを使う。ログ出力、確保、ロックは背景スレッド（`driver-publisher.h` の `DiagnosticsPublisher::publish`）で行う。
 - `realtime` は USB 送信スレッドのリアルタイム優先度の結果。`granted` なら有効、`FAILED 46`（`KERN_NOT_SUPPORTED`）は要求が受け付けられたのに実際には効いていないこと（設定後に読み返して確かめる。0.3.25 以降）を表す。
-- 試験: `tests/reconnect.mm` は、ドライバを読み込んで HAL の飛び・重複・時刻の飛び、空になったときの余裕の拡大、診断プロパティを確認する。`tests/driver-clock.cpp` は、44.1 / 48 / 192 kHz、書き込み単位 512 フレームと 50 ms、ずれ ±100 / ±400 ppm、周期的な 6 ms の停止で、2 時間分を模擬する。`tests/playback.m` は偽の USB バスで転送ループを動かし、エラーの許容と持続、`clock-lost`、転送の拒否、タイムアウト、停止時の検査、リアルタイム優先度の確認を試す。
+- 試験: `tests/reconnect.mm` は、ドライバを読み込んで HAL の飛び・重複・時刻の飛び、空になったときの余裕の拡大、診断プロパティを確認する。`tests/driver-clock.cpp` は、44.1 / 48 / 192 kHz、書き込み単位 512 フレームと 50 ms、ずれ ±100 / ±400 ppm、周期的な 6 ms の停止で、2 時間分を模擬する。`tests/playback.m` は偽の USB バスで転送ループを動かし、エラーの許容と持続、`clock-lost`、転送の拒否、タイムアウト（そのあと DAC へ命令を送らないこと）、停止時の検査、リアルタイム優先度の確認を試す。`tests/driver-settings.m` は、同梱のスキーマで設定の検査（選択肢、範囲、FIR 係数）を試す。

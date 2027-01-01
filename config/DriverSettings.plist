@@ -1346,7 +1346,7 @@
 		<key>default</key>
 		<integer>65536</integer>
 		<key>help</key>
-		<string>Mac側から受け取ったPCMを蓄えられる上限。大きさ自体は再生遅延ではありません。小さすぎると急な入力でデータがあふれます。</string>
+		<string>Mac側から受け取ったPCMを蓄えられる上限。大きさ自体は再生遅延ではありません。小さすぎると急な入力でデータがあふれます。安全フロアが必要とする量（入力レートで144 ms分。44.1 kHzで6,350、192 kHzで27,648フレーム）より小さい値は、その量まで引き上げて使います。</string>
 		<key>min</key>
 		<integer>1024</integer>
 		<key>max</key>

@@ -47,6 +47,7 @@ public:
         NSDictionary *settings;   // nil: the bundle's transfer settings
         bool reconnect;
         unsigned retryMs;
+        unsigned timeoutMs;       // the transport's completion timeout (TimeoutMs)
     };
     enum Stopped { NotRunning, Joined, SetAside };
 
@@ -74,14 +75,22 @@ public:
         startFailed_=false;
         active_=true;
         done_=false;
+        // A stopping transport waits up to TimeoutMs for the transfers in
+        // flight before it returns: stop() waits that much longer than for
+        // the standard timeout.
+        stopWait_=stopTimeout_+std::chrono::milliseconds(stream.timeoutMs>standardTimeoutMs ? stream.timeoutMs-standardTimeoutMs : 0);
         thread_=std::thread([this,stream] { run(stream); });
         std::unique_lock lock(mutex_);
         if (!readyChanged_.wait_for(lock,startTimeout_,[this]{return ready_!=0;})) {
             // The DAC did not answer: give up the start and let the worker
-            // wind down on its own. stop() collects it without blocking HAL.
+            // wind down on its own. It is set aside at once: HAL sends no
+            // StopIO after a failed start, so the next StartIO would
+            // otherwise wait the whole stop timeout for it before being
+            // refused. refuseWhileStuck() collects it once it has returned.
             active_=false;
             lock.unlock();
             readyChanged_.notify_all();
+            stuck_=std::move(thread_);
             journal_.post(DSDACEventStartTimeout,milliseconds(startTimeout_),0,0);
             os_log_error(OS_LOG_DEFAULT,"DS-DAC start timed out after %lld ms",(long long)milliseconds(startTimeout_));
             return kAudioHardwareNotRunningError;
@@ -101,13 +110,13 @@ public:
         bool done;
         {
             std::unique_lock lock(mutex_);
-            done=readyChanged_.wait_for(lock,stopTimeout_,[this]{return done_.load();});
+            done=readyChanged_.wait_for(lock,stopWait_,[this]{return done_.load();});
         }
         if (!done) {
             stuck_=std::move(thread_);
-            journal_.post(DSDACEventStopTimeout,milliseconds(stopTimeout_),0,0);
+            journal_.post(DSDACEventStopTimeout,milliseconds(stopWait_),0,0);
             os_log_error(OS_LOG_DEFAULT,"DS-DAC stop timed out after %lld ms; the USB worker is set aside",
-                         (long long)milliseconds(stopTimeout_));
+                         (long long)milliseconds(stopWait_));
             return SetAside;
         }
         thread_.join();
@@ -143,6 +152,8 @@ public:
 private:
     // A first start that fails is tried again every 250 ms for 3 s.
     static constexpr auto startRetryInterval=std::chrono::milliseconds(250);
+    // The completion timeout the stop timeout allows for (TimeoutMs's default).
+    static constexpr unsigned standardTimeoutMs=1000;
 
     static int64_t milliseconds(std::chrono::milliseconds duration) {
         return (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
@@ -211,5 +222,7 @@ private:
     std::atomic<bool> active_{false}, done_{true};
     // Start covers a firmware boot if the presence monitor has not done it.
     std::chrono::milliseconds startTimeout_{15000}, stopTimeout_{2000}, startRetry_{3000};
+    // HAL's control thread: the stop timeout of the stream started last.
+    std::chrono::milliseconds stopWait_{2000};
 };
 }

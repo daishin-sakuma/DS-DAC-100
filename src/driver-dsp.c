@@ -7,6 +7,9 @@
 static double gain(double db) { return pow(10,db/20); }
 
 DriverBiquad driverEQFilter(unsigned type,unsigned channel,double hz,double db,double q,double rate) {
+    // Without a rate, a frequency or a Q there is no filter to design (the
+    // coefficients would not be numbers): the signal passes unchanged.
+    if (!(rate>0) || !(hz>0) || !(q>0)) return (DriverBiquad){.b0=1,.channel=channel};
     double angle=2*M_PI*fmin(hz,rate*.475)/rate;
     double cosine=cos(angle), sine=sin(angle);
     double alpha=sine/(2*q), A=pow(10,db/40);
@@ -83,6 +86,8 @@ void driverDSPInit(DriverDSP *d,DriverDSPSettings p,unsigned rate) {
     memset(d,0,sizeof *d);
     // The FIR history holds DSDACFIRCapacity taps; never trust a caller's count.
     for (unsigned c=0;c<4;++c) if (p.firCount[c]>DSDACFIRCapacity) p.firCount[c]=DSDACFIRCapacity;
+    // Nothing below can be set up without a rate: pass the signal through.
+    if (!rate) { p.bypass=1; p.truePeak=0; }
     d->settings=p;
     d->rate=rate;
     d->inputGain=gain(p.inputGain);
@@ -146,7 +151,7 @@ void driverDSPRender(DriverDSP *d,float *samples,unsigned frames) {
             for (unsigned c=0;c<2;++c) d->crossfeedState[c]+=d->crossfeedAlpha*(x[c]-d->crossfeedState[c]);
             double routed[2];
             for (unsigned c=0;c<2;++c) {
-                routed[c]=(x[c]*(1-p->crossfeed)+p->crossfeed*d->crossfeedState[1-c])*d->channelGain[c];
+                routed[c]=x[c]*(1-p->crossfeed)+p->crossfeed*d->crossfeedState[1-c];
                 d->firHistory[c][d->firCursor]=routed[c];
             }
             for (unsigned c=0;c<2;++c) {
@@ -155,6 +160,11 @@ void driverDSPRender(DriverDSP *d,float *samples,unsigned frames) {
                     y+=p->fir[c][t]*d->firHistory[c][(d->firCursor+DSDACFIRCapacity-t)%DSDACFIRCapacity];
                 for (unsigned t=0;t<p->firCount[c+2];++t)
                     y+=p->fir[c+2][t]*d->firHistory[1-c][(d->firCursor+DSDACFIRCapacity-t)%DSDACFIRCapacity];
+                // The channel's trim and polarity, on what it puts out: after
+                // everything mixed into it, the other channel's part through
+                // the cross FIR included (which once came with the other
+                // channel's trim and polarity instead).
+                y*=d->channelGain[c];
                 if (d->delays[c]) {
                     d->delay[c][d->cursor]=(float)y;
                     y=d->delay[c][(d->cursor+DSDACDelayCapacity-d->delays[c])%DSDACDelayCapacity];

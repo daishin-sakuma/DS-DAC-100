@@ -80,7 +80,9 @@ public:
 
     // --- Diagnostics ('dcdg', and with the detail 'dcdx').
     CFPropertyListRef copyDiagnostics(bool detail=true) {
-        if (detail) publish();
+        // The events posted since the last read; the seconds of the history
+        // stay the publisher thread's (see DiagnosticsPublisher::publish).
+        if (detail) publisher_.drain();
         NSMutableDictionary *d=[@{@"Running":@(worker_.active().load()),@"InputRate":@(ring_.inputRate().load()),
           @"OutputRate":@(ring_.outputRate().load()),@"DiscardedFrames":@(counters_.overrunFrames.load()),
           @"SilenceFrames":@(counters_.underrunFrames.load()),@"BufferRecoveries":@(counters_.bufferRecoveries.load()),
@@ -157,7 +159,7 @@ public:
         // The settings the next stream will start with, also before any
         // stream ran and after the transfer profile was changed. Computed
         // here, so a call on another thread cannot mix in its values.
-        NSDictionary *settings=store_.available() ? CFBridgingRelease(copySettings()) : nil;
+        NSDictionary *settings=streamSettings();
         updateTransferShape(settings);
         const TransferSettings transfer=transferSettings(settings ?: store_.bundleTransfer());
         const UInt32 frames=(UInt32)llround(presentationSeconds(next.value,transfer.batchMs,transferAheadMs(transfer))*rate);
@@ -181,7 +183,7 @@ public:
         const unsigned inRate=device->GetNominalSampleRate();
         store_.awaitFirstLoad();
         learnedFromStore_=store_.loaded();
-        NSDictionary *settings=store_.available() ? CFBridgingRelease(copySettings()) : nil;
+        NSDictionary *settings=streamSettings();
         const SettingsStore::Learned saved=store_.learned();
         const StreamConfig config=streamConfig(settings,inRate);
         ring_.prepare(config,saved.floor);
@@ -207,7 +209,8 @@ public:
                (settings ?: store_.bundleTransfer())[@"Profile"] ?: @"default",batchMs_.load(),
                queueDepth_.load(),config.prefillMs,settings[@"Bypass"],config.ratePolicy);
         dacSetEventHandler(transportEvent,this);
-        return worker_.start({config.outputRate,settings,config.reconnect,config.retryMs});
+        return worker_.start({config.outputRate,settings,config.reconnect,config.retryMs,
+                              transferSettings(settings ?: store_.bundleTransfer()).timeoutMs});
     }
     void OnStopIO() override {
         switch (worker_.stop()) {
@@ -262,6 +265,17 @@ private:
     static constexpr int diagnosticsVersion=2;
     // The read position's sawtooth around the floor, on average (the reported latency).
     static constexpr double lagSawtoothSeconds=.004;
+
+    // The settings a stream starts with now; nil without storage, for the
+    // defaults (see driver-stream-config.h). Also nil when the settings are
+    // empty: a bundle whose DriverSettings.plist cannot be read has no schema,
+    // and settings without any item would play silence (a signal matrix of
+    // zeros) in a ring of the smallest size.
+    NSDictionary *streamSettings() {
+        if (!store_.available()) return nil;
+        NSDictionary *settings=CFBridgingRelease(copySettings());
+        return settings.count ? settings : nil;
+    }
 
     // --- The USB transport's callbacks (playback.h), on the USB worker.
     // `context` is the Output.

@@ -10,7 +10,7 @@ DS-DAC-100 を「DS-DAC-100」というステレオ出力として Core Audio �
 
 ## 対象 macOS
 
-KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対象外](https://www.korg.com/jp/support/download/software/0/528/4476/) としている。現行（0.3.27）のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
+KORG は DS-DAC-100 の純正ドライバを [Catalina 以降はサポート対象外](https://www.korg.com/jp/support/download/software/0/528/4476/) としている。現行（0.3.28）のインストーラは次の macOS を対象とする。各 OS で利用できる CPU に対応する共通パッケージ。
 
 | macOS | 対象 CPU | 実機での確認 |
 | --- | --- | --- |
@@ -65,7 +65,7 @@ Command Line Tools は Big Sur 11 以降に入る版（macOS 13.1 SDK 以降）�
 4. 必要なら試験を実行する。
 
    ```sh
-   make check          # ドライバのクロック、再生、再接続、DSP、メーターの模擬試験
+   make check          # ドライバのクロック、再生、再接続、DSP、設定、メーターの模擬試験
    ```
 
    実機をつながなくても実行できる。Intel の Mac では x86_64 版だけを試験する。
@@ -78,7 +78,7 @@ Command Line Tools は Big Sur 11 以降に入る版（macOS 13.1 SDK 以降）�
 | --- | --- |
 | `xcrun: error: invalid active developer path` | Command Line Tools が入っていない。`xcode-select --install` を実行する。 |
 | `hdiutil: attach failed` や `Required firmware image missing in DMG` | DMG がプロジェクト直下にないか、名前や中身が違う。KORG から入手した `AudioGate4_and_USBAudioDevice_Setup_r4.dmg` をそのまま置く。 |
-| libASPL の取得に失敗する | インターネット接続を確認し、`build/libASPL` を削除してから再実行する。 |
+| libASPL の取得に失敗する | インターネット接続を確認して再実行する。途中で止まった取得（`build/libASPL.partial`）は次のビルドでやり直す。「not at libASPL …」「has local changes」と出たら `build/libASPL` を削除してから再実行する。 |
 | 途中で失敗した後のやり直し | `rm -rf build dist/DS-DAC-100.pkg` で中間ファイルを消して `make package` を実行する。 |
 
 ## インストールと再生

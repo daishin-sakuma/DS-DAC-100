@@ -36,8 +36,10 @@ static double hostTicksPerSecond() {
     return ticks;
 }
 static double hostToUnix(uint64_t host) {
+    // The difference as integers: host ticks as doubles lose their last
+    // bits once a Mac has been up for months.
     const uint64_t now=mach_absolute_time();
-    const double offset=(double(now)-double(host))/hostTicksPerSecond();
+    const double offset=(now>=host ? double(now-host) : -double(host-now))/hostTicksPerSecond();
     return [NSDate date].timeIntervalSince1970-offset;
 }
 static double ticksToMs(uint64_t ticks) { return ticks*1000.0/hostTicksPerSecond(); }
@@ -79,17 +81,21 @@ public:
         if (thread_.joinable()) thread_.join();
     }
 
-    // Any thread: turn journal records into log lines and keep a short
-    // per-second history for dsdac-diag.
+    // Any thread, as often as asked (a 'dcdx' read): turn the journal's new
+    // records into log lines and keep them for dsdac-diag. Each record is
+    // taken once.
+    void drain() {
+        std::lock_guard publishing(publishMutex_);
+        keep(freshEvents(),nil);
+    }
+    // The publisher thread, once a second, and the end of a stream: the
+    // journal as above, and the window's measurements as one record of the
+    // per-second history. Not on a diagnostics read: every call ends the
+    // window, so a reader polling 'dcdx' would cut the seconds short, push
+    // the 15 minutes of history out sooner and add to the log.
     void publish() {
         std::lock_guard publishing(publishMutex_);
-        std::vector<DiagnosticRecord> fresh;
-        uint64_t lost=0;
-        journalCursor_=journal_.drain(journalCursor_,lost,[&](const DiagnosticRecord &r) { fresh.push_back(r); });
-        lostEvents_+=lost;
-        if (lost) os_log_error(diagnosticsLog(),"DS-DAC diagnostics lost %llu events",(unsigned long long)lost);
-        NSMutableArray *entries=[NSMutableArray array];
-        for (const auto &r:fresh) [entries addObject:eventRecord(r)];
+        NSArray *entries=freshEvents();
         const auto w=window_.take();
         const double now=[NSDate date].timeIntervalSince1970;
         const double elapsed=lastPublish_ ? now-lastPublish_ : 1;
@@ -104,15 +110,7 @@ public:
                 logSecond(w,in);
             }
         }
-        std::lock_guard guard(historyMutex_);
-        for (NSDictionary *e in entries) {
-            events_.push_back(e);
-            if (events_.size()>eventsKept) events_.pop_front();
-        }
-        if (second) {
-            history_.push_back(second);
-            if (history_.size()>secondsKept) history_.pop_front();
-        }
+        keep(entries,second);
     }
     // Read by the diagnostics property on HAL's threads without the publish lock.
     uint64_t lostEvents() const { return lostEvents_.load(); }
@@ -200,6 +198,30 @@ private:
     // Seconds without a fault between two statistics lines in the log.
     static constexpr unsigned quietLogSeconds=10;
 
+    // With publishMutex_ held: the journal's records since the last call,
+    // logged and as dictionaries.
+    NSArray *freshEvents() {
+        std::vector<DiagnosticRecord> fresh;
+        uint64_t lost=0;
+        journalCursor_=journal_.drain(journalCursor_,lost,[&](const DiagnosticRecord &r) { fresh.push_back(r); });
+        lostEvents_+=lost;
+        if (lost) os_log_error(diagnosticsLog(),"DS-DAC diagnostics lost %llu events",(unsigned long long)lost);
+        NSMutableArray *entries=[NSMutableArray array];
+        for (const auto &r:fresh) [entries addObject:eventRecord(r)];
+        return entries;
+    }
+    // Adds events, and a second of history if there is one, to what is kept.
+    void keep(NSArray *entries,NSDictionary *second) {
+        std::lock_guard guard(historyMutex_);
+        for (NSDictionary *e in entries) {
+            events_.push_back(e);
+            if (events_.size()>eventsKept) events_.pop_front();
+        }
+        if (second) {
+            history_.push_back(second);
+            if (history_.size()>secondsKept) history_.pop_front();
+        }
+    }
     NSDictionary *eventRecord(const DiagnosticRecord &r) {
         const double t=hostToUnix(r.host);
         const char *name=DSDACEventName(r.type);

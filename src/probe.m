@@ -56,13 +56,14 @@ static int probe(void) {
                                      queue:nil error:&error interestHandler:nil];
     IOObjectRelease(service);
     if (!device) {
-        fprintf(stderr, "USB open 0x%08x: %s\n", (unsigned)error.code, error.description.UTF8String);
+        fprintf(stderr, "USB open 0x%08x: %s\n", (unsigned)error.code,
+                error ? error.description.UTF8String : "unknown error");
         return 1;
     }
     const IOUSBConfigurationDescriptor *cfg = [device configurationDescriptorWithIndex:0 error:&error];
     int result = 1;
     if (cfg) result = describe(cfg);
-    else fprintf(stderr, "USB configuration: %s\n", error.description.UTF8String);
+    else fprintf(stderr, "USB configuration: %s\n", error ? error.description.UTF8String : "unknown error");
     int identity = readBootIdentity(device);
     [device destroy];
     return result || identity;
