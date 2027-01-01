@@ -101,6 +101,9 @@ public:
     // worker that does not return is set aside (still owned, joined at
     // unload) so HAL's control thread is never held by a stuck transfer.
     Stopped stop() {
+        // The time allowed counts from here, whatever comes before the wait.
+        // (The worker holds the lock for moments only: see awaitDevice.)
+        const auto deadline=std::chrono::steady_clock::now()+stopWait_;
         {
             std::lock_guard guard(mutex_);
             active_=false;
@@ -110,7 +113,7 @@ public:
         bool done;
         {
             std::unique_lock lock(mutex_);
-            done=readyChanged_.wait_for(lock,stopWait_,[this]{return done_.load();});
+            done=readyChanged_.wait_until(lock,deadline,[this]{return done_.load();});
         }
         if (!done) {
             stuck_=std::move(thread_);
@@ -201,14 +204,22 @@ private:
         return false;
     }
     // After a USB failure: until the DAC is back on the bus, checking every
-    // `retryMs`, or the stream stops.
+    // `retryMs`, or the stream stops. The check is a synchronous search in
+    // IOKit, which can take long: it runs without the lock, so stop() (which
+    // takes the lock before its bounded wait) is never held up by it. A
+    // stream stopped meanwhile is seen by run(), which starts nothing then,
+    // also when the search found the DAC.
     void awaitDevice(unsigned retryMs) {
-        do {
-            std::unique_lock lock(mutex_);
-            readyChanged_.wait_for(lock,std::chrono::milliseconds(retryMs),[this]{return !active_;});
-            if (!active_) break;
-            @autoreleasepool { if (isPresent_()) break; }
-        } while (active_);
+        for (;;) {
+            {
+                std::unique_lock lock(mutex_);
+                readyChanged_.wait_for(lock,std::chrono::milliseconds(retryMs),[this]{return !active_;});
+                if (!active_) return;
+            }
+            bool found;
+            @autoreleasepool { found=isPresent_(); }
+            if (found || !active_) return;
+        }
     }
 
     Owner &owner_;

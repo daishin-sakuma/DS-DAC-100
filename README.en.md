@@ -10,7 +10,7 @@
 
 ![Equalizer page of the DS-DAC-100 settings panel](docs/images/settings-panel-equalizer.png)
 
-> **New to the Terminal?** The [step-by-step install guide](docs/install-guide.en.md) walks through everything from the first download to the first sound. [Releases](https://github.com/daishin-sakuma/DS-DAC-100/releases) from 0.3.29 on come with an installer app (`DS-DAC-100-Installer.zip`) that needs no Terminal.
+> **New to the Terminal?** The [step-by-step install guide](docs/install-guide.en.md) walks through everything from the first download to the first sound. [Releases](https://github.com/daishin-sakuma/DS-DAC-100/releases) from 0.3.30 on come with an installer app (`DS-DAC-100-Installer.zip`) that needs no Terminal.
 
 ## Who this is for
 
@@ -31,7 +31,7 @@ KORG's release notes say that the DS-DAC driver is [no longer supported on macOS
 
 ## Supported macOS versions
 
-The current installer (0.3.29) is a universal package built for the following systems.
+The current installer (0.3.30) is a universal package built for the following systems.
 
 | macOS | CPU | Tested on real hardware |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ The minimum system is 10.15 for the Intel slice and 11.0 for the Apple silicon s
 
 ## Build
 
-You do not have to build anything: [releases](https://github.com/daishin-sakuma/DS-DAC-100/releases) from 0.3.29 on come with an installer app (see the [install guide](docs/install-guide.en.md#the-easy-way-the-installer-app)). This section is about making the installer from the source code.
+You do not have to build anything: [releases](https://github.com/daishin-sakuma/DS-DAC-100/releases) from 0.3.30 on come with an installer app (see the [install guide](docs/install-guide.en.md#the-easy-way-the-installer-app)). This section is about making the installer from the source code.
 
 The installer (`dist/DS-DAC-100.pkg`) is not in the repository. The DS-DAC-100 needs KORG's firmware, which cannot be redistributed, so you build the installer on your own Mac from KORG's official installer. The Mac you build on and the Mac you use may be different machines.
 
@@ -139,7 +139,7 @@ No. Any app that plays through the Mac's sound output works. You do not need to 
 
 ### Why do I have to download KORG's file myself?
 
-The DS-DAC-100 receives its firmware from the computer every time it is connected. That firmware belongs to KORG and cannot be redistributed, so you obtain KORG's official installer yourself and the firmware is taken out of it on your Mac. With the installer app that comes with releases from 0.3.29 on, that is one drag of KORG's file. You can also build everything from the source code. The [install guide](docs/install-guide.en.md) covers both.
+The DS-DAC-100 receives its firmware from the computer every time it is connected. That firmware belongs to KORG and cannot be redistributed, so you obtain KORG's official installer yourself and the firmware is taken out of it on your Mac. With the installer app that comes with releases from 0.3.30 on, that is one drag of KORG's file. You can also build everything from the source code. The [install guide](docs/install-guide.en.md) covers both.
 
 ### Is it free? What does it install?
 

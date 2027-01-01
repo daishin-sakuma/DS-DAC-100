@@ -85,6 +85,9 @@ public:
           @"ClipCandidates":@(counters_.clips.load()),@"InputGaps":@(counters_.inputGaps.load()),@"Peak":@(counters_.peak.load()),
           @"TruePeakEnabled":@(counters_.truePeakEnabled.load()),@"TruePeak":@(counters_.truePeak.load())} mutableCopy];
         const double in=std::max(1u,ring_.inputRate().load());
+        unsigned level=0;
+        const bool levelKnown=ring_.levelFrames(level);
+        const SettingsStore::SaveState save=store_.saveState();
         [d addEntriesFromDictionary:@{
             @"DiagnosticsVersion":@(diagnosticsVersion),@"DriverVersion":version_ ?: @"unknown",
             @"SessionStart":@(sessionStart_.load()),@"Now":@([NSDate date].timeIntervalSince1970),
@@ -94,9 +97,13 @@ public:
             @"TransportErrors":@(counters_.transportErrors.load()),@"WorkerStalls":@(counters_.workerStalls.load()),
             @"Reconnects":@(counters_.reconnects.load()),@"LostEvents":@(publisher_.lostEvents()),
             @"FloorMs":@(ring_.floorMicros().load()/1000.0),@"RefillTargetMs":@(ring_.refillTargetFrames()*1000.0/in),
-            @"LevelMs":@(double(ring_.levelFrames())*1000.0/in),@"LagMs":@(ring_.lagFrames()*1000.0/in),
+            @"LevelMs":@(levelKnown ? double(level)*1000.0/in : -1.0),@"LagMs":@(ring_.lagFrames()*1000.0/in),
             @"MaxWriteFrames":@(ring_.maxWriteFrames()),@"ClockPPM":@((clockRate()-1)*1e6),
-            @"RingLimitFrames":@(ring_.limitFrames())}];
+            @"RingLimitFrames":@(ring_.limitFrames()),
+            // The settings in Core Audio's storage (driver-store.h).
+            @"SettingsLoaded":@(save.loaded),@"SettingsGeneration":@(save.generation),
+            @"SettingsSaved":@(save.saved),@"SettingsSaveFailed":@(save.failed),
+            @"StorageWriteFailures":@(save.failures)}];
         publisher_.addRecords(d,detail);
         return CFBridgingRetain(d);
     }
@@ -247,6 +254,8 @@ public:
     void seedClock(double drift) { ring_.seedClock(drift); clockSeeded_=true; }
     void setTimeouts(std::chrono::milliseconds start,std::chrono::milliseconds stop) { worker_.setTimeouts(start,stop); }
     void setStartRetry(std::chrono::milliseconds window) { worker_.setStartRetry(window); }
+    // Returns once every storage write queued so far has been made.
+    void drainStorage() { store_.drain(); }
 
 private:
     // The diagnostics property's format (docs/diagnostics.md).
@@ -279,7 +288,13 @@ private:
     static int running(void *context) { return static_cast<Output *>(context)->worker_.running(); }
     static void started(void *context,int ok) {
         auto *self=static_cast<Output *>(context);
-        self->worker_.started(ok,[self] { self->ring_.restartAfterReconnect(); });
+        // After a reconnect the ring starts over and refills: the DSP forgets
+        // the signal from before too, or its delay lines and filters would
+        // play the old programme's tail into the silence.
+        self->worker_.started(ok,[self] {
+            self->ring_.restartAfterReconnect();
+            driverDSPResetHistory(&self->dsp_);
+        });
     }
     static void render(void *context,float *samples,unsigned frames) {
         auto *self=static_cast<Output *>(context);

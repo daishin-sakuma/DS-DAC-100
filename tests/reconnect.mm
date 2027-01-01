@@ -12,7 +12,13 @@ static std::atomic<bool> hangTest{false}, hangRelease{false}, hangStarted{false}
 static DACRender manualRender;
 static DACStarted manualStarted;
 static void *manualContext;
-static bool simulatedPresence() { ++probes; return connected; }
+// A search for the DAC that takes this long (IOKit's can).
+static std::atomic<int> presenceDelayMs{0};
+static bool simulatedPresence() {
+    ++probes;
+    if (presenceDelayMs>0) std::this_thread::sleep_for(std::chrono::milliseconds(presenceDelayMs.load()));
+    return connected;
+}
 extern "C" int playDAC(const char *, unsigned, DACRender render, DACRunning running,
                        DACStarted started, void *context) {
     if (hangTest) {
@@ -55,6 +61,7 @@ extern "C" int bootDAC(const char *) { return 0; }
 static NSDictionary *storedPlayback;
 static NSNumber *storedFloor, *storedDrift;
 static NSMutableDictionary *storageWrites;   // key -> last value written
+static std::atomic<bool> failSettingsWrites{false};   // storage refuses the settings
 static OSStatus storageCopy(AudioServerPlugInHostRef,CFStringRef key,CFPropertyListRef *data) {
     *data=NULL;
     if (CFEqual(key,CFSTR("PlaybackSettingsV1")) && storedPlayback) *data=CFBridgingRetain(storedPlayback);
@@ -63,11 +70,15 @@ static OSStatus storageCopy(AudioServerPlugInHostRef,CFStringRef key,CFPropertyL
     return noErr;
 }
 static OSStatus storageWrite(AudioServerPlugInHostRef,CFStringRef key,CFPropertyListRef data) {
+    if (failSettingsWrites && CFEqual(key,CFSTR("PlaybackSettingsV1"))) return kAudioHardwareUnspecifiedError;
     @synchronized (storageWrites) { storageWrites[(__bridge NSString *)key]=(__bridge id)data; }
     return noErr;
 }
-static NSDictionary *writesSoFar() {
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));   // the storage queue drains
+// What storage holds once every write `output` has queued so far was made:
+// the driver's storage queue is waited for, not a fixed time, so a write
+// still to come is never taken for no write.
+static NSDictionary *writesSoFar(Output &output) {
+    output.drainStorage();
     @synchronized (storageWrites) { return [storageWrites copy]; }
 }
 static OSStatus storageDelete(AudioServerPlugInHostRef,CFStringRef) { return noErr; }
@@ -701,7 +712,7 @@ int main() { @autoreleasepool {
         assert([early[@"Profile"] isEqual:@"Standard"]);
         early[@"Profile"]=@"Stable";
         stored.setSettings((__bridge CFPropertyListRef)early);
-        assert(!writesSoFar()[@"PlaybackSettingsV1"]);
+        assert(!writesSoFar(stored)[@"PlaybackSettingsV1"]);
 
         // The delay reported for the next stream, from its starting floor.
         auto latency=[&](double floor) {
@@ -724,7 +735,7 @@ int main() { @autoreleasepool {
         stall(45);
         assert(std::fabs([CFBridgingRelease(stored.copyDiagnostics(false))[@"FloorMs"] doubleValue]-45)<.5);
         stored.OnStopIO();
-        assert(!writesSoFar()[@"RingFloorV1"] && !writesSoFar()[@"ClockDriftV1"]);
+        assert(!writesSoFar(stored)[@"RingFloorV1"] && !writesSoFar(stored)[@"ClockDriftV1"]);
         assert(storedDevice->GetLatency()==latency(.020));
 
         stored.loadStorage();
@@ -733,7 +744,7 @@ int main() { @autoreleasepool {
         NSDictionary *now=CFBridgingRelease(stored.copySettings());
         assert([now[@"Profile"] isEqual:@"Stable"]);                       // the panel's change
         assert([now[@"PrefillMs"] intValue]==40 && [now[@"RatePolicy"] intValue]==2);   // kept
-        NSDictionary *saved=writesSoFar()[@"PlaybackSettingsV1"];
+        NSDictionary *saved=writesSoFar(stored)[@"PlaybackSettingsV1"];
         assert([saved isEqual:now]);
 
         // The next stream starts from the stored floor (40 ms, not 20 ms).
@@ -744,11 +755,11 @@ int main() { @autoreleasepool {
         // stored, and the next stream's delay reported with it.
         stall(55);
         stored.OnStopIO();
-        assert([writesSoFar()[@"RingFloorV1"] doubleValue]==.055);
+        assert([writesSoFar(stored)[@"RingFloorV1"] doubleValue]==.055);
         assert(storedDevice->GetLatency()==latency(.055));
         // It started from the stored drift, not from what the stream before
         // the load learned (and rendered too little to learn more).
-        assert([writesSoFar()[@"ClockDriftV1"] doubleValue]==.0002);
+        assert([writesSoFar(stored)[@"ClockDriftV1"] doubleValue]==.0002);
 
         // The next stream on the same Output starts from what the last one
         // kept: the floor it saved and the drift it learned.
@@ -756,11 +767,11 @@ int main() { @autoreleasepool {
         assert(std::fabs([CFBridgingRelease(stored.copyDiagnostics(false))[@"FloorMs"] doubleValue]-55)<.5);
         playSteady(stored,2.2);
         stored.OnStopIO();
-        const double learned=[writesSoFar()[@"ClockDriftV1"] doubleValue];
-        assert(learned!=.0002 && [writesSoFar()[@"RingFloorV1"] doubleValue]==.055);
+        const double learned=[writesSoFar(stored)[@"ClockDriftV1"] doubleValue];
+        assert(learned!=.0002 && [writesSoFar(stored)[@"RingFloorV1"] doubleValue]==.055);
         assert(stored.OnStartIO()==noErr);
         stored.OnStopIO();
-        assert([writesSoFar()[@"ClockDriftV1"] doubleValue]==learned);
+        assert([writesSoFar(stored)[@"ClockDriftV1"] doubleValue]==learned);
         manualTest=false;
 
         // After the load, a change of transfer profile while nothing plays is
@@ -772,7 +783,7 @@ int main() { @autoreleasepool {
         settings[@"Profile"]=@"Stable";
         stored.setSettings((__bridge CFPropertyListRef)settings);
         assert(std::fabs(stored.presentationSeconds()-standard-.032)<1e-9);
-        assert([writesSoFar()[@"PlaybackSettingsV1"][@"Profile"] isEqual:@"Stable"]);
+        assert([writesSoFar(stored)[@"PlaybackSettingsV1"][@"Profile"] isEqual:@"Stable"]);
 
         // With the resampler (44.1 kHz to a DAC at 192 kHz). Steady programme
         // on the timeline plays without a fault. Then the ring runs dry: the
@@ -908,5 +919,174 @@ int main() { @autoreleasepool {
             ring->prepare(config,NAN);
             assert(ring->limitFrames()==40000);
         }
+
+        // A reconnect: the ring starts over and gives silence while it
+        // refills. The DSP must not play what it remembers of the programme
+        // before into that silence (its delay lines, FIRs and filters), with
+        // no delay, a short one and a long one, and the cross FIRs in use.
+        for (int delay : {0,1,20}) {
+            auto device=std::make_shared<Device>(context,aspl::DeviceParameters{});
+            Output restarted(device,"",simulatedPresence);
+            restarted.configure(std::make_shared<aspl::Storage>(context),bundle);
+            restarted.loadStorage();
+            NSMutableDictionary *s=[CFBridgingRelease(restarted.copySettings()) mutableCopy];
+            [s addEntriesFromDictionary:@{@"Bypass":@0,@"Quantization":@0,@"LeftDelay":@(delay),@"RightDelay":@(20-delay),
+                                          @"FIRRightToLeft":@"0 0 0 0.5",@"FIRLeftToRight":@"0 0 0.25"}];
+            restarted.setSettings((__bridge CFPropertyListRef)s);
+            NSDictionary *held=CFBridgingRelease(restarted.copySettings());
+            assert([held[@"Bypass"] intValue]==0 && [held[@"LeftDelay"] doubleValue]==delay && [held[@"FIRRightToLeft"] length]>0);
+            manualTest=true;
+            assert(restarted.OnStartIO()==noErr);
+            std::vector<float> input(2*8192), out(2*64);
+            for (unsigned i=0;i<8192;++i) { input[2*i]=.5f; input[2*i+1]=-.25f; }
+            restarted.OnWriteMixedOutput({},0,0,input.data(),8192*8);
+            // 6400 frames: more than the longest delay line at the DAC's rate
+            // (20 ms at 176.4 kHz, the stored rate policy's, is 3528 frames).
+            for (unsigned i=0;i<100;++i) manualRender(manualContext,out.data(),64);
+            assert(out[126]!=0 && out[127]!=0);              // the programme plays
+            assert(std::fabs(out[126]-.5f)>.01f);             // through the cross FIR, not bypassed
+            manualStarted(manualContext,1);                   // the DAC came back
+            for (unsigned i=0;i<100;++i) {
+                manualRender(manualContext,out.data(),64);
+                for (float sample : out) assert(sample==0);
+            }
+            // New programme fades in as usual.
+            for (unsigned block=0;block<8;++block)
+                restarted.OnWriteMixedOutput({},0,8192.0*(block+1),input.data(),8192*8);
+            bool heard=false;
+            for (unsigned i=0;i<400 && !heard;++i) {
+                manualRender(manualContext,out.data(),64);
+                heard=out[126]!=0;
+            }
+            assert(heard);
+            restarted.OnStopIO();
+            manualTest=false;
+        }
+
+        // What storage did with the settings. A write that fails is told
+        // apart from one that was made: the settings are in use, but not
+        // reported as saved; setting them again saves them, and a driver
+        // started afterwards finds them.
+        {
+            auto device=std::make_shared<Device>(context,aspl::DeviceParameters{});
+            Output saving(device,"",simulatedPresence);
+            saving.configure(std::make_shared<aspl::Storage>(context),bundle);
+            auto state=[&] { saving.drainStorage(); return diagnosticsOf(saving); };
+            assert(![state()[@"SettingsLoaded"] boolValue] && [state()[@"SettingsGeneration"] intValue]==0);
+            saving.loadStorage();
+            assert([state()[@"SettingsLoaded"] boolValue] && [state()[@"SettingsSaved"] intValue]==0);
+            @synchronized (storageWrites) { [storageWrites removeAllObjects]; }
+            NSMutableDictionary *s=[CFBridgingRelease(saving.copySettings()) mutableCopy];
+            s[@"LeftDelay"]=@1;
+            failSettingsWrites=true;
+            saving.setSettings((__bridge CFPropertyListRef)s);
+            NSDictionary *failed=state();
+            assert([failed[@"SettingsGeneration"] intValue]==1 && [failed[@"SettingsSaveFailed"] intValue]==1);
+            assert([failed[@"SettingsSaved"] intValue]==0 && [failed[@"StorageWriteFailures"] intValue]==1);
+            assert([CFBridgingRelease(saving.copySettings())[@"LeftDelay"] doubleValue]==1);   // in use all the same
+            assert(!writesSoFar(saving)[@"PlaybackSettingsV1"]);
+            // A newer set of settings, saved, is what storage holds: the
+            // failed write of the older one is not made again over it.
+            failSettingsWrites=false;
+            s[@"LeftDelay"]=@2;
+            saving.setSettings((__bridge CFPropertyListRef)s);
+            NSDictionary *saved=state();
+            assert([saved[@"SettingsGeneration"] intValue]==2 && [saved[@"SettingsSaved"] intValue]==2);
+            assert([saved[@"SettingsSaveFailed"] intValue]==1 && [saved[@"StorageWriteFailures"] intValue]==1);
+            NSDictionary *written=writesSoFar(saving)[@"PlaybackSettingsV1"];
+            assert([written isEqual:CFBridgingRelease(saving.copySettings())] && [written[@"LeftDelay"] doubleValue]==2);
+            // A driver started afterwards loads them.
+            NSDictionary *keptPlayback=storedPlayback;
+            storedPlayback=written;
+            Output next(device,"",simulatedPresence);
+            next.configure(std::make_shared<aspl::Storage>(context),bundle);
+            next.loadStorage();
+            assert([CFBridgingRelease(next.copySettings()) isEqual:written]);
+            storedPlayback=keptPlayback;
+        }
+
+        // Before the load, a set of settings that means every item (the
+        // panel's Reset and Import) replaces the stored ones entirely, the
+        // items equal to the defaults too; without that mark only what
+        // differs from the defaults counts (the test at the top). A change
+        // after it, still before the load, is laid over it.
+        {
+            auto device=std::make_shared<Device>(context,aspl::DeviceParameters{});
+            Output early(device,"",simulatedPresence);
+            early.configure(std::make_shared<aspl::Storage>(context),bundle);
+            @synchronized (storageWrites) { [storageWrites removeAllObjects]; }
+            NSDictionary *defaults=CFBridgingRelease(early.copySettings());
+            assert([defaults[@"Profile"] isEqual:@"Standard"] && [storedPlayback[@"Profile"] isEqual:@"LowLatency"]);
+            NSMutableDictionary *all=[defaults mutableCopy];
+            all[DSDACSettingsReplaceAllKey]=@YES;
+            early.setSettings((__bridge CFPropertyListRef)all);
+            NSMutableDictionary *then=[defaults mutableCopy];
+            then[@"LeftDelay"]=@3;
+            early.setSettings((__bridge CFPropertyListRef)then);
+            assert(!writesSoFar(early)[@"PlaybackSettingsV1"]);
+            early.loadStorage();
+            NSDictionary *now=CFBridgingRelease(early.copySettings());
+            assert([now isEqual:then]);                                   // Standard, not the stored LowLatency
+            assert([now[@"PrefillMs"] isEqual:defaults[@"PrefillMs"]] && [now[@"RatePolicy"] isEqual:defaults[@"RatePolicy"]]);
+            NSDictionary *written=writesSoFar(early)[@"PlaybackSettingsV1"];
+            assert([written isEqual:now] && !written[DSDACSettingsReplaceAllKey]);
+            NSDictionary *d=diagnosticsOf(early);
+            assert([d[@"SettingsGeneration"] intValue]==3 && [d[@"SettingsSaved"] intValue]==3);
+        }
+    }
+
+    // A search for the DAC that takes longer than the stop timeout (IOKit's
+    // is synchronous). The worker does not hold its lock meanwhile: StopIO
+    // returns within its time, the worker is set aside, and the DAC found
+    // by the late search is not started. Once the worker has returned, the
+    // next start succeeds.
+    {
+        auto device=std::make_shared<Device>(std::make_shared<aspl::Context>(),aspl::DeviceParameters{});
+        Output slow(device,"",simulatedPresence);
+        slow.setTimeouts(1000ms,100ms);
+        connected=false;
+        presenceDelayMs=800;
+        const unsigned probed=probes, played=attempts;
+        assert(slow.OnStartIO()==noErr);
+        await([&]{ return probes>probed; });      // the worker is in the search
+        connected=true;                           // which will find the DAC
+        const int64_t mark=newestEvent(diagnosticsOf(slow));
+        const auto begin=std::chrono::steady_clock::now();
+        slow.OnStopIO();
+        const auto stop=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-begin).count();
+        std::printf("slow search for the DAC (800 ms): stop %lld ms at a 100 ms timeout\n",(long long)stop);
+        assert(stop>=100 && stop<400);
+        assert(eventsSince(diagnosticsOf(slow),mark,@"stop-timeout").count==1);
+        assert(slow.OnStartIO()==kAudioHardwareNotRunningError);   // the worker has not returned
+        std::this_thread::sleep_for(1000ms);                       // the search ends, DAC found
+        assert(attempts==played+1);                                // and nothing was started
+        presenceDelayMs=0;
+        connected=false;
+        assert(slow.OnStartIO()==noErr);
+        assert(attempts==played+2);
+        slow.OnStopIO();
+    }
+
+    // The ring level for the diagnostics, from two positions that move
+    // while they are read: never a value above the ring's size, also where
+    // the counters wrap.
+    {
+        std::atomic<unsigned> head{5}, tail{0xfffffff0u};
+        unsigned level=0;
+        assert(ringLevel(head,tail,64,level) && level==21);
+        tail=6;                                   // a tail from after the head was read
+        assert(!ringLevel(head,tail,64,level));
+        head=tail=0xffff0000u;                    // wraps during the run
+        std::atomic<bool> run{true};
+        std::thread writer([&]{ while (run) { if (head.load()-tail.load()<=64-16) head.fetch_add(16); } });
+        std::thread reader([&]{ while (run) { const unsigned h=head.load(); if (h!=tail.load()) tail.store(h); } });
+        unsigned seen=0;
+        const auto end=std::chrono::steady_clock::now()+300ms;
+        while (std::chrono::steady_clock::now()<end)
+            if (ringLevel(head,tail,64,level)) { assert(level<=64); ++seen; }
+        run=false;
+        writer.join();
+        reader.join();
+        assert(seen>0);
     }
 } }

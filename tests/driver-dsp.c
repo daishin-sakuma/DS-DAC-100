@@ -120,4 +120,41 @@ int main(void) {
     }
     assert(dsp.truePeak > dsp.peak + .15);
 
+    // After a reconnect the DSP forgets the signal (driverDSPResetHistory):
+    // silence in gives silence out at once, with every part that remembers in
+    // use (filters, crossfeed, the four FIRs, delays, limiter, noise shaping
+    // off), and new programme comes out as from a DSP just set up. The
+    // session's peak and clip count stay.
+    static const double delays[]={0,1,20};
+    for (unsigned n=0;n<3;++n) {
+        settings = (DriverDSPSettings){.matrix={1,0,0,1},.bits=24,.leftDelayMs=delays[n],.rightDelayMs=delays[2-n],
+            .crossfeed=.3,.crossfeedHz=700,.dcHz=5,.deemphasis=1,.limiter=1,.limiterDB=-6,.truePeak=1,
+            .filterType={DSDACFilterPeak,DSDACFilterLowShelf},.filterChannel={0,3},.filterHz={1000,120},
+            .filterGain={6,4},.filterQ={1,.7},
+            .firCount={3,2,4,4},.fir={{.5,.25,.125},{.75,.25},{0,0,0,.5},{0,0,0,.25}}};
+        static DriverDSP used, fresh;
+        driverDSPInit(&used, settings, 48000);
+        for (unsigned i=0;i<4800;++i) {
+            float stereo[]={(float)(.9*sin(2*M_PI*i/48)),.5f};
+            driverDSPRender(&used, stereo, 1);
+        }
+        const double peak=used.peak, truePeak=used.truePeak;
+        assert(peak>0 && truePeak>0);
+        driverDSPResetHistory(&used);
+        for (unsigned i=0;i<4096;++i) {
+            float stereo[]={0,0};
+            driverDSPRender(&used, stereo, 1);
+            assert(stereo[0]==0 && stereo[1]==0);
+        }
+        assert(used.peak==peak && used.truePeak==truePeak);
+        driverDSPResetHistory(&used);
+        driverDSPInit(&fresh, settings, 48000);
+        for (unsigned i=0;i<4800;++i) {
+            float a[]={(float)(.7*sin(2*M_PI*i/37)),(float)(.3*cos(2*M_PI*i/91))};
+            float b[]={a[0],a[1]};
+            driverDSPRender(&used, a, 1);
+            driverDSPRender(&fresh, b, 1);
+            assert(a[0]==b[0] && a[1]==b[1]);
+        }
+    }
 }

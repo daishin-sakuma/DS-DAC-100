@@ -17,6 +17,21 @@ static BOOL japanese(void) {
 
 static NSString *const KORGImage = @"AudioGate4_and_USBAudioDevice_Setup_r4.dmg";
 
+// What kit.sh said on its last run, kept for a report when it failed:
+// ~/Library/Logs/DS-DAC-100 Installer.log (this run's only). nil when it
+// could not be written.
+static NSString *keepLog(NSString *text, int status) {
+    NSURL *logs = [[NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject
+                   URLByAppendingPathComponent:@"Logs" isDirectory:YES];
+    NSURL *file = [logs URLByAppendingPathComponent:@"DS-DAC-100 Installer.log"];
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    NSString *head = [NSString stringWithFormat:@"%@\nDS-DAC-100 Installer %@ (%@), macOS %@\nkit.sh installer: exit status %d\n\n",
+                      [NSDate date], info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"],
+                      NSProcessInfo.processInfo.operatingSystemVersionString, status];
+    [NSFileManager.defaultManager createDirectoryAtURL:logs withIntermediateDirectories:YES attributes:nil error:NULL];
+    return [[head stringByAppendingString:text] writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:NULL] ? file.path : nil;
+}
+
 // Where KORG's image is dropped: the whole area takes one file.
 @interface DropView : NSView
 @property (copy) void (^dropped)(NSURL *url);
@@ -232,7 +247,7 @@ static NSString *const KORGImage = @"AudioGate4_and_USBAudioDevice_Setup_r4.dmg"
     NSString *driver = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"DSDAC.driver"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSFileManager *files = NSFileManager.defaultManager;
-        NSString *failure = nil, *package = nil;
+        NSString *failure = nil, *package = nil, *note = nil;
         int status = 1;
         // A folder of this run's own. KORG's image is copied into it first, by this
         // app, which the drop or the file dialog has given the file to: the tools
@@ -264,7 +279,8 @@ static NSString *const KORGImage = @"AudioGate4_and_USBAudioDevice_Setup_r4.dmg"
             else {
                 NSData *data = [errors.fileHandleForReading readDataToEndOfFile];
                 [task waitUntilExit];
-                status = task.terminationStatus;
+                status = task.terminationReason == NSTaskTerminationReasonExit ? task.terminationStatus : -1;
+                NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
                 if (status == 10)
                     failure = L(@"このファイルはディスクイメージとして開けませんでした。ダウンロードが途中で止まっていないか確かめて、もう一度ダウンロードしてください。",
                                 @"This file could not be opened as a disk image. Check that the download finished, or download it again.");
@@ -272,10 +288,20 @@ static NSString *const KORGImage = @"AudioGate4_and_USBAudioDevice_Setup_r4.dmg"
                     failure = [NSString stringWithFormat:L(@"このファイルには、必要なファームウェアが入っていません。KORG のページにある macOS 用の %@ を使ってください（ほかの版や、Windows 用のファイルは使えません）。",
                                                            @"This file does not hold the firmware the driver needs. Use %@ for macOS from KORG's page (other versions and the Windows files will not do)."), KORGImage];
                 else if (status != 0) {
-                    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
-                    NSArray<NSString *> *lines = [[text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsSeparatedByString:@"\n"];
-                    NSString *last = [[lines subarrayWithRange:NSMakeRange(lines.count > 4 ? lines.count - 4 : 0, MIN(lines.count, (NSUInteger)4))] componentsJoinedByString:@"\n"];
-                    failure = [NSString stringWithFormat:L(@"インストーラを作れませんでした（%d）。\n%@", @"The installer could not be made (%d).\n%@"), status, last];
+                    // Something this app cannot put right by itself: what
+                    // happened is kept in a log, and the message says what
+                    // to try and where the log is.
+                    NSString *log = keepLog(text, status);
+                    NSString *where = log ? [log stringByAbbreviatingWithTildeInPath] : L(@"（保存できませんでした）", @"(could not be saved)");
+                    failure = [NSString stringWithFormat:status == 12 ?
+                        L(@"ファームウェアは取り出せましたが、インストーラのパッケージを作れませんでした（%d）。もう一度ファイルをドラッグして試してください。直らないときは、ログ（%@）を添えて GitHub の Issue で知らせてください。インストール手順の「自分でビルドする方法」でもインストールできます。",
+                          @"The firmware was taken out, but the installer package could not be made (%d). Drag the file in again to retry. If it keeps failing, please open an issue on GitHub with the log (%@). The install guide's “Building it yourself” is another way to install.") :
+                        L(@"インストーラを作れませんでした（%d）。もう一度ファイルをドラッグして試してください。直らないときは、ログ（%@）を添えて GitHub の Issue で知らせてください。",
+                          @"The installer could not be made (%d). Drag the file in again to retry. If it keeps failing, please open an issue on GitHub with the log (%@)."),
+                        status, where];
+                } else if ([text containsString:@"could not be ejected"]) {
+                    note = L(@"\nKORG のディスクイメージを取り出せませんでした。Mac を再起動すると外れます。",
+                             @"\nKORG's disk image could not be ejected. It goes away when the Mac restarts.");
                 }
             }
             [files removeItemAtPath:copy error:NULL];
@@ -292,9 +318,10 @@ static NSString *const KORGImage = @"AudioGate4_and_USBAudioDevice_Setup_r4.dmg"
             if (self->work_) [files removeItemAtPath:self->work_ error:NULL];
             self->work_ = work;
             BOOL opened = [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:package]];
-            [self show:opened ? L(@"macOS のインストーラを開きました。案内に従ってインストールし、終わったら Mac を再起動してください。再起動のあと、DS-DAC-100 をつなぐと、サウンドの出力に出てきます。",
-                                  @"The macOS installer is open. Follow it, then restart your Mac. After the restart, connect the DS-DAC-100: it appears among the sound outputs.")
-                              : L(@"インストーラはできましたが、開けませんでした。", @"The installer was made but could not be opened.")
+            [self show:opened ? [L(@"macOS のインストーラを開きました。案内に従ってインストールし、終わったら Mac を再起動してください。再起動のあと、DS-DAC-100 をつなぐと、サウンドの出力に出てきます。",
+                                   @"The macOS installer is open. Follow it, then restart your Mac. After the restart, connect the DS-DAC-100: it appears among the sound outputs.")
+                                 stringByAppendingString:note ?: @""]
+                              : L(@"インストーラはできましたが、開けませんでした。もう一度ファイルをドラッグして試してください。", @"The installer was made but could not be opened. Drag the file in again to retry.")
                 colour:opened ? NSColor.labelColor : NSColor.systemRedColor busy:NO];
         });
     });

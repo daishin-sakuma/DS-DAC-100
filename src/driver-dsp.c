@@ -145,6 +145,27 @@ void driverDSPInit(DriverDSP *d,DriverDSPSettings p,unsigned rate) {
     for (unsigned i=0;i<DSDACFilterCount;++i)
         addFilter(d,p.filterType[i],p.filterChannel[i],p.filterHz[i],p.filterGain[i],p.filterQ[i]);
 }
+// The stream restarts (the DAC came back after a reconnect): what the DSP
+// remembers of the signal before it goes, so that the silence the ring gives
+// while it refills stays silence, and the new programme does not start on the
+// tail of the old one. That is the filters' state (equaliser, DC, de-emphasis),
+// the crossfeed's, the FIR and delay lines, the noise shaper's error and the
+// true-peak history; the limiter starts again at unity gain, as after
+// driverDSPInit. What is kept: the settings and coefficients, the dither's
+// generator (its noise carries on, it is not a memory of the signal) and the
+// session's peak, true peak and clip count. No allocation: the USB worker
+// calls this between two renders.
+void driverDSPResetHistory(DriverDSP *d) {
+    for (unsigned i=0;i<sizeof d->filters/sizeof *d->filters;++i)
+        for (unsigned c=0;c<2;++c) d->filters[i].z1[c]=d->filters[i].z2[c]=0;
+    memset(d->delay,0,sizeof d->delay);
+    memset(d->firHistory,0,sizeof d->firHistory);
+    memset(d->peakHistory,0,sizeof d->peakHistory);
+    d->crossfeedState[0]=d->crossfeedState[1]=0;
+    d->shape[0]=d->shape[1]=0;
+    d->cursor=d->firCursor=0;
+    d->limiterGain=1;
+}
 static double randomUnit(DriverDSP *d) {
     d->rng^=d->rng<<13; d->rng^=d->rng>>17; d->rng^=d->rng<<5;
     return (d->rng>>8)/16777216.0;

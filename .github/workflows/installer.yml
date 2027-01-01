@@ -1,10 +1,16 @@
 # Builds the installer app (a compiled driver without KORG's firmware) and the
-# settings panel from the sources, and runs the tests. Run by hand, the result is
-# an artifact of the run to try out. On a version tag (v0.3.29), the files are
-# attested and put on a draft release, which the maintainer reads and publishes.
+# settings panel from the sources, and runs the tests: for every pull request
+# (with a token that can only read), by hand, and for a version tag. The result
+# is an artifact of the run to try out. On a version tag (v0.3.30), the files
+# are attested and put on a draft release, which the maintainer reads and
+# publishes: only that job can write to the repository.
+#
+# The actions are pinned to the commits of the releases named beside them; to
+# move to a newer release, read its changes and replace commit and name together.
 name: Installer
 
 on:
+  pull_request:
   push:
     tags: ['v*']
   workflow_dispatch:
@@ -14,13 +20,13 @@ permissions:
 
 concurrency:
   group: installer-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build and test
         run: make tests installer driver-panel
       - name: Checks on what is passed on
@@ -40,7 +46,7 @@ jobs:
           if find check -name 'KORGUA*' | grep -q .; then echo "KORG's firmware must not be passed on" >&2; exit 1; fi
           (cd out && shasum -a 256 *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
           echo "version=$version" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: DS-DAC-100-${{ env.version }}
           path: out/
@@ -55,12 +61,12 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: out
           merge-multiple: true
-      - uses: actions/attest-build-provenance@v4
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: out/*.zip
       - name: Draft release
