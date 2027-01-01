@@ -151,7 +151,7 @@ No. It is an unofficial driver written by an individual with no connection to KO
 
 ### The sound drops out. What should I do?
 
-Run the diagnostics below and open an [issue](https://github.com/daishin-sakuma/DS-DAC-100/issues/new/choose).
+Run the diagnostics below and open an [issue](https://github.com/daishin-sakuma/DS-DAC-100/issues/new/choose). For questions about installing or using the driver, ask in [Discussions](https://github.com/daishin-sakuma/DS-DAC-100/discussions) under Q&A, in English or Japanese.
 
 ```sh
 dist/dsdac-diag mark "click on a notification sound"   # optional: mark the moment you heard it

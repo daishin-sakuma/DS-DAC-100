@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: 質問・相談 / Questions
+    url: https://github.com/daishin-sakuma/DS-DAC-100/discussions/categories/q-a
+    about: 使い方やインストールの質問は Discussions へ（日本語でも英語でも）/ Ask how to install or use the driver in Discussions
   - name: インストール手順 / Install guide
     url: https://github.com/daishin-sakuma/DS-DAC-100/blob/main/docs/install-guide.md
     about: はじめての方向けの手順（English — docs/install-guide.en.md）
