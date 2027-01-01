@@ -1,0 +1,80 @@
+# Builds the installer app (a compiled driver without KORG's firmware) and the
+# settings panel from the sources, and runs the tests. Run by hand, the result is
+# an artifact of the run to try out. On a version tag (v0.3.29), the files are
+# attested and put on a draft release, which the maintainer reads and publishes.
+name: Installer
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and test
+        run: make tests installer driver-panel
+      - name: Checks on what is passed on
+        run: |
+          set -euo pipefail
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' src/Info.plist)
+          if [[ $GITHUB_REF == refs/tags/* && $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "The tag $GITHUB_REF_NAME is not the driver's version (v$version)" >&2; exit 1
+          fi
+          mkdir out check
+          cp dist/DS-DAC-100-Installer.zip dist/DS-DAC-100-Settings.zip out/
+          # As a user gets them: unpacked, still signed (ad hoc), both architectures, no firmware.
+          ditto -x -k out/DS-DAC-100-Installer.zip check
+          ditto -x -k out/DS-DAC-100-Settings.zip check
+          codesign --verify --strict --all-architectures "check/DS-DAC-100 Installer.app" "check/DS-DAC-100 Settings.app"
+          lipo -archs "check/DS-DAC-100 Installer.app/Contents/Resources/DSDAC.driver/Contents/MacOS/DSDAC" | grep -q 'x86_64 arm64\|arm64 x86_64'
+          if find check -name 'KORGUA*' | grep -q .; then echo "KORG's firmware must not be passed on" >&2; exit 1; fi
+          (cd out && shasum -a 256 *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          echo "version=$version" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: DS-DAC-100-${{ env.version }}
+          path: out/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: out/*.zip
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          {
+            cat .github/release-notes-head.md
+            echo
+            echo "## この版の変更 / Changes"
+            echo
+            # This version's section of the change log.
+            awk -v v="## $version" '$0==v {on=1; next} /^## / {on=0} on' CHANGELOG.md
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "DS-DAC-100 $GITHUB_REF_NAME" --notes-file notes.md out/*.zip out/SHA256SUMS.txt

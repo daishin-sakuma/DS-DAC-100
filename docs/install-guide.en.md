@@ -2,9 +2,16 @@
 
 [日本語](install-guide.md) | **English**
 
-This guide goes from the first download to the first sound, one step at a time. It assumes no experience with the Terminal. Allow 30 minutes to an hour; most of that is waiting for downloads and automatic steps.
+This guide goes from the first download to the first sound, one step at a time. It assumes no experience with the Terminal.
 
-This is an unofficial driver that makes the KORG DS-DAC-100 work on recent Macs. The program that runs inside the DS-DAC-100 (its firmware) belongs to KORG and cannot be redistributed, so there is no ready-made installer. Instead you build the installer on your own Mac from KORG's official file, then install it. It looks harder than it is: you collect three things and paste a few fixed commands.
+This is an unofficial driver that makes the KORG DS-DAC-100 work on recent Macs. The program that runs inside the DS-DAC-100 (its firmware) belongs to KORG and cannot be redistributed, so the firmware alone is taken from KORG's official file on your own Mac. There are two ways to do that.
+
+| Way | For whom | Time |
+| --- | --- | --- |
+| [The easy way](#the-easy-way-the-installer-app): drag KORG's file into the installer app | Most people. No Terminal | About 10 minutes |
+| [Building it yourself](#building-it-yourself): make the installer from the source code (steps 1 to 7) | People who want to check and build it themselves | 30 minutes to an hour |
+
+Both ways install the same driver.
 
 ## What you need
 
@@ -12,6 +19,33 @@ This is an unofficial driver that makes the KORG DS-DAC-100 work on recent Macs.
 - A KORG DS-DAC-100 and a USB cable
 - An internet connection
 - The password you use to log in to the Mac (you will be asked for it a few times)
+
+---
+
+## The easy way: the installer app
+
+The installer app comes with releases of the driver from 0.3.29 on.
+
+1. Open the [releases page](https://github.com/daishin-sakuma/DS-DAC-100/releases/latest) and download **`DS-DAC-100-Installer.zip`** under Assets. If that file is not listed, use [Building it yourself](#building-it-yourself).
+2. Double-click the downloaded ZIP. An app named **DS-DAC-100 Installer** comes out.
+3. Open DS-DAC-100 Installer. The app has no signature from Apple, so macOS stops it the first time. Open it like this:
+   - **macOS 15 (Sequoia) and later**: double-click the app and close the warning with **Done**. Open System Settings > Privacy & Security, scroll down to Security and click **Open Anyway**. Click **Open Anyway** again in the confirmation and type your password.
+   - **macOS 14 (Sonoma) and earlier**: Control-click the app, choose **Open** from the menu, then click **Open** in the confirmation.
+   - Apple describes this in [Open a Mac app from an unknown developer](https://support.apple.com/102445).
+4. In the app, click **Open KORG's download page** and download “AudioGate 4 and USB Audio Device Setup” for macOS. The file is named **`AudioGate4_and_USBAudioDevice_Setup_r4.dmg`**. Leave the file as it is; do not open it.
+5. Drag the downloaded file into the box in the app. After about a minute the macOS installer opens.
+6. Click **Continue**, then **Install**. When asked, type your Mac login password. When it says the installation was successful, click **Close**.
+7. **Restart the Mac** (Apple menu > Restart).
+
+That is the installation. Go on to [step 8](#step-8-connect-the-ds-dac-100-and-play).
+
+> The app takes the firmware out of KORG's file, puts it into the driver inside the app and makes the installer. All of it happens on your Mac; nothing is sent anywhere. The app and the driver are built automatically on GitHub from the source code in this repository.
+
+---
+
+## Building it yourself
+
+From here to step 7 is the way that makes the installer from the source code. Allow 30 minutes to an hour; most of that is waiting for downloads and automatic steps. It looks harder than it is: you collect three things and paste a few fixed commands. Skip this part if you installed the easy way.
 
 ---
 

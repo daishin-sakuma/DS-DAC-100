@@ -10,6 +10,9 @@
 - 設定パネルの診断欄に出る True Peak の推定は、これまでどおり動きます。計算は同じで、ドライバの DSP の中に移しました。
 - **ライセンスを MIT License にしました。** ドライバには、このソフトと libASPL のライセンス文を `Contents/Resources/Licenses/` に入れます。設定パネルには、メニューに「DS-DAC-100設定パネルについて」を加え、このソフト、フォント（Noto Sans JP）、アイコン（Heroicons）のライセンス文を表示します。一覧は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にあります。KORG のファームウェアは、これまでどおり対象外です。
 - 使っていなかったフォント（Zen Kaku Gothic New）をリポジトリから削除しました。
+- **インストーラアプリを加えました（`make installer`）。** ターミナルを使わずにインストールするためのアプリです。KORG の公式インストーラ（`AudioGate4_and_USBAudioDevice_Setup_r4.dmg`）をアプリにドラッグすると、ファームウェアを取り出してインストーラを作り、開きます。アプリに KORG のファームウェアは入っていません。Apple の署名がないので、初回は「このまま開く」の操作が要ります（[インストール手順](docs/install-guide.md)）。
+- ビルドを2段階に分けました。ドライバのコンパイル（`scripts/build-driver.sh`）と、ファームウェアを入れて署名しインストーラを作る部分（`scripts/kit.sh`）です。後者は、どの Mac にもある道具だけで動きます。`make tests` は、KORG のファイルなしで試験だけを実行します。
+- macOS のインストーラの画面に、題名（DS-DAC-100 Driver (unofficial)）が出るようにしました。
 
 ## 0.3.28
 

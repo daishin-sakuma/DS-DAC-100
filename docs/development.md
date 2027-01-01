@@ -8,12 +8,16 @@
 | --- | --- |
 | `make package` | インストーラ、設定パネル、診断ツール一式 |
 | `make check` | `make package` に加えてドライバの試験 |
+| `make tests` | ドライバの試験だけ（KORG のファイルが要らない） |
 | `make driver-panel` | 設定パネルと配布用 ZIP |
+| `make installer` | インストーラアプリと配布用 ZIP（KORG のファイルが要らない） |
 | `make site` | 紹介ページ（`build/site`） |
 
 `make check` は、両アーキテクチャ向けに作る試験（再生、再接続、DSP、変換フィルター、設定）について、Apple シリコンの Mac に Rosetta があれば Intel 側も実行する。
 
-インストーラの版番号は `src/Info.plist` の `CFBundleShortVersionString` から取る。`scripts/package.sh` は、パッケージに入れるドライバの拡張属性を消してから `pkgbuild` に渡し、できたパッケージに `._` で始まるファイルが 1 つでもあれば失敗する（`dist/DS-DAC-100.pkg` は置き換えない）。macOS はビルドで作ったファイルに `com.apple.provenance` を付け、`pkgbuild` はそれを `._` ファイルとして同梱する。拡張属性を復元しない環境に入れると、署名の対象でないファイルがバンドルに残る。`ditto --noextattr` や `COPYFILE_DISABLE=1` では消えない（macOS 27.3 で確認）。
+ビルドは2段階に分かれる。`scripts/build-driver.sh` はドライバをコンパイルして `build/kit/DSDAC.driver` に置く。これには KORG のファームウェアが入っておらず、署名もない。`scripts/kit.sh` は、KORG の DMG からファームウェアを取り出し、ドライバに入れてアドホック署名し、インストーラを作る。`kit.sh` が使うのは、どの Mac にもある道具（`hdiutil`、`pkgutil`、`codesign`、`pkgbuild`、`productbuild` など）だけで、Command Line Tools は要らない。`make package` とインストーラアプリは、同じ `kit.sh` を使う。
+
+インストーラの版番号は `src/Info.plist` の `CFBundleShortVersionString` から取る。`scripts/kit.sh` は、パッケージに入れるドライバの拡張属性を消してから `pkgbuild` に渡し、できたパッケージに `._` で始まるファイルが 1 つでもあれば失敗する（`dist/DS-DAC-100.pkg` は置き換えない）。macOS はビルドで作ったファイルに `com.apple.provenance` を付け、`pkgbuild` はそれを `._` ファイルとして同梱する。拡張属性を復元しない環境に入れると、署名の対象でないファイルがバンドルに残る。`ditto --noextattr` や `COPYFILE_DISABLE=1` では消えない（macOS 27.3 で確認）。
 
 libASPL は `build/libASPL.partial` に取得し、固定リビジョンをチェックアウトしてから `build/libASPL` へ移す。ビルドのたびに、リビジョンが固定のものであることと、ソースに変更がないことを確かめる。
 
@@ -50,6 +54,14 @@ libASPL は `build/libASPL.partial` に取得し、固定リビジョンをチ�
 ドライバのソース一覧は `scripts/driver-sources.mk` にあり、`Makefile` と `scripts/build-driver.sh` が共有する。
 
 ## ほかの Mac で使う・配布する
+
+### インストーラアプリとリリース
+
+`make installer` は `dist/DS-DAC-100 Installer.app` と `dist/DS-DAC-100-Installer.zip` を作る。アプリの中身は、ファームウェアのないドライバ（`Contents/Resources/DSDAC.driver`）と `kit.sh` で、KORG のものは入らない（入っていればビルドが失敗する）。利用者が KORG の DMG をドラッグすると、アプリは DMG を作業用フォルダへ写し、`kit.sh installer` でインストーラを作って開く。DMG をアプリのアイコンにドラッグしても同じ。
+
+`.github/workflows/installer.yml` は、GitHub 上で `make tests installer driver-panel` を実行する。手動で実行すると、2つの ZIP と `SHA256SUMS.txt` がその実行の成果物（artifact）になる。`v0.3.29` のような版のタグを push すると、同じものをリリースの下書きに付け、ビルド元の証明（attestation）を作る。タグが `src/Info.plist` の版と違えば失敗する。下書きは、内容を読んでから手で公開する。リリースノートの冒頭は `.github/release-notes-head.md`、変更点は `CHANGELOG.md` のその版の節から作る。
+
+アプリには Apple の署名がないので、ダウンロードした人の Mac では初回に Gatekeeper が止める。開き方は[インストール手順](install-guide.md#かんたんな方法)にある。
 
 `make driver-panel` は設定パネルのユニバーサルアプリと `dist/DS-DAC-100-Settings.zip` を作る。受け取った Mac で ZIP を解凍し、取り出した `.app` を「アプリケーション」フォルダへ移動して開く。使う Mac には DS-DAC-100 のドライバを入れておく。
 

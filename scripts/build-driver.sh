@@ -1,7 +1,9 @@
 #!/bin/bash
+# Compiles the driver into build/kit/DSDAC.driver: complete but for KORG's
+# firmware, and not signed. scripts/kit.sh puts the firmware in and signs it,
+# in `make package` and in the installer app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-scripts/firmware.sh
 lib=build/libASPL
 revision=633e0f70203edd87d320fc5a3cae901e1363aac5
 if [[ ! -d "$lib/.git" ]]; then
@@ -21,7 +23,8 @@ fi
     { echo "$lib is not at libASPL $revision: remove it and build again" >&2; exit 1; }
 git -C "$lib" diff --quiet HEAD -- ||
     { echo "$lib has local changes: remove it and build again" >&2; exit 1; }
-d=build/DSDAC.driver/Contents
+d=build/kit/DSDAC.driver/Contents
+rm -rf build/kit/DSDAC.driver
 mkdir -p "$d/MacOS" "$d/Resources" build/obj
 arch=(-Werror=unguarded-availability -arch arm64 -arch x86_64 -Xarch_arm64 -mmacosx-version-min=11.0 -Xarch_x86_64 -mmacosx-version-min=10.15)
 # Our sources build with all warnings as errors; libASPL's headers are system
@@ -64,21 +67,11 @@ objects+=(build/obj/dac_entry.o)
 xcrun clang++ -bundle "${arch[@]}" "${objects[@]}" -framework Foundation -framework IOKit -framework IOUSBHost -framework CoreAudio -o "$d/MacOS/DSDAC"
 cp src/Info.plist "$d/"
 cp config/DriverSettings.plist "$d/Resources/"
-cp build/resources/KORGUA "$d/Resources/"
 if [[ -n ${DSDAC_TRANSFER_SETTINGS:-} ]]; then
     plutil -lint "$DSDAC_TRANSFER_SETTINGS"
     cp "$DSDAC_TRANSFER_SETTINGS" "$d/Resources/Transfer.plist"
-elif [[ -f "$d/Resources/Transfer.plist" ]]; then
-    unlink "$d/Resources/Transfer.plist"
 fi
 # The licences that go with the binary: this project's and libASPL's (linked in).
-rm -rf "$d/Resources/Licenses"
-rm -f "$d/Resources"/LICENSE*
 mkdir "$d/Resources/Licenses"
 cp LICENSE "$d/Resources/Licenses/DS-DAC-100.txt"
 for f in "$lib"/LICENSE*; do cp "$f" "$d/Resources/Licenses/libASPL-${f##*/}.txt"; done
-# Sources from a downloaded ZIP carry quarantine and other attributes; keep
-# them out of the bundle and the installer payload.
-xattr -cr build/DSDAC.driver
-codesign --force --sign - build/DSDAC.driver
-codesign --verify --strict --all-architectures build/DSDAC.driver

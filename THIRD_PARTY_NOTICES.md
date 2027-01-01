@@ -18,6 +18,7 @@ The project's own source code and documentation are under the [MIT License](LICE
 | --- | --- |
 | `DSDAC.driver`（`dist/DS-DAC-100.pkg` がインストールするドライバ） | `Contents/Resources/Licenses/`：このプロジェクト（`DS-DAC-100.txt`）と libASPL（`libASPL-LICENSE*.txt`） |
 | `DS-DAC-100 Settings.app` | `Contents/Resources/Licenses.txt`（このプロジェクト、Noto Sans JP、Heroicons）。メニューの「DS-DAC-100設定パネルについて」で表示。フォントとアイコンのフォルダにも、それぞれのライセンス文が入る |
+| `DS-DAC-100 Installer.app` | `Contents/Resources/Licenses.txt`（このプロジェクト、libASPL）。メニューの「このアプリについて」で表示。中のドライバにも、上と同じ `Licenses/` が入る。KORG のファームウェアは入らない |
 | `dsdac-diag` と開発用のツール | このプロジェクトのコードだけでできている。第三者のコードは入らない |
 
 ## このライセンスの対象でないもの / Not covered

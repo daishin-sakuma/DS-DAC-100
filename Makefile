@@ -48,13 +48,22 @@ build/test-hal: src/test-hal.m
 	@mkdir -p build
 	$(OBJC) -Wno-unused-parameter -framework Foundation -framework CoreAudio $< -o $@
 
+# The compiled driver, without KORG's firmware and not signed (build/kit/DSDAC.driver).
+.PHONY: driver
+driver:
+	scripts/build-driver.sh
+
 .PHONY: package
-package: all driver-panel
+package: all driver-panel driver
 	scripts/package.sh
 	install -m 755 build/dsdac-diag dist/dsdac-diag
 
 .PHONY: check
-check: package
+check: package tests
+
+# The tests alone: they need the compiled driver, not KORG's firmware.
+.PHONY: tests
+tests: driver
 	xcrun clang++ -std=c++17 -O2 -Wall -Wextra -Werror tests/driver-clock.cpp -o build/test-driver-clock
 	build/test-driver-clock
 	xcrun clang++ -std=c++17 -O2 -Wall -Wextra -Werror tests/input-watch.cpp -o build/test-input-watch
@@ -94,6 +103,37 @@ driver-panel: build/dsdac-settings
 	codesign --force --sign - "$(PANEL)"
 	codesign --verify --strict --all-architectures "$(PANEL)"
 	ditto -c -k --sequesterRsrc --keepParent "$(PANEL)" dist/DS-DAC-100-Settings.zip
+
+# The installer app, for people who do not build the driver: a compiled driver
+# without KORG's firmware, and scripts/kit.sh, which makes the installer on the
+# user's Mac from KORG's image. It holds nothing of KORG's, so it can be passed
+# on (dist/DS-DAC-100-Installer.zip); the version numbers are the driver's.
+INSTALLER = dist/DS-DAC-100 Installer.app
+.PHONY: installer
+installer: build/dsdac-installer driver
+	rm -rf "$(INSTALLER)"
+	mkdir -p "$(INSTALLER)/Contents/MacOS" "$(INSTALLER)/Contents/Resources"
+	cp src/Installer.plist "$(INSTALLER)/Contents/Info.plist"
+	for key in CFBundleShortVersionString CFBundleVersion; do \
+	  /usr/libexec/PlistBuddy -c "Set :$$key $$(/usr/libexec/PlistBuddy -c "Print :$$key" src/Info.plist)" "$(INSTALLER)/Contents/Info.plist" || exit 1; done
+	cp scripts/kit.sh assets/SettingsIcon.icns "$(INSTALLER)/Contents/Resources/"
+	ditto build/kit/DSDAC.driver "$(INSTALLER)/Contents/Resources/DSDAC.driver"
+	# What the About window shows: this project's licence, then libASPL's (in the driver).
+	{ cat LICENSE; for f in build/libASPL/LICENSE*; do \
+	    printf '\n\n%s\n\n' "---- libASPL (linked into the driver): $${f##*/} ----"; cat "$$f"; done; \
+	} > "$(INSTALLER)/Contents/Resources/Licenses.txt"
+	cp build/dsdac-installer "$(INSTALLER)/Contents/MacOS/"
+	# Never with KORG's firmware inside.
+	@if find "$(INSTALLER)" -name 'KORGUA*' | grep -q .; then echo "The installer app must not hold KORG's firmware" >&2; exit 1; fi
+	xattr -cr "$(INSTALLER)"
+	codesign --force --sign - "$(INSTALLER)"
+	codesign --verify --strict --all-architectures "$(INSTALLER)"
+	rm -f dist/DS-DAC-100-Installer.zip
+	ditto -c -k --sequesterRsrc --keepParent "$(INSTALLER)" dist/DS-DAC-100-Installer.zip
+
+build/dsdac-installer: src/installer.m
+	@mkdir -p build
+	$(OBJC) -framework Cocoa $< -o $@
 
 build/dsdac-settings: src/driver-panel.m src/panel-theme.m src/panel-theme.h src/panel-controls.m src/panel-controls.h src/panel-equalizer.m src/panel-equalizer.h src/driver-client.m src/driver-client.h src/driver-settings.m src/driver-settings.h src/driver-dsp.c src/driver-dsp.h src/pcm24.h
 	@mkdir -p build

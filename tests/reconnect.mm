@@ -684,7 +684,7 @@ int main() { @autoreleasepool {
             .WriteToStorage=storageWrite,.DeleteFromStorage=storageDelete,.RequestDeviceConfigurationChange=hostConfiguration};
         auto context=std::make_shared<aspl::Context>();
         context->Host=&host;
-        NSBundle *bundle=[NSBundle bundleWithPath:@"build/DSDAC.driver"];
+        NSBundle *bundle=[NSBundle bundleWithPath:@"build/kit/DSDAC.driver"];
         assert(DSDACSettingsSchema(bundle).count>0);
         storageWrites=[NSMutableDictionary dictionary];
         storedPlayback=@{@"Profile":@"LowLatency",@"PrefillMs":@40,@"RatePolicy":@2};
